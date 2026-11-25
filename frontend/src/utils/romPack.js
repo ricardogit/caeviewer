@@ -26,9 +26,10 @@ export function parsePack(buffer) {
 /**
  * coeffs: reduced coordinates (length r); lam, mu: Lamé constants [Pa].
  * Returns { disp: Float32Array(3n) [m], dispMag: Float32Array(n) [m], vm: Float32Array(n) [Pa],
- *           maxDisp, maxVm }.
+ *           maxDisp, maxVm }. ``surfaceVmMPa``: von Mises from the server (geometric ROMs, whose surface strain
+ * modes depend on the geometry) instead of the strain modes of the pack.
  */
-export function reconstruct(pack, coeffs, lam, mu) {
+export function reconstruct(pack, coeffs, lam, mu, surfaceVmMPa = null) {
   const { r, nNodes } = pack;
   const phi = pack.phi.data;
   const strain = pack.strain.data;
@@ -62,9 +63,28 @@ export function reconstruct(pack, coeffs, lam, mu) {
     const txy = mu * e[3];
     const tyz = mu * e[4];
     const txz = mu * e[5];
-    const v = Math.sqrt(0.5 * ((sx - sy) ** 2 + (sy - sz) ** 2 + (sz - sx) ** 2) + 3 * (txy ** 2 + tyz ** 2 + txz ** 2));
+    const v = surfaceVmMPa ? surfaceVmMPa[i] * 1e6
+      : Math.sqrt(0.5 * ((sx - sy) ** 2 + (sy - sz) ** 2 + (sz - sx) ** 2) + 3 * (txy ** 2 + tyz ** 2 + txz ** 2));
     vm[i] = v;
     if (v > maxVm) maxVm = v;
   }
   return { disp, dispMag, vm, maxDisp, maxVm };
+}
+
+/**
+ * Surface coordinates [mm] at the geometric parameters of ``params`` (key geo_<i> in m): the morph is linear,
+ * xyz + Σ (aᵢ − aᵢ⁰) morphᵢ. Without geometric parameters, the pack coordinates.
+ */
+export function morphedXyz(pack, params) {
+  const geo = pack.header?.geo;
+  if (!geo?.length || !pack.morph) return pack.xyz.data;
+  const out = new Float32Array(pack.xyz.data);
+  const n = 3 * pack.nNodes;
+  const m = pack.morph.data;
+  geo.forEach(({ key, nominal }, g) => {
+    const da = (params?.[key] ?? nominal) - nominal;
+    if (!da) return;
+    for (let i = 0; i < n; i += 1) out[i] += da * m[g * n + i];
+  });
+  return out;
 }

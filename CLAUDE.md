@@ -308,6 +308,29 @@ BREPs in `data/face_bridge_spike/`): 6/7 parts mesh (before 4, all straight T10)
 removeAllDuplicates / healShapes do not fix it). Slivers remain (min dihedral ≲ 1° on Cuerpo/Pedestal; no sliver
 removal yet). Tests `tests/test_cad_mesh.py`.
 
+**Geometric parameters / RBF mesh morphing (`fem/morph.py`):** change the geometry without re-meshing. GEOMETRY node
+`morphs` [{label, kind normal|translate, entity_ids (CAD) | face_set (parametric beam), dx dy dz, amount_mm}] +
+optional `morph_anchor_ids` / `morph_anchors` → `spec['morph']` {handles [{label, kind, face_set, direction, amount m}],
+anchors} (`graph_to_solver_spec._morph`; UI `DesignGraph/MorphFields.jsx`, CAD beams and parametric beams). `normal`:
+offset along the outward normal, **positive adds material** (a face moves out, a hole shrinks); `translate`: rigid
+shift of the faces. Per handle: its nodes prescribed, its anchors (default: face sets sharing no node with it) zero,
+**other handles free** (so two parameters superpose exactly on affine changes); interior + free boundary = cubic
+polyharmonic RBF r³ with a linear tail (reproduces linear fields → stretching/thickening a beam is an exact affine map,
+1e-16), ≤ `MAX_CENTERS` 2500 voxel-subsampled corner nodes, distances by GEMM, then exact values on handles/anchors.
+Normal offset per node: least squares of n_k·d = 1 over the handle faces through it and n_f·d = 0 over the other
+non-tangent faces (edge nodes slide along adjacent faces: a hole's rim stays on the plate face); T10 faces use the
+quadratic triangle normals (flat chord normals tilt by O(h/R) and lifted the plate face: +1.9 % volume). Fields are
+linear in the amounts (`unit_fields`). Corner volume ratio ≤ 0.02 → `MorphError`; T10 mids that fold are straightened.
+Kernel: `_build_mesh` applies `spec['morph']` after any mesh source (run, topology, adaptive inherit it); handles at 0
+stay in the spec for the ROM, are skipped by the kernel and dropped by the hasher (`canonical_inputs`: hash unchanged;
+`label` is not hashed). Summary `mesh.morph` {labels, amounts_m, volume_change, min/max_volume_ratio, quality} →
+Results row «Morphing». **ROM** with geometric parameters: see FASE 5. Hito `python validate_morph.py [--quick]`
+(~4 min): beam L/h morph = direct mesh 1e-4 (different discretizations), Timoshenko −0.6 %; plate hole r 20 → 15 /
+25 / 30 mm peak σvM −0.84 / −0.05 / −0.16 % vs a 2.5 mm reference (direct 6 mm mesh −2.9 / −0.5 / −1.5 %: the morph
+keeps the elements around the hole), volume 1e-6; geometric ROM (E, L, h) validation 1e-4, 0.9 ms. CAD part
+(árbol, 29K nodes, cylinder face ±0.5 mm): 2.5 s. Tests `tests/test_morph.py`. Not done: morphing in level-set
+topology, sliding of free curved faces (they deform with the RBF), CAD write-back of the morphed shape.
+
 **BC/LOAD on CAD faces:** BC/LOAD nodes store `entity_ids` (persistent face UUIDs from `geometry_entities`).
 `app/geometry/resolve.py` resolves them to the study geometry version (following `parent_entity_id`);
 `graph_to_solver_spec.py` turns them into `face_set` entries and raises `GraphSpecError` (→ 422) for
@@ -835,6 +858,15 @@ also scaled by ρ/ρ₀. Parameters: `E`, `nu`, `load_<i>`, `rho` (only with gra
 - Hito: `python validate_rom.py [--server http://127.0.0.1:8080 --rom-id <id>]` (use 127.0.0.1 on Windows:
   `localhost` adds ~2 s per request via IPv6 fallback). Measured: cantilever error 1e-7, eval+field p95 <1 ms;
   CAD shaft 56K DOF: 3 modes, build 210 s, socket round-trip p95 30 ms, full run 22 s vs ROM 3 ms.
+
+- **Geometric parameters** `geo_<i>` (morph handle i, [m], display mm; ≤ `MAX_GEO_PARAMS` 2 varied): the builder
+  gets the *base* mesh (runner builds with `morph: None`) and moves it to each sample (X₀ + Σaᵢ Uᵢ); POD over
+  snapshots at sampled geometries (same numbering); reduced operators on a tensor Chebyshev–Lobatto grid
+  (`settings.geo_grid` 9 → 81 assemblies for 2 parameters) interpolated online (Lagrange). 5 points are not enough
+  (ill-conditioned reduced K amplifies entry errors: 13 % → 6e-5 with 9 points). Strains exact in a through per-element
+  H (∂u/∂ξ modes) and J(a) = J₀ + ΣaᵢJᵢ; `residual` None; folding at a corner of the box → ROMError. Explorer: pack
+  `morph` arrays + header `geo` (browser moves the surface), surface σvM from the server (`surface_vm_mpa`).
+  Uncertainty: ROMEvaluator evaluates geometric ROMs sample by sample; full solves re-assemble per geometry.
 
 ## Active Materials and Uncertainty (FASE 6)
 

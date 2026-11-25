@@ -148,8 +148,14 @@ def rom_pack(rom_id):
               ('tris', rom['surf_tris'].astype(np.uint32)),
               ('phi', rom['surf_phi'].astype(np.float32)),          # (n_s, 3, r)
               ('strain', rom['surf_strain'].astype(np.float32))]    # (n_s, 6, r)
+    header = {'rom_id': rom_id, 'r': int(rom['r'])}
+    if 'geo_nodes' in rom:
+        # geometric parameters: xyz(q) = xyz + Σ (aᵢ − aᵢ⁰) morph_i (mm per m of parameter); vm comes from the server
+        idx = [int(i) for i in rom['geo_index']]
+        header['geo'] = [{'key': f'geo_{i}', 'nominal': float(rom['amounts0'][i])} for i in idx]
+        arrays.append(('morph', (rom['surf_U'][idx] * 1000.0).astype(np.float32)))     # (n_geo, n_s, 3)
     from app.design.services.binpack import pack_arrays
-    body = pack_arrays({'rom_id': rom_id, 'r': int(rom['r'])}, arrays)
+    body = pack_arrays(header, arrays)
     return Response(body, mimetype='application/octet-stream',
                     headers={'Cache-Control': 'private, max-age=3600'})
 

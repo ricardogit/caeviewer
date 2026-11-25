@@ -263,6 +263,11 @@ export function SummaryRows({ header }) {
         ...(fixes.length ? [['Reparación de malla', `${fixes.join(' · ')} (${r.rounds} rondas)`]] : []),
       ];
     })() : []),
+    ...(s.mesh?.morph ? [
+      ['Morphing', `${s.mesh.morph.amounts_m.map(a => `${fmt(a * 1e3)} mm`).join(' · ')} → volumen `
+        + `${s.mesh.morph.volume_change >= 0 ? '+' : ''}${fmt(100 * s.mesh.morph.volume_change)} %, `
+        + `elemento más deformado ×${fmt(s.mesh.morph.min_volume_ratio)}`],
+    ] : []),
     ...(hasU ? [
       header?.material?.E1
         ? ['E1 / E2 / E3', [header.material.E1, header.material.E2, header.material.E3].map(v => fmt(v / 1e9)).join(' / ') + ' GPa']

@@ -13,6 +13,7 @@ import useDesignStore, { useStudy } from '../../stores/designStore';
 import { NODE_COLORS } from './GraphEditor';
 import FaceSelector, { useStudyGeometryId } from './FaceSelector';
 import CadGeometryFields from './CadGeometryFields';
+import MorphFields from './MorphFields';
 import PlasticityFields from './PlasticityFields';
 import OrthotropicFields from './OrthotropicFields';
 import HyperelasticFields from './HyperelasticFields';
@@ -212,6 +213,9 @@ export default function NodePanel({ node, graphId, onClose }) {
             <Divider sx={{ borderColor: '#333' }} />
             {!props.geometry_id && !props.mesh_id && (
               <ParametricShapeFields props={props} setProp={setProp} />
+            )}
+            {props.shape !== 'domain_2d' && (props.geometry_id || props.shape === 'beam') && (
+              <MorphFields props={props} setProp={setProp} cad={!!props.geometry_id} />
             )}
             <FormControl size="small" fullWidth>
               <InputLabel sx={{ color: '#888' }}>Tipo de representación</InputLabel>

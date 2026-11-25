@@ -16,7 +16,7 @@ import {
 import { Close, Bolt, PlayArrow } from '@mui/icons-material';
 
 import useROMStore from '../../stores/romStore';
-import { reconstruct } from '../../utils/romPack';
+import { morphedXyz, reconstruct } from '../../utils/romPack';
 import { colormap, COLORBAR_CSS } from '../../utils/colormap';
 
 const label = { color: '#bbb', fontSize: 12 };
@@ -76,7 +76,8 @@ export default function ROMExplorer() {
   const fieldData = useMemo(() => {
     if (!pack || !result) return null;
     const t0 = performance.now();
-    const out = reconstruct(pack, result.coefficients, result.lambda, result.mu);
+    const out = reconstruct(pack, result.coefficients, result.lambda, result.mu, result.surface_vm_mpa);
+    out.xyz = morphedXyz(pack, result.params);
     out.ms = performance.now() - t0;
     return out;
   }, [pack, result]);
@@ -88,7 +89,7 @@ export default function ROMExplorer() {
     if (!geometry || !fieldData) return;
     const pos = geometry.attributes.position.array;
     const col = geometry.attributes.color.array;
-    const xyz = pack.xyz.data;
+    const { xyz } = fieldData;
     const k = autoWarp * warp * 1000;                  // m → mm, scaled
     const vals = field === 'vm' ? fieldData.vm : fieldData.dispMag;
     const vmax = field === 'vm' ? fieldData.maxVm : fieldData.maxDisp;

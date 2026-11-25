@@ -221,6 +221,8 @@ def graph_to_solver_spec(graph_id: str) -> dict:
 
     _set_physics(spec, material_nodes[0] if material_nodes else None)
     _finalize_physics(spec)
+    if geometry_nodes:
+        _morph(spec, ctx, geometry_nodes[0])
     return spec
 
 
@@ -1081,6 +1083,64 @@ def _set_physics(spec: dict, mat_node) -> None:
                                  'dilatación α (1/K).')
         spec['material']['alpha'] = a3 if a3 is not None else float(a)
         spec['material']['T_ref'] = float(props.get('T_ref') if props.get('T_ref') not in (None, '') else 20.0)
+
+
+def _face_names(ctx: dict, ids: list, what: str) -> list:
+    """face_set names for persistent CAD face ids on the study geometry."""
+    if not ctx.get('geometry_id'):
+        raise GraphSpecError(f'{what} tiene caras seleccionadas pero el nodo GEOMETRY no tiene una geometría CAD.')
+    from app.geometry.resolve import resolve_faces
+    res = resolve_faces(ctx['geometry_id'], ids)
+    bad = [i for i, r in res.items() if r['index'] is None]
+    if bad:
+        raise GraphSpecError(f'{what}: {len(bad)} de {len(ids)} caras no existen en la versión actual de la '
+                             'geometría. Vuelve a seleccionarlas.')
+    return [f"F_{r['index']}" for r in res.values()]
+
+
+MORPH_KINDS = ('translate', 'normal')
+
+
+def _morph(spec: dict, ctx: dict, geom_node: DesignNode) -> None:
+    """GEOMETRY ``morphs`` = geometric parameters [{label, kind translate|normal, entity_ids | face_set, dx dy dz,
+    amount_mm}] + ``morph_anchor_ids`` / ``morph_anchors`` → spec['morph'] (RBF morphing of the study mesh,
+    fem/morph.py). Parameters at 0 stay in the spec (the ROM can vary them); the kernel skips them and the hasher
+    drops them, so a study without non-zero parameters hashes as before. A 0 parameter without faces is ignored."""
+    props = geom_node.properties or {}
+    handles = []
+    for k, m in enumerate(props.get('morphs') or []):
+        what = f'Parámetro geométrico "{m.get("label") or k + 1}"'
+        if m.get('enabled') is False:
+            continue
+        amount = float(m['amount_mm']) * 1e-3 if m.get('amount_mm') not in (None, '') else 0.0
+        if amount == 0 and not (m.get('entity_ids') or m.get('face_set')):
+            continue
+        kind = m.get('kind', 'normal')
+        if kind not in MORPH_KINDS:
+            raise GraphSpecError(f'{what}: tipo "{kind}" desconocido (translate | normal).')
+        if m.get('entity_ids'):
+            faces = _face_names(ctx, m['entity_ids'], what)
+        elif m.get('face_set'):
+            faces = m['face_set'] if isinstance(m['face_set'], list) else [m['face_set']]
+        else:
+            raise GraphSpecError(f'{what}: selecciona las caras que se mueven.')
+        h = {'label': m.get('label') or f'p{k + 1}', 'kind': kind, 'face_set': sorted(faces),
+             'amount': amount}
+        if kind == 'translate':
+            d = [float(m.get(c) or 0) for c in ('dx', 'dy', 'dz')]
+            if not any(d):
+                raise GraphSpecError(f'{what}: la traslación necesita una dirección (dx, dy, dz).')
+            h['direction'] = d
+        handles.append(h)
+    if not handles:
+        return
+    if spec.get('mesh_source') == 'domain_2d':
+        raise GraphSpecError('Los parámetros geométricos (morphing) son para mallas 3-D, no para el dominio 2-D.')
+    spec['morph'] = {'handles': handles}
+    if props.get('morph_anchor_ids'):
+        spec['morph']['anchors'] = sorted(_face_names(ctx, props['morph_anchor_ids'], 'Caras fijas del morphing'))
+    elif props.get('morph_anchors'):
+        spec['morph']['anchors'] = sorted(props['morph_anchors'])
 
 
 def _faces(ctx: dict, node: DesignNode) -> list | None:

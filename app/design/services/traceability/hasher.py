@@ -168,6 +168,12 @@ def canonical_inputs(spec: dict) -> dict:
         s['inline_mesh_sha256'] = mesh_hash(np.asarray(s.pop('nodes', []), float),
                                             np.asarray(s.pop('elements', []), np.int64))
     s['physics'] = sorted(s.get('physics') or [])
+    if isinstance(s.get('morph'), dict):              # geometric parameters at 0 do not change the study
+        hs = [h for h in s['morph'].get('handles') or [] if float(h.get('amount') or 0) != 0]
+        if hs:
+            s['morph'] = {**s['morph'], 'handles': hs}
+        else:
+            s.pop('morph')
     vel = (s.get('material') or {}).get('velocity')
     if isinstance(vel, dict) and vel.get('run_id'):    # transport on a fluid run's velocity: hash its content
         s['material']['velocity'] = _run_result_identity(vel['run_id'])

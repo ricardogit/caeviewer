@@ -50,7 +50,8 @@ def run_rom_build(ctx, run_id: str, spec: dict) -> dict:
         cfg = spec.get('rom') or {}
         settings = ROMSettings.from_dict(cfg.get('settings'))
         progress(1, 'Mallando')
-        mesh, meta = kernel._build_mesh(spec, progress=lambda m: progress(1, m))
+        # base (un-morphed) mesh: the builder moves it to each geometry (geometric parameters, fem/morph.py)
+        mesh, meta = kernel._build_mesh({**spec, 'morph': None}, progress=lambda m: progress(1, m))
         tier = int(spec.get('tier', mesh.estimate_tier()))
         check_tier_limits(mesh.n_nodes, mesh.n_elements, mesh.n_dof_structural, tier)
         builder = PODROMBuilder(mesh, spec, cfg.get('parameter_space') or {}, settings,
@@ -59,7 +60,9 @@ def run_rom_build(ctx, run_id: str, spec: dict) -> dict:
         val = rom.pop('validation')
         samples = rom.pop('samples')
         summary = {
-            'kind': 'rom', 'method': 'POD-Galerkin (afín en λ, μ y cargas)',
+            'kind': 'rom', 'method': 'POD-Galerkin (afín en λ, μ y cargas' + (
+                '; geometría: operadores reducidos interpolados en rejilla de Chebyshev)' if builder.geo_keys else ')'),
+            'geometric_parameters': builder.geo_keys,
             'element_type': mesh.element_type, 'n_nodes': mesh.n_nodes, 'n_elements': mesh.n_elements,
             'n_dof': mesh.n_dof_structural, 'tier': tier,
             'n_snapshots': settings.n_snapshots, 'n_modes': int(rom['r']),
@@ -72,7 +75,7 @@ def run_rom_build(ctx, run_id: str, spec: dict) -> dict:
             'n_surface_nodes': int(len(rom['surf_nodes'])),
             'build_s': round(rom.pop('build_s'), 2),
             'settings': settings.to_dict(),
-            'mesh_hash': mesh_hash(mesh.nodes, mesh.elements),
+            'mesh_hash': mesh_hash(builder.mesh_nom.nodes, mesh.elements),
             'result_hash': array_hash(rom['Phi']),
             'converged': True,
         }

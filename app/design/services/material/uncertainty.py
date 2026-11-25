@@ -187,7 +187,16 @@ class ROMEvaluator:
         return all(lo - 1e-9 * abs(hi - lo) <= q[k] <= hi + 1e-9 * abs(hi - lo) for k, (lo, hi) in self.space.items()
                    if k in q and k != 'E')
 
+    def _evaluate_geo(self, q: dict):
+        """Geometric ROM: operators interpolated and strains through J(a) per sample (no quadratic forms)."""
+        full = {k: float(q.get(k, p['nominal'])) for k, p in self.params.items()}
+        ev = evaluate_arrays(self.rom, full, with_surface=True)
+        disp = self.rom['surf_phi'] @ ev['ur'].astype(np.float32)
+        return ev['max_von_mises_pa'], ev['max_displacement_m'], disp, ev['surface_vm']
+
     def evaluate(self, q: dict):
+        if 'geo_nodes' in self.rom:
+            return self._evaluate_geo(q)
         full = {k: float(q.get(k, p['nominal'])) for k, p in self.params.items()}
         ev = evaluate_arrays(self.rom, full)
         ur = ev['ur'].astype(np.float32)
@@ -200,6 +209,10 @@ class ROMEvaluator:
         """Vectorized evaluate() for a block of samples: one GEMM per field instead of B small ones.
         Returns max_vm (B,), max_u (B,), disp (B, n_s, 3), vm (B, n_s)."""
         rom = self.rom
+        if 'geo_nodes' in rom:
+            out = [self._evaluate_geo(q) for q in qs]
+            return (np.array([o[0] for o in out]), np.array([o[1] for o in out]),
+                    np.stack([o[2] for o in out]), np.stack([o[3] for o in out]))
         full = [{k: float(q.get(k, p['nominal'])) for k, p in self.params.items()} for q in qs]
         lm = np.array([lame(f['E'], f['nu']) for f in full])                  # (B, 2)
         lam, mu = lm[:, 0], lm[:, 1]
@@ -225,7 +238,7 @@ class FullEvaluator:
         self.b = builder
         self.tb = tb
         builder._setup()
-        m = builder.mesh
+        m = builder.mesh_nom                     # geometric parameters: surface shown at the nominal geometry
         snodes, tris, A = surface_operator(m)
         self.snodes, self.A = snodes, A
         self.surf_xyz = m.nodes[snodes]
@@ -247,7 +260,7 @@ class FullEvaluator:
         u = np.zeros(b.mesh.n_dof_structural)
         u[b.free] = b.full_solve(q)
         lam, mu = lame(full['E'], full['nu'])
-        eps_el = self.tb.strain_at(b.mesh.nodes, b.mesh.elements, u, CENTROID)
+        eps_el = self.tb.strain_at(b.nodes_at(q), b.mesh.elements, u, CENTROID)
         vm_el = von_mises_voigt(stress_from_strain(eps_el, lam, mu))
         U = u.reshape(-1, 3)
         disp = U[self.snodes]

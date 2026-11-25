@@ -63,9 +63,13 @@ class ROMOnlineSolver:
         q = {p['key']: float(params.get(p['key'], p['nominal'])) for p in rom['params']}
         within = all(lo - 1e-9 * abs(hi - lo) <= q[k] <= hi + 1e-9 * abs(hi - lo)
                      for k, (lo, hi) in rom['space'].items())
-        ev = evaluate_arrays(rom, q)
+        geo = 'geo_nodes' in rom
+        ev = evaluate_arrays(rom, q, with_surface=geo)
         ms = (time.perf_counter() - t0) * 1000
-        return {
+        extra = {}
+        if geo:   # the surface strain depends on the geometry: the field travels with the answer [MPa]
+            extra['surface_vm_mpa'] = np.round(ev['surface_vm'] / 1e6, 4).astype(np.float32).tolist()
+        return {**extra,
             'coefficients': ev['ur'].tolist(),
             'lambda': ev['lambda'], 'mu': ev['mu'],
             'max_displacement_mm': ev['max_displacement_m'] * 1000,

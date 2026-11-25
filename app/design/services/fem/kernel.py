@@ -1530,6 +1530,17 @@ class FEMKernel:
     # ── Mesh builder ──────────────────────────────────────────────────────────
 
     def _build_mesh(self, spec: dict, progress=None) -> tuple[FEMMesh, dict]:
+        """Study mesh (+ meta); ``spec['morph']`` moves it with the RBF morpher (fem/morph.py), so every tool
+        that builds its mesh here (run, ROM, topology, uncertainty, adaptive) sees the morphed geometry."""
+        morph = spec.get('morph')
+        handles = [h for h in (morph or {}).get('handles') or [] if float(h.get('amount') or 0) != 0]
+        if handles:          # parameters at 0 are kept in the spec for the ROM; they do not move anything
+            from app.design.services.fem import morph as mo
+            mesh, meta = self._build_mesh({**spec, 'morph': None}, progress=progress)
+            if progress:
+                progress('Morphing de la geometría (RBF)')
+            mesh, rep = mo.apply(mesh, {**morph, 'handles': handles})
+            return mesh, {**meta, 'morph': {**rep, 'labels': [h.get('label') for h in handles]}}
         source = spec.get('mesh_source', 'inline')
         p = spec.get('mesh_params') or {}
         order = int(p.get('order', spec.get('element_order', 1)))

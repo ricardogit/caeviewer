@@ -44,7 +44,8 @@ def make_evaluator(spec: dict, kernel=None, progress=None, check_cancel=None):
     from app.design.services.fem.solver import check_tier_limits
     from app.design.services.rom.pod import PODROMBuilder
     kernel = kernel or FEMKernel()
-    mesh, meta = kernel._build_mesh(spec, progress=progress)
+    # base (un-morphed) mesh: the builder applies the geometric parameters itself (fem/morph.py)
+    mesh, meta = kernel._build_mesh({**spec, 'morph': None}, progress=progress)
     tier = int(spec.get('tier', mesh.estimate_tier()))
     check_tier_limits(mesh.n_nodes, mesh.n_elements, mesh.n_dof_structural, tier)
     # the builder is used only for its affine full-order operators; the box is informative
