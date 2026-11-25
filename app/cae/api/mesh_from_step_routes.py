@@ -97,6 +97,9 @@ def mesh_from_step():
             gmsh_extra=gmsh_extra,
         )
     except RuntimeError as exc:
+        from app.design.services.fem.cad_mesh import CADMeshError
+        if isinstance(exc, CADMeshError):            # geometry problem reported by the repair loop
+            return jsonify({"error": str(exc)}), 422
         msg = str(exc)
         if "every algorithm" in msg:                 # geometry problem, not a missing Gmsh
             return jsonify({"error": msg}), 422

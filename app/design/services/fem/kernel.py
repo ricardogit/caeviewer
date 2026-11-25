@@ -224,6 +224,17 @@ class FEMKernel:
         else:
             mesh_meta = {}
 
+        absorbed = set(mesh_meta.get('absorbed_faces') or [])
+        if absorbed:   # CAD faces merged into a mesh compound by the repair loop carry no triangles
+            names = [n for e in solver_spec.get('bcs', []) + solver_spec.get('loads', [])
+                     for n in (e.get('face_set') if isinstance(e.get('face_set'), list) else [e.get('face_set')])]
+            used = sorted({int(n[2:]) for n in names
+                           if isinstance(n, str) and n.startswith('F_') and n[2:].isdigit() and int(n[2:]) in absorbed})
+            if used:
+                raise ValueError('Las caras CAD ' + ', '.join(f'#{f}' for f in used) + ' quedaron fusionadas con sus '
+                                 'vecinas al reparar la malla (cara diminuta o tangente) y no tienen elementos: '
+                                 'aplica la condición en una cara vecina o cambia el tamaño de elemento.')
+
         # 2. Tier check (exact, after meshing)
         tier = int(solver_spec.get('tier', mesh.estimate_tier()))
         check_tier_limits(mesh.n_nodes, mesh.n_elements, mesh.n_dof_structural, tier)

@@ -220,6 +220,21 @@ export function SummaryRows({ header }) {
     ] : []),
     ['Elemento', s.element_type || '—'],
     ['Nodos / elementos', s.n_nodes ? `${s.n_nodes.toLocaleString()} / ${(s.n_elements || 0).toLocaleString()}` : '—'],
+    ...(s.mesh?.quality ? (() => {
+      const q = s.mesh.quality;
+      const r = s.mesh.repair || {};
+      const fixes = [
+        r.local_size_curves ? `${r.local_size_curves} curvas refinadas` : null,
+        r.compounds?.length ? `${r.compounds.length} caras fusionadas` : null,
+        r.meshadapt_faces?.length ? `${r.meshadapt_faces.length} caras con MeshAdapt` : null,
+        s.mesh.straightened_t10 ? `${s.mesh.straightened_t10} T10 enderezados` : null,
+      ].filter(Boolean);
+      return [
+        ['Calidad de malla', `diedro mín. ${fmt(q.dihedral_min_deg)}° · ${q.n_dihedral_lt_5} el. < 5° · `
+          + `η mín. ${fmt(q.mean_ratio_min)} (media ${fmt(q.mean_ratio_mean)})`],
+        ...(fixes.length ? [['Reparación de malla', `${fixes.join(' · ')} (${r.rounds} rondas)`]] : []),
+      ];
+    })() : []),
     ...(hasU ? [
       header?.material?.E1
         ? ['E1 / E2 / E3', [header.material.E1, header.material.E2, header.material.E3].map(v => fmt(v / 1e9)).join(' / ') + ' GPa']

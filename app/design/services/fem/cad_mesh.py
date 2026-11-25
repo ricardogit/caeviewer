@@ -25,11 +25,14 @@ from app.design.services.fem.mesh import FEMMesh, _gmsh_lock, gmsh_extract
 
 logger = logging.getLogger(__name__)
 
-MESHER_VERSION = 4          # bump when meshing options change (invalidates the cache)
+MESHER_VERSION = 5          # bump when meshing options change (invalidates the cache); 5 = repair loop, HXT
 DEFAULT_TARGET_TETS = 15_000
 REGULAR_TET = 1.0 / (6.0 * np.sqrt(2.0))   # volume of a regular tet of edge 1
 UNIT_TO_M = {'mm': 1e-3, 'm': 1.0, 'cm': 1e-2, 'in': 0.0254}
-ALGORITHMS_3D = (1, 10, 4)  # Delaunay, HXT, Frontal — fresh Gmsh session per attempt
+ALGORITHMS_3D = (10, 1, 4)  # HXT (fewest slivers, deterministic with 1 thread), Delaunay, Frontal
+MAX_REPAIR_ROUNDS = 10      # Gmsh sessions per mesh (repair rounds + algorithm fallbacks)
+REPAIR_REFINE_ROUNDS = 2    # local refinements of a colliding face pair before it becomes a compound
+MAX_SURFACE_TRIANGLES = 400_000
 
 
 class CADMeshError(RuntimeError):
@@ -135,46 +138,133 @@ def _read(path) -> tuple[FEMMesh, dict]:
     return mesh, meta
 
 
-def _attempt(brep, occ, h: float, order: int, algo: int, scale_m: float, report: dict):
-    from app.design.services.fem.tet_batch import canonicalize, volumes
+class _RepairNeeded(Exception):
+    """The 2-D mesh must be repaired: self-intersecting face pairs {(a, b): curves to refine} and faces whose mesh
+    does not follow the CAD surface [{surface, area_ratio, chord}]."""
+
+    def __init__(self, pairs: dict, unfaithful: list | None = None):
+        super().__init__(f'{len(pairs)} pares de caras que se cruzan, {len(unfaithful or [])} caras infieles')
+        self.pairs = pairs
+        self.unfaithful = unfaithful or []
+
+
+def _apply_plan(gmsh, h: float, opts: dict, plan: dict):
+    """Global sizes + the repair plan: local sizes on curves (Distance + Threshold), compounds, and — while local
+    sizes are active — the curvature size per face as Constant fields clamped at the usual minimum (lowering
+    MeshSizeMin for the repair must not refine every fillet of the part)."""
+    from app.design.services.fem.mesh_repair import face_radius
+    hmin = h * opts['min_factor']
+    targets = plan['targets']
+    gmsh.option.setNumber('Mesh.MeshSizeMax', h)
+    gmsh.option.setNumber('Mesh.MeshSizeMin', min([hmin] + list(targets.values())))
+    gmsh.option.setNumber('Mesh.MeshSizeFromCurvature', 0 if targets else opts['curvature'])
+    for grp in plan['compounds']:
+        gmsh.model.mesh.setCompound(2, sorted(grp))
+    for sf in sorted(plan['meshadapt']):
+        gmsh.model.mesh.setAlgorithm(2, sf, 1)          # MeshAdapt: meshes in 3-D, robust to bad pcurves
+    if not targets:
+        return
+    fld = gmsh.model.mesh.field
+    fields = []
+    for _, sf in gmsh.model.getEntities(2):
+        r = face_radius(gmsh, sf)
+        size = max(hmin, min(h, 2 * np.pi * r / opts['curvature'])) if r else h
+        if size < h:
+            c = fld.add('Constant')
+            fld.setNumbers(c, 'SurfacesList', [sf])
+            fld.setNumber(c, 'VIn', size)
+            fld.setNumber(c, 'VOut', h)
+            fld.setNumber(c, 'IncludeBoundary', 1)
+            fields.append(c)
+    for size in sorted(set(targets.values())):
+        d = fld.add('Distance')
+        fld.setNumbers(d, 'CurvesList', sorted(c for c, v in targets.items() if v == size))
+        fld.setNumber(d, 'Sampling', 50)
+        t = fld.add('Threshold')
+        fld.setNumber(t, 'InField', d)
+        for k, v in (('SizeMin', size), ('SizeMax', h), ('DistMin', size), ('DistMax', 4 * h)):
+            fld.setNumber(t, k, v)
+        fields.append(t)
+    m = fld.add('Min')
+    fld.setNumbers(m, 'FieldsList', fields)
+    fld.setAsBackgroundMesh(m)
+
+
+def _attempt(brep, occ, h: float, order: int, algo: int, scale_m: float, report: dict, plan: dict):
+    from app.design.services.fem.mesh_repair import (straighten_invalid_t10, surface_fidelity,
+                                                     surface_intersections)
+    from app.design.services.fem.tet_batch import canonicalize
     from app.geometry.gmsh_bridge import gmsh_session, gmsh_signatures, import_brep, match_faces
     with gmsh_session('fem', heal=False) as gmsh:
         import_brep(brep)
         bridge = match_faces(occ, gmsh_signatures(), strict=True)
         report['bridge'] = {k: bridge[k] for k in ('matched', 'grouped_by_solid', 'max_dev')}
         report['tag_to_face'] = {int(t): int(f) for f, t in bridge['face_to_tag'].items()}
-        opts = MESH_OPTS[order]
-        gmsh.option.setNumber('Mesh.MeshSizeMax', h)
-        gmsh.option.setNumber('Mesh.MeshSizeMin', h * opts['min_factor'])
-        gmsh.option.setNumber('Mesh.MeshSizeFromCurvature', opts['curvature'])
+        _apply_plan(gmsh, h, MESH_OPTS[order], plan)
         gmsh.option.setNumber('Mesh.Algorithm3D', algo)
         gmsh.option.setNumber('Mesh.Optimize', 1)
         gmsh.option.setNumber('General.NumThreads', 1)   # >1 thread gives a different mesh per run
+        gmsh.model.mesh.generate(2)
+        n_tri = len(gmsh.model.mesh.getElementsByType(2)[0])
+        if n_tri > MAX_SURFACE_TRIANGLES:
+            raise CADMeshError(f'La malla de superficie tiene {n_tri:,} triángulos (máximo '
+                               f'{MAX_SURFACE_TRIANGLES:,}): aumenta el tamaño de elemento.')
+        unfaithful = surface_fidelity(gmsh, h)
+        pairs = surface_intersections(gmsh)
+        if pairs or unfaithful:
+            adj = {s: set(gmsh.model.getAdjacencies(2, s)[1]) for ab in pairs for s in ab}
+            raise _RepairNeeded({ab: sorted((adj[ab[0]] & adj[ab[1]]) or (adj[ab[0]] | adj[ab[1]]))
+                                 for ab in pairs}, unfaithful)
         gmsh.model.mesh.generate(3)
         if not len(gmsh.model.mesh.getElementsByType(4)[0]):
-            raise CADMeshError('Gmsh no generó tetraedros.')
+            raise RuntimeError('Gmsh no generó tetraedros.')
         if order == 2:
             gmsh.model.mesh.setOrder(2)
         surfaces = {f'F_{fi}': tag for fi, tag in bridge['face_to_tag'].items()}
-        nodes, tets, faces = gmsh_extract(gmsh, surfaces)
+        nodes, tets, faces = gmsh_extract(gmsh, surfaces, allow_empty=bool(plan['compounds']))
+        report['absorbed_faces'] = sorted(int(n[2:]) for n in surfaces if n not in faces)
         nodes = nodes * scale_m
         if order == 2:
-            try:
-                tets_c = canonicalize(nodes, tets, reorder_mids=False)
-                volumes(nodes, tets_c)          # raises on non-positive Jacobian at any Gauss point
-            except ValueError as e:
-                # curved mid-edge nodes inverted some elements: fall back to straight-sided T10
-                report['curved_t10_rejected'] = str(e)
-                gmsh.model.mesh.setOrder(1)
-                gmsh.option.setNumber('Mesh.SecondOrderLinear', 1)
-                gmsh.model.mesh.setOrder(2)
-                nodes, tets, faces = gmsh_extract(gmsh, surfaces)
-                nodes = nodes * scale_m
+            # curved mid nodes fold some boundary elements (4 corners on the surface): straighten those only
+            tets = canonicalize(nodes, tets, reorder_mids=False)
+            nodes, report['straightened_t10'] = straighten_invalid_t10(nodes, tets)
         return FEMMesh(nodes, tets, face_sets=faces, mids_known=True)
 
 
+def _add_compound(plan: dict, a: int, b: int):
+    for grp in plan['compounds']:
+        if a in grp or b in grp:
+            grp.update((a, b))
+            return
+    plan['compounds'].append({a, b})
+
+
+def _update_plan(plan: dict, pairs: dict, h: float, tries: dict, unfaithful: list = ()):
+    """Local size h/2, halved per round down to h/8, on the curves shared by each colliding pair; a pair that
+    collides again after REPAIR_REFINE_ROUNDS refinements is meshed as one compound (tangent faces never
+    separate by refinement). A face whose mesh does not follow the CAD surface is meshed with MeshAdapt; if it
+    still does not, the face is reported (CADMeshError)."""
+    for f in unfaithful:
+        sf = f['surface']
+        if sf in plan['meshadapt']:
+            plan['failed_faces'].append(f)
+        plan['meshadapt'].add(sf)
+    for ab, curves in pairs.items():
+        tries[ab] = tries.get(ab, 0) + 1
+        if tries[ab] > REPAIR_REFINE_ROUNDS:
+            _add_compound(plan, *ab)
+            continue
+        for c in curves:
+            t = plan['targets'].get(c)
+            plan['targets'][c] = h * 0.5 if t is None else max(h / 8, t * 0.5)
+
+
 def mesh_geometry(geometry_id, mesh_size=None, order: int = 2, progress=None) -> tuple[FEMMesh, dict]:
-    """Mesh a ready geometry (cached). ``mesh_size`` in geometry units (mm)."""
+    """Mesh a ready geometry (cached). ``mesh_size`` in geometry units (mm).
+
+    Rounds in fresh Gmsh sessions (a failed 3-D pass leaves the session unusable): 2-D self-intersections and
+    3-D errors naming two surfaces update the repair plan (local sizes, compounds — see mesh_repair); other
+    3-D errors move to the next 3-D algorithm."""
     if order not in (1, 2):
         raise CADMeshError('El orden de elemento debe ser 1 (T4) o 2 (T10).')
     geo, faces, solids = _load(geometry_id)
@@ -190,38 +280,82 @@ def mesh_geometry(geometry_id, mesh_size=None, order: int = 2, progress=None) ->
     from app.geometry.storage import abs_path
     scale_m = UNIT_TO_M.get(geo.units or 'mm', 1e-3)
     occ = {'faces': faces, 'solids': solids, 'scale': geo.scale}
-    report: dict = {'attempts': []}
-    t0 = time.perf_counter()
-    mesh = None
     with _gmsh_lock:
-        for algo in ALGORITHMS_3D:
-            if progress:
-                progress(f'Mallando con Gmsh (algoritmo {algo}, h={h:.3g} {geo.units})')
-            try:
-                mesh = _attempt(str(abs_path(geo.brep_uri)), occ, h, order, algo, scale_m, report)
-                report['attempts'].append({'algorithm3d': algo, 'ok': True})
-                break
-            except Exception as e:                       # FaceBridgeError is fatal, meshing errors retry
-                from app.geometry.gmsh_bridge import FaceBridgeError
-                if isinstance(e, FaceBridgeError):
-                    raise CADMeshError(f'Puente de caras CAD↔Gmsh falló: {e}') from e
-                report['attempts'].append({'algorithm3d': algo, 'ok': False, 'error': str(e)[:300]})
-                logger.warning('Meshing geometry %s with algorithm %s failed: %s', geo.id, algo, e)
-    tag_to_face = report.pop('tag_to_face', {})
-    if mesh is None:
-        raise CADMeshError(_explain_failure(report['attempts'], tag_to_face))
+        mesh, report, secs = mesh_brep(str(abs_path(geo.brep_uri)), occ, h, order, scale_m, progress,
+                                       label=f'{geo.id}', units=geo.units)
     meta = {'geometry_id': str(geo.id), 'geometry_name': geo.name, 'geometry_version': geo.version,
             'mesh_size': h, 'units': geo.units, 'order': order, 'element_type': mesh.element_type,
             'n_nodes': mesh.n_nodes, 'n_elements': mesh.n_elements, 'n_dof': mesh.n_dof_structural,
-            'n_face_sets': len(mesh.face_sets), 'mesh_seconds': round(time.perf_counter() - t0, 3),
-            **report}
+            'n_face_sets': len(mesh.face_sets), 'mesh_seconds': secs, **report}
     _save(path, mesh, meta)
     return mesh, {**meta, 'cache_hit': False}
 
 
+def mesh_brep(brep: str, occ: dict, h: float, order: int, scale_m: float, progress=None, label: str = '',
+              units: str = 'mm') -> tuple[FEMMesh, dict, float]:
+    """The meshing loop on a BREP + its OCC signatures (no DB): → (mesh, report, seconds). Caller holds the
+    Gmsh lock."""
+    from app.design.services.fem.mesh_repair import tet_quality
+    from app.geometry.gmsh_bridge import FaceBridgeError
+    report: dict = {'attempts': []}
+    plan: dict = {'targets': {}, 'compounds': [], 'meshadapt': set(), 'failed_faces': []}
+    tries: dict = {}
+    algos = list(ALGORITHMS_3D)
+    t0 = time.perf_counter()
+    mesh = None
+    for rnd in range(MAX_REPAIR_ROUNDS):
+        algo = algos[0]
+        if progress:
+            progress(f'Mallando con Gmsh (ronda {rnd + 1}, algoritmo {algo}, h={h:.3g} {units})')
+        try:
+            mesh = _attempt(brep, occ, h, order, algo, scale_m, report, plan)
+            report['attempts'].append({'algorithm3d': algo, 'ok': True})
+            break
+        except FaceBridgeError as e:
+            raise CADMeshError(f'Puente de caras CAD↔Gmsh falló: {e}') from e
+        except CADMeshError:
+            raise
+        except _RepairNeeded as e:
+            report['attempts'].append({'algorithm3d': algo, 'ok': False, 'repair': 'surface',
+                                       'pairs': [list(ab) for ab in e.pairs], 'unfaithful': e.unfaithful})
+            _update_plan(plan, e.pairs, h, tries, e.unfaithful)
+            if plan['failed_faces']:
+                tf = report.get('tag_to_face', {})
+                bad = ', '.join(f"#{tf.get(f['surface'], f['surface'])} (área ×{f['area_ratio']}, "
+                                f"desviación {f['chord']:.3g} {units})" for f in plan['failed_faces'][:6])
+                raise CADMeshError('La malla de superficie no sigue la geometría CAD en las caras ' + bad
+                                   + ' ni con MeshAdapt: revisa esas caras (curvas de recorte) en el CAD.')
+        except Exception as e:                       # meshing error: compound the named pair or next algorithm
+            msg = str(e)
+            named = [int(x) for x in re.findall(r'surface (\d+)', msg)]
+            report['attempts'].append({'algorithm3d': algo, 'ok': False, 'error': msg[:300]})
+            logger.warning('Meshing %s (round %d, algorithm %s) failed: %s', label, rnd, algo, msg)
+            if len(named) >= 2 and not any(set(named[:2]) <= g for g in plan['compounds']):
+                _add_compound(plan, named[0], named[1])
+            elif len(algos) > 1:
+                algos.pop(0)
+            else:
+                break
+    tag_to_face = report.pop('tag_to_face', {})
+    if mesh is None:
+        raise CADMeshError(_explain_failure(report['attempts'], tag_to_face))
+    report['repair'] = {'rounds': len(report['attempts']), 'local_size_curves': len(plan['targets']),
+                        'meshadapt_faces': sorted(tag_to_face.get(t, -t) for t in plan['meshadapt']),
+                        'min_local_size': min(plan['targets'].values()) if plan['targets'] else None,
+                        'compounds': [sorted(tag_to_face.get(t, -t) for t in g) for g in plan['compounds']]}
+    report['quality'] = tet_quality(mesh.nodes, mesh.elements)
+    return mesh, report, round(time.perf_counter() - t0, 3)
+
+
 def _explain_failure(attempts: list, tag_to_face: dict) -> str:
     """User-facing reason, with Gmsh surface tags translated to CAD face numbers."""
-    errs = [a.get('error', '') for a in attempts if not a.get('ok')]
+    errs = [a.get('error', '') for a in attempts if not a.get('ok') and a.get('error')]
+    if not errs:
+        pairs = sorted({f for a in attempts for ab in a.get('pairs', []) for t in ab
+                        for f in [tag_to_face.get(t)] if f})
+        return ('La malla de superficie sigue autointersectándose tras refinar y fusionar caras'
+                + (f' (caras {", ".join(f"#{f}" for f in pairs[:12])})' if pairs else '')
+                + '. Prueba otro tamaño de elemento o repara la geometría en el CAD.')
     tags = sorted({int(t) for e in errs for t in re.findall(r'surface (\d+)', e)})
     faces = [tag_to_face[t] for t in tags if t in tag_to_face]
     text = ' '.join(errs)

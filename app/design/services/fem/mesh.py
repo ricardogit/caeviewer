@@ -423,13 +423,15 @@ class FEMMesh:
         return cls(nodes, elements, node_sets=node_sets)
 
 
-def gmsh_extract(gmsh, surfaces: dict) -> tuple[np.ndarray, np.ndarray, dict]:
+def gmsh_extract(gmsh, surfaces: dict, allow_empty: bool = False) -> tuple[np.ndarray, np.ndarray, dict]:
     """Read the current Gmsh mesh: compact nodes, tets (4 or 10 nodes) and the
     boundary triangles (3 or 6 nodes) of each named surface tag in ``surfaces``.
     T10 connectivity is returned in the internal mid-node order (tet_batch).
 
     Only nodes used by volume elements are kept (Gmsh also returns geometry-only
-    nodes); indices are 0-based into the returned node array.
+    nodes); indices are 0-based into the returned node array. ``allow_empty``: a
+    surface without triangles (absorbed by a mesh compound) is left out instead of
+    raising.
     """
     tags, coords, _ = gmsh.model.mesh.getNodes()
     coords = coords.reshape(-1, 3)
@@ -463,6 +465,8 @@ def gmsh_extract(gmsh, surfaces: dict) -> tuple[np.ndarray, np.ndarray, dict]:
             if len(en):
                 tris.append(lookup[en.astype(np.int64)].reshape(-1, n))
         if not tris:
+            if allow_empty:
+                continue
             raise RuntimeError(f"Surface {name} (tag {stag}) has no triangles.")
         t = remap[tris[0]]
         if (t < 0).any():

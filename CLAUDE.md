@@ -287,9 +287,26 @@ src/
 with Gmsh, maps Gmsh surfaces to persistent CAD faces through the H1a bridge (DB signatures, no pythonOCC),
 converts mm → m and caches the result in `DATA_DIR/meshes/<geometry_id>/<key>.npz` (key includes Gmsh
 version and `MESHER_VERSION`; bump it when options change). `NumThreads=1` (multithreaded Gmsh is not
-deterministic). Curved T10 falls back to straight mids if any Jacobian ≤ 0. Mesh options per order in
-`MESH_OPTS`. `estimate_size()` is only an estimate (observed −25 %…+140 %); exact size once cached.
-Some parts (e.g. examples "tapa entredos", "Cuerpo") cannot be meshed: self-intersecting surface mesh.
+deterministic). Mesh options per order in `MESH_OPTS`. `estimate_size()` is only an estimate (observed
+−25 %…+140 %); exact size once cached. **Repair loop** (`mesh_brep`, DB-free, `MESHER_VERSION 5`, helpers in
+`fem/mesh_repair.py`): rounds in fresh Gmsh sessions (a failed 3-D pass corrupts the session), HXT first
+(`ALGORITHMS_3D` 10, 1, 4; deterministic with 1 thread), no Gmsh healing. After the 2-D pass: (a) triangle-triangle
+intersections (grid-hashed Möller–Trumbore) → local size h/2 … h/8 (Distance + Threshold) on the curves the
+colliding faces share, while per-face Constant curvature fields replace MeshSizeFromCurvature (lowering MeshSizeMin
+globally refined every fillet: 14.7 GB on "tapa"); a pair still colliding after 2 refinements → `setCompound`
+(absorbed faces get no face set; a BC/LOAD on one → clear error in the kernel); 3-D errors naming two surfaces →
+compound too, other 3-D errors → next algorithm. (b) `surface_fidelity`: a face whose triangle centroids are
+> h/2 from the CAD surface (or area × 2) → MeshAdapt on that face (bad B-spline pcurves: Frontal/Delaunay spanned a
+90° arc on "Cuerpo", +0.7 % volume); still unfaithful → CADMeshError naming the faces. Cap
+`MAX_SURFACE_TRIANGLES` 400K. T10: only invalid elements (det J ≤ 0 at 4 Gauss + 14 degree-5 points; almost all
+tets with 4 boundary corners) get straight mids (`straighten_invalid_t10`), not the whole mesh. Report `repair`
+{rounds, local_size_curves, meshadapt_faces, compounds}, `straightened_t10`, `quality` (min dihedral, mean ratio)
+→ run summary `mesh` → Results rows «Calidad / Reparación de malla». CAE-mode STEP→mesh tetra
+(`step_mesher._mesh_tetra_unified`) uses the same loop. Hito `python validate_cad_mesh.py [--part …]` (example
+BREPs in `data/face_bridge_spike/`): 6/7 parts mesh (before 4, all straight T10), volume −0.03…+0.02 %, deterministic;
+"tapa entredos" is reported (faces 20/34 coincide with cylinder 63: a double sheet in the B-rep — OCC fuse /
+removeAllDuplicates / healShapes do not fix it). Slivers remain (min dihedral ≲ 1° on Cuerpo/Pedestal; no sliver
+removal yet). Tests `tests/test_cad_mesh.py`.
 
 **BC/LOAD on CAD faces:** BC/LOAD nodes store `entity_ids` (persistent face UUIDs from `geometry_entities`).
 `app/geometry/resolve.py` resolves them to the study geometry version (following `parent_entity_id`);

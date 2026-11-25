@@ -87,6 +87,47 @@ def _configure_hexa(gmsh, strategy: str) -> None:
         gmsh.option.setNumber("Mesh.SubdivisionAlgorithm", 0)
 
 
+def _mesh_tetra_unified(step_path: str, output_vtu: str, refinement: int, gmsh_extra: dict | None) -> dict:
+    import meshio
+    from app.design.services.fem.cad_mesh import CADMeshError, mesh_brep
+    from app.design.services.fem.mesh import _gmsh_lock as fem_gmsh_lock
+    from app.geometry.gmsh_bridge import gmsh_session, gmsh_signatures, import_brep
+
+    order = 2 if int((gmsh_extra or {}).get("Mesh.ElementOrder", 1)) >= 2 else 1
+    t0 = time.time()
+    with fem_gmsh_lock:
+        with gmsh_session("step-sig"):
+            import_brep(step_path)
+            gm = gmsh_signatures()
+            if not gm["volumes"]:
+                raise CADMeshError("El STEP no contiene sólidos (solo superficies): no se puede mallar en volumen.")
+        bb = gm["bbox"]
+        diag = math.dist(bb[:3], bb[3:])
+        if diag == 0:
+            raise ValueError("Model has zero bounding-box diagonal — geometry may be empty.")
+        mesh_size = diag / (refinement * 10)
+        occ = {"faces": [{**f, "solid": f["volume_tag"]} for f in gm["surfaces"]], "solids": gm["volumes"],
+               "scale": gm["scale"]}
+        mesh, report, secs = mesh_brep(step_path, occ, mesh_size, order, 1.0, label=os.path.basename(step_path))
+    cell = "tetra10" if mesh.elements.shape[1] == 10 else "tetra"
+    meshio.write(output_vtu, meshio.Mesh(points=mesh.nodes, cells=[(cell, mesh.elements)]))
+    elapsed = time.time() - t0
+    lo, hi = mesh.nodes.min(0), mesh.nodes.max(0)
+    logger.info(f"Mesh saved: {mesh.n_nodes} nodes, {mesh.n_elements} {cell} ({secs:.1f} s) → {output_vtu}")
+    return {
+        "node_count": int(mesh.n_nodes),
+        "element_count": int(mesh.n_elements),
+        "element_types": {cell: int(mesh.n_elements)},
+        "bounding_box": {"min_x": float(lo[0]), "max_x": float(hi[0]), "min_y": float(lo[1]),
+                         "max_y": float(hi[1]), "min_z": float(lo[2]), "max_z": float(hi[2])},
+        "mesh_size_used": mesh_size,
+        "elapsed_s": round(elapsed, 2),
+        "algorithm_used": f"hxt+repair ({report['repair']['rounds']} rondas)",
+        "quality": report["quality"],
+        "repair": report["repair"],
+    }
+
+
 def mesh_step_file(
     step_path: str,
     output_vtu: str,
@@ -143,6 +184,11 @@ def mesh_step_file(
     if mesh_type not in ("tetra", "hexa", "hybrid"):
         logger.warning(f"Unknown mesh_type '{mesh_type}', falling back to 'tetra'")
         mesh_type = "tetra"
+
+    if mesh_type == "tetra":
+        # same meshing loop as the FEM kernel (cad_mesh.mesh_brep): HXT with 1 thread (deterministic), repair of
+        # self-intersecting / unfaithful surface meshes, local T10 straightening, quality report
+        return _mesh_tetra_unified(step_path, output_vtu, refinement, gmsh_extra)
 
     # A surface mesh that touches itself (thin walls, tangent faces) makes the Delaunay-based 3-D algorithms stop
     # with "PLC Error: a segment and a facet intersect"; Frontal often still works. For tetra meshes the other
