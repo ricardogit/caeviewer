@@ -15,7 +15,7 @@ import {
 import { Add, Delete } from '@mui/icons-material';
 import useDesignStore from '../../stores/designStore';
 import useGeoMapStore from '../../stores/geoMapStore';
-import { SpeciesRow } from './TransportFields';
+import { SpeciesRow, studySpecies } from './TransportFields';
 
 const txt = { style: { color: '#fff' } };
 const lbl = { style: { color: '#888' } };
@@ -59,8 +59,7 @@ export function useDomainSides() {
 export function useSWSpecies() {
   const nodes = useDesignStore((s) => s.graphData.nodes);
   return useMemo(() => {
-    const m = nodes.find((n) => n.data?.node_type === 'MATERIAL' && n.data?.properties?.model_type === 'shallow_water');
-    return (m?.data?.properties?.species || []).map((s, i) => ({ ...s, name: (s.name || '').trim() || `Especie ${i + 1}` }));
+    return studySpecies(nodes, 'shallow_water').map((s, i) => ({ ...s, name: (s.name || '').trim() || `Especie ${i + 1}` }));
   }, [nodes]);
 }
 

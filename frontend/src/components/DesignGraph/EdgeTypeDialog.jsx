@@ -15,6 +15,7 @@ const EDGE_OPTIONS = [
   { type: 'PRODUCED_BY',     label: 'Manufactura',      desc: 'A se fabrica mediante proceso B', color: '#4caf50' },
   { type: 'DEPENDS_ON',      label: 'Depende de',       desc: 'La simulación A necesita el resultado B', color: '#607d8b' },
   { type: 'PRODUCES',        label: 'Produce',          desc: 'A genera o produce B', color: '#00bcd4' },
+  { type: 'USES_FLOW',       label: 'Usa flujo',        desc: 'El transporte toma la velocidad del run enlazado en el resultado', color: '#26c6da' },
 ];
 
 // Remap PRODUCED_BY to MANUFACTURED_BY for API compatibility

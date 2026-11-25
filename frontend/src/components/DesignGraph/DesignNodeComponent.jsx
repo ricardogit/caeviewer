@@ -7,7 +7,7 @@ import { Handle, Position } from 'reactflow';
 import { Box, Typography, Chip } from '@mui/material';
 import {
   Lightbulb, ViewInAr, Science, Lock, ArrowDownward,
-  CheckCircle, AutoAwesome,
+  CheckCircle, AutoAwesome, Opacity,
 } from '@mui/icons-material';
 
 const NODE_CONFIG = {
@@ -18,6 +18,7 @@ const NODE_CONFIG = {
   LOAD:         { color: '#fdd835', bg: '#f57f1722', Icon: ArrowDownward,  label: 'Carga' },
   RESULT:       { color: '#00bcd4', bg: '#00697022', Icon: CheckCircle,    label: 'Resultado' },
   OPTIMIZATION: { color: '#9c27b0', bg: '#4a148c22', Icon: AutoAwesome,   label: 'Optimización' },
+  SPECIES:      { color: '#8bc34a', bg: '#33691e22', Icon: Opacity,       label: 'Especie' },
 };
 
 function DesignNodeComponent({ data, selected }) {
@@ -141,6 +142,17 @@ function DesignNodeComponent({ data, selected }) {
               </Typography>
             )}
           </Box>
+        )}
+        {data.node_type === 'SPECIES' && (
+          <Typography variant="caption" sx={{ color: '#bbb', fontSize: 9, mt: 0.3, display: 'block' }}>
+            {data.properties?.unit || 'mg/L'}{data.properties?.threshold != null && data.properties?.threshold !== ''
+              ? ` · umbral ${data.properties.threshold}` : ''}{data.properties?.decay ? ' · decae' : ''}
+          </Typography>
+        )}
+        {data.node_type === 'RESULT' && data.properties?.linked_run_id && (
+          <Typography variant="caption" sx={{ color: '#80deea', fontSize: 9, display: 'block' }}>
+            enlazado: run {String(data.properties.linked_run_id).slice(0, 8)}
+          </Typography>
         )}
         {data.node_type === 'OPTIMIZATION' && (
           <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.25, mt: 0.3 }}>

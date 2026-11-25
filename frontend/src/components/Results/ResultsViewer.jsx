@@ -15,6 +15,8 @@ import { AccountTree, PlayArrow, Pause } from '@mui/icons-material';
 import useResultsStore from '../../stores/resultsStore';
 import { colormap, COLORBAR_CSS } from '../../utils/colormap';
 import { autoScale, fieldMeta, availableFields, fieldValues, fmt, normalizer, range } from './resultsField';
+import { fieldThreshold, isConcentration, logNormalizer } from './swOverlays';
+import { ProbeCharts, SWOverlay, SWToolbar } from './SWTools';
 import useDesignStore from '../../stores/designStore';
 
 function FitOnce({ box, keyId }) {
@@ -157,7 +159,33 @@ export function SummaryRows({ header }) {
         + ` · α_T ${fmt(s.transport.porous.alpha_T)} m`]] : []),
       ['Balance de masa', fmt(s.transport.mass_balance_error)],
     ] : []),
-    ...(s.shallow_water ? (() => {
+    ...(s.env_rom ? (() => {
+      const e = s.env_rom;
+      const v = e.validation;
+      const t90 = (e.lam || []).filter((l) => l > 0).map((l) => Math.log(10) / l / 3600);
+      return [
+        ['Modelo', `ROM de escenarios · ${e.species?.name} · ${e.n_tracers} respuestas × ${e.winds?.length} viento(s)`],
+        ['Vertidos', (e.outfalls || []).map((o) => `${o.label} (${o.positions.length} pos.)`).join(', ')],
+        ...(t90.length > 1 ? [['T90 nodos', `${t90.map(fmt).join(' / ')} h`]] : []),
+        ...((e.D || []).length > 1 ? [['D nodos', `${e.D.map(fmt).join(' / ')} m²/s`]] : []),
+        ...(v ? [['Validación (run completo)', `máx. ${fmt(100 * v.max_error_rel)} % · pico ${fmt(100 * v.peak_error_rel)} %`
+          + (v.t90_h ? ` · T90 ${fmt(v.t90_h)} h` : '')]] : []),
+        ['Construcción', `${e.n_runs} run(s) · ${fmt(e.build_s)} s · ${fmt(e.file_mb)} MB`],
+      ];
+    })() : []),
+    ...(s.env_uncertainty ? (() => {
+      const e = s.env_uncertainty;
+      const km2 = (a) => `${fmt(a / 1e6)} km²`;
+      return [
+        ['Modelo', `Monte Carlo · ${e.n_samples} muestras · ${e.species} > ${fmt(e.threshold)} ${e.unit}`],
+        ['P máx.', `${fmt(100 * e.max_prob)} %`],
+        ['Área P > 5 % / 50 %', `${km2(e.area_prob_m2?.['0.05'] || 0)} / ${km2(e.area_prob_m2?.['0.5'] || 0)}`],
+        ...Object.entries(e.variables || {}).map(([k, x]) => [k, `${fmt(x.mean)} ± ${fmt(x.std)}`]),
+        ...(e.points || []).map((p) => [`P en ${p.label}`, `${fmt(100 * p.prob)} % [${fmt(100 * p.prob_ci95[0])}, `
+          + `${fmt(100 * p.prob_ci95[1])}] · máx. p95 ${fmt(p.cmax_p95)}`]),
+      ];
+    })() : []),
+    ...(s.shallow_water && s.shallow_water.n_steps != null ? (() => {
       const w = s.shallow_water;
       const st = w.stratified;
       const km2 = (a) => `${fmt(a / 1e6)} km²`;
@@ -293,6 +321,14 @@ export default function ResultsViewer() {
   const field = fields.includes(chosen) ? chosen : (fields[0] || 'vm');
   const hasU = fields.includes('umag');
   const setAppMode = useDesignStore((s) => s.setAppMode);
+  const isSW = Boolean(pack?.header?.summary?.shallow_water);
+  const [arrows, setArrows] = useState(true);
+  const [logScale, setLogScale] = useState(true);
+  const [showProbes, setShowProbes] = useState(false);
+  const [levels, setLevels] = useState({});      // iso-line level per field (default: the species threshold)
+  const canLog = isSW && isConcentration(field);
+  const useLog = canLog && logScale;
+  const level = field in levels ? levels[field] : (isSW ? fieldThreshold(pack?.header?.summary, field) : null);
 
   const geometry = useMemo(() => {
     if (!pack) return null;
@@ -309,8 +345,11 @@ export default function ResultsViewer() {
   const values = useMemo(() => (pack ? fieldValues(pack, field) : null), [pack, field]);
   // transient fields keep one colour range over all output steps (min_all / max_all), so steps compare
   const series = (pack?.header?.extra_fields || []).find((m) => `x_${m.key}` === field && m.series);
-  const norm = useMemo(() => (values ? normalizer(field, series ? [series.min_all, series.max_all] : range(values)) : null),
-    [values, field, series]);
+  const norm = useMemo(() => {
+    if (!values) return null;
+    const r = series ? [series.min_all, series.max_all] : range(values);
+    return useLog ? logNormalizer(r) : normalizer(field, r);
+  }, [values, field, series, useLog]);
 
   useEffect(() => {
     if (!geometry || !values) return;
@@ -350,6 +389,7 @@ export default function ResultsViewer() {
             <meshStandardMaterial vertexColors side={THREE.DoubleSide} roughness={0.6} metalness={0.05} />
           </mesh>
         )}
+        {isSW && pack && <SWOverlay pack={pack} field={field} values={values} arrows={arrows} level={level} />}
         <FitOnce box={box} keyId={runId} />
         <GizmoHelper alignment="bottom-left" margin={[56, 56]}>
           <GizmoViewport axisColors={['#ff4060', '#80ff40', '#4080ff']} labelColor="white" />
@@ -379,7 +419,7 @@ export default function ResultsViewer() {
               data-testid="colorbar">
               <Typography variant="caption" sx={{ color: '#ccc' }}>{fmt(norm.min)}</Typography>
               <Box sx={{ width: 160, height: 10, borderRadius: 1, background: COLORBAR_CSS }} />
-              <Typography variant="caption" sx={{ color: '#ccc' }}>{fmt(norm.max)} {f.unit}</Typography>
+              <Typography variant="caption" sx={{ color: '#ccc' }}>{fmt(norm.max)} {f.unit}{norm.log ? ' (log)' : ''}</Typography>
             </Box>
             {hasU && <Tooltip title="Factor de deformación (auto = desplazamiento máximo dibujado como 8 % del modelo)">
               <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, width: 260, bgcolor: '#1a1a1acc', px: 1,
@@ -393,7 +433,12 @@ export default function ResultsViewer() {
               </Box>
             </Tooltip>}
             {pack.header?.times?.length > 1 && <TimeBar header={pack.header} />}
+            {isSW && <SWToolbar runId={runId} pack={pack} field={field} step={pack.header?.step} arrows={arrows}
+              setArrows={setArrows} log={logScale} setLog={setLogScale} canLog={canLog} level={level}
+              setLevel={(v) => setLevels((m) => ({ ...m, [field]: v }))} showProbes={showProbes}
+              setShowProbes={setShowProbes} />}
           </Box>
+          {isSW && showProbes && <ProbeCharts summary={pack.header.summary} />}
           <Box sx={{ position: 'absolute', bottom: 12, right: 12, bgcolor: '#1a1a1add', p: 1, borderRadius: 1,
             border: '1px solid #333', minWidth: 220 }}>
             <Typography sx={{ color: '#90caf9', fontSize: 11, mb: 0.5 }}>

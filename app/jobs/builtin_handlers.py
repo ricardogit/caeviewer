@@ -95,6 +95,27 @@ def rom_build(ctx, payload):
     return run_rom_build(ctx, payload['run_id'], payload['spec'])
 
 
+@handler('env.scenarios', queue='solve')
+def env_scenarios(ctx, payload):
+    """FASE 10.7: outfall scenario ROM (unit-response tracers per wind scenario) for a SimulationRun (env_rom)."""
+    from app.design.services.env.runner import run_env_rom
+    return run_env_rom(ctx, payload['run_id'], payload['spec'])
+
+
+@handler('env.mc', queue='solve')
+def env_mc(ctx, payload):
+    """FASE 10.7: exceedance-probability Monte Carlo on a scenario ROM (SimulationRun env_mc)."""
+    from app.design.services.env.runner import run_env_mc
+    return run_env_mc(ctx, payload['run_id'], payload['spec'])
+
+
+@handler('env.calibrate', queue='solve')
+def env_calibrate(ctx, payload):
+    """FASE 10.7 ↔ FASE 8: Manning n from field levels / currents by reruns (SimulationRun env_cal)."""
+    from app.design.services.env.runner import run_env_calibrate
+    return run_env_calibrate(ctx, payload['run_id'], payload['spec'])
+
+
 @handler('uncertainty.mc', queue='solve')
 def uncertainty_mc(ctx, payload):
     """FASE 6: Monte Carlo uncertainty propagation for a SimulationRun (purpose='uncertainty')."""

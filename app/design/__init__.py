@@ -4,7 +4,7 @@ __version__ = '1.0.0'
 
 
 def register_design_blueprints(app):
-    """Register all 7 Design-module blueprints."""
+    """Register all 8 Design-module blueprints."""
     from app.design.api import (
         graph_routes,
         solver_routes,
@@ -13,6 +13,7 @@ def register_design_blueprints(app):
         rom_routes,
         validation_routes,
         traceability_routes,
+        env_routes,
     )
     # strict_slashes=False allows both /api/design/graph and /api/design/graph/
     app.register_blueprint(graph_routes.bp,        url_prefix='/api/design/graph', strict_slashes=False)
@@ -22,5 +23,6 @@ def register_design_blueprints(app):
     app.register_blueprint(rom_routes.bp,          url_prefix='/api/design/rom', strict_slashes=False)
     app.register_blueprint(validation_routes.bp,   url_prefix='/api/design/validation', strict_slashes=False)
     app.register_blueprint(traceability_routes.bp, url_prefix='/api/design/traceability', strict_slashes=False)
-    print(f"[OK] Design module v{__version__} — 7 blueprints at /api/design/*")
+    app.register_blueprint(env_routes.bp,          url_prefix='/api/design/env', strict_slashes=False)
+    print(f"[OK] Design module v{__version__} — 8 blueprints at /api/design/*")
     return app

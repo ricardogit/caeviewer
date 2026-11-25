@@ -6,7 +6,7 @@ import axios from 'axios';
 import { parsePack } from '../utils/romPack';
 
 const API = '/api/design/solver';
-export const FIELD_RUN_PURPOSES = ['run', 'reproduce', 'adaptive'];
+export const FIELD_RUN_PURPOSES = ['run', 'reproduce', 'adaptive', 'env_rom', 'env_mc'];
 
 const useResultsStore = create((set, get) => ({
   runs: [],
@@ -19,6 +19,9 @@ const useResultsStore = create((set, get) => ({
   scale: null,          // deformation scale (null = auto)
 
   setField: (field) => set({ field }),
+  /** Show a pack computed elsewhere (FASE 10.7 scenario explorer) under run id `runId`. */
+  openPack: (runId, pack, field) => set((s) => ({ runId, pack, loading: false, error: null,
+    field: field || s.field, scale: null })),
   setScale: (scale) => set({ scale }),
   stepLoading: false,
 

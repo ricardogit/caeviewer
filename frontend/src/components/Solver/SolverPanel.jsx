@@ -22,6 +22,7 @@ import TopologyPanel from './TopologyPanel';
 import ROMPanel from './ROMPanel';
 import UncertaintyPanel from './UncertaintyPanel';
 import ValidationPanel from '../Validation/ValidationPanel';
+import EnvScenarioPanel from './EnvScenarioPanel';
 import useResultsStore from '../../stores/resultsStore';
 
 const STATUS_COLOR = {
@@ -57,6 +58,8 @@ export default function SolverPanel({ onClose }) {
   const historyOpen = useDesignStore((st) => st.historyOpen);
   const setHistoryOpen = useDesignStore((st) => st.setHistoryOpen);
   const activeRunId = useDesignStore((st) => st.activeRunId);
+  const isWater = useDesignStore((st) => (st.graphData?.nodes || []).some((n) => n.data?.node_type === 'MATERIAL'
+    && n.data?.properties?.model_type === 'shallow_water'));
   const loadPreflight = useDesignStore((st) => st.loadPreflight);
   useEffect(() => {
     if (runStatus === 'done' && activeGraphId) loadPreflight(activeGraphId);
@@ -140,12 +143,18 @@ export default function SolverPanel({ onClose }) {
           <ToggleButton value="validation" sx={{ fontSize: 11 }}>
             Validación
           </ToggleButton>
+          {isWater && (
+            <ToggleButton value="env" sx={{ fontSize: 11 }}>
+              Ambiental
+            </ToggleButton>
+          )}
         </ToggleButtonGroup>
 
         {mode === 'topology' && <TopologyPanel graphId={activeGraphId} />}
         {mode === 'rom' && <ROMPanel graphId={activeGraphId} />}
         {mode === 'uncertainty' && <UncertaintyPanel graphId={activeGraphId} />}
         {mode === 'validation' && <ValidationPanel graphId={activeGraphId} />}
+        {mode === 'env' && activeGraphId && <EnvScenarioPanel graphId={activeGraphId} />}
 
         {/* ── Graph mode ───────────────────────────────────────────────── */}
         {mode === 'graph' && (

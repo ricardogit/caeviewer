@@ -296,7 +296,8 @@ def run(spec: dict, emit, tier: int, check_tier) -> dict:
     fields = [{'key': 'eta', 'label': 'Nivel η', 'unit': 'm', 'series': True},
               {'key': 'speed', 'label': 'Velocidad |u|', 'unit': 'm/s', 'series': True},
               {'key': 'H', 'label': 'Calado H', 'unit': 'm', 'series': True},
-              {'key': 'u', 'label': 'u (este)', 'unit': 'm/s'}, {'key': 'v', 'label': 'v (norte)', 'unit': 'm/s'},
+              {'key': 'u', 'label': 'u (este)', 'unit': 'm/s', 'series': True},
+              {'key': 'v', 'label': 'v (norte)', 'unit': 'm/s', 'series': True},
               {'key': 'smax', 'label': 'Velocidad máxima', 'unit': 'm/s'},
               {'key': 'depth', 'label': 'Profundidad (batimetría)', 'unit': 'm'},
               {'key': 'flooded', 'label': 'Zona inundada (intermareal)', 'unit': ''}]
@@ -304,7 +305,9 @@ def run(spec: dict, emit, tier: int, check_tier) -> dict:
              'flooded': flooded}
     ts = {'times': times, 'fields': {'eta': np.stack([s_[0] for s_ in series]),
                                       'speed': np.stack([s_[2] for s_ in series]),
-                                      'H': np.stack([s_[1] for s_ in series])}}
+                                      'H': np.stack([s_[1] for s_ in series]),
+                                      'u': np.stack([s_[3] for s_ in series]),
+                                      'v': np.stack([s_[4] for s_ in series])}}
     if ns:
         names = list(r['solver'].groups)
         d['tracers'] = []

@@ -249,7 +249,9 @@ def _create_and_enqueue(graph, spec: dict, purpose: str = 'run', parent=None):
     db.session.commit()
     # Enqueue on the 'solve' queue; a worker process (python -m app.jobs.worker --queues solve)
     # runs FEMKernel.solve_async and its socket events are forwarded to room=run_id.
-    kind = ('uncertainty.mc' if 'uncertainty' in spec else 'topology.simp' if 'topology' in spec
+    kind = ('env.mc' if 'env_mc' in spec else 'env.scenarios' if 'env_rom' in spec
+            else 'env.calibrate' if 'env_cal' in spec
+            else 'uncertainty.mc' if 'uncertainty' in spec else 'topology.simp' if 'topology' in spec
             else 'rom.build' if 'rom' in spec else 'fem.adaptive' if 'adaptive' in spec
             else 'fem.solve')
     job = enqueue(kind, {'run_id': str(run.id), 'spec': spec}, simulation_run_id=run.id)
@@ -855,6 +857,58 @@ def run_surface(run_id):
     body = pack_arrays(header, arrays)
     return Response(body, mimetype='application/octet-stream',
                     headers={'Cache-Control': 'private, max-age=3600'})
+
+
+@bp.route('/<string:run_id>/export', methods=['GET'])
+def run_export(run_id):
+    """GIS export of a shallow-water run (FASE 10.7): ?format=geotiff|netcdf|kmz, field (geotiff/kmz; netcdf:
+    ``fields`` comma list, default all), step (geotiff; default final), res_m, crs utm|wgs84 (kmz is always WGS84),
+    log=1 and level (kmz iso-line; default the species threshold)."""
+    import os
+    import uuid as _u
+    from flask import Response
+    from app.design.models.simulation import SimulationRun
+    from app.geodata import export as gx
+    try:
+        run = SimulationRun.query.filter_by(id=_u.UUID(run_id)).first()
+    except ValueError:
+        run = None
+    if run is None:
+        return jsonify({'error': 'Run not found'}), 404
+    if run.status != 'done':
+        return jsonify({'error': f'El run no ha terminado ({run.status}).'}), 409
+    path = os.path.join(str(current_app.config.get('SOLVER_DATA_DIR', 'data/solver')), f'{run.id}.h5')
+    if not os.path.exists(path):
+        return jsonify({'error': 'Archivo de resultados no encontrado.'}), 404
+    fmt_ = (request.args.get('format') or 'geotiff').lower()
+    res = request.args.get('res_m', type=float)
+    crs = request.args.get('crs') or 'utm'
+    try:
+        rf = gx.RunFields(path)
+        field = request.args.get('field') or 'eta'
+        stem = f'run_{str(run.id)[:8]}'
+        if fmt_ in ('geotiff', 'tif', 'tiff'):
+            step = request.args.get('step', type=int)
+            grid = gx.Grid(rf, crs, res)
+            z = grid.sample(rf.values(field, step))
+            body = gx.geotiff_bytes(z, grid, description=f'{field} run {run.id}')
+            k = '' if not rf.is_series(field) else f'_s{len(rf.times) - 1 if step is None else step}'
+            name, mime = f'{stem}_{field}{k}.tif', 'image/tiff'
+        elif fmt_ in ('netcdf', 'nc'):
+            keys = [k for k in (request.args.get('fields') or '').split(',') if k] or list(rf.data)
+            body = gx.netcdf_bytes(rf, gx.Grid(rf, crs, res), keys, title=f'run {run.id}')
+            name, mime = f'{stem}.nc', 'application/x-netcdf'
+        elif fmt_ in ('kmz', 'kml'):
+            level = request.args.get('level', type=float)
+            body = gx.kmz_bytes(rf, field, res, log=request.args.get('log') in ('1', 'true'), level=level,
+                                start=run.created_at, name=f'{rf.meta.get(field, {}).get("label", field)} · run '
+                                                           f'{str(run.id)[:8]}')
+            name, mime = f'{stem}_{field}.kmz', 'application/vnd.google-earth.kmz'
+        else:
+            return jsonify({'error': f'Formato «{fmt_}» no soportado (geotiff | netcdf | kmz).'}), 400
+    except gx.ExportError as e:
+        return jsonify({'error': str(e)}), 422
+    return Response(body, mimetype=mime, headers={'Content-Disposition': f'attachment; filename="{name}"'})
 
 
 @bp.route('/<string:graph_id>/preflight', methods=['GET'])

@@ -15,7 +15,7 @@ except ImportError:
     NX_AVAILABLE = False
     logger.warning("networkx not installed — run: pip install networkx")
 
-VALID_NODE_TYPES = {'CONCEPT', 'GEOMETRY', 'MATERIAL', 'BC', 'LOAD', 'RESULT', 'OPTIMIZATION'}
+VALID_NODE_TYPES = {'CONCEPT', 'GEOMETRY', 'MATERIAL', 'BC', 'LOAD', 'RESULT', 'OPTIMIZATION', 'SPECIES'}
 VALID_EDGE_TYPES = {
     # Semantic edges (Phase 2-3) — stronger meaning than Phase 1
     'CONSTRAINS_MATERIAL',      # MATERIAL → GEOMETRY: material assignment
@@ -26,6 +26,7 @@ VALID_EDGE_TYPES = {
     'MANUFACTURED_BY',          # Manufacturing process
     'PHYSICAL',                 # Physical connection
     'PRODUCES',                 # Output relationship
+    'USES_FLOW',                # RESULT (linked flow run) → transport MATERIAL: velocity field (FASE 10.7)
 }
 
 

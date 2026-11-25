@@ -20,7 +20,9 @@ import ViscoelasticFields from './ViscoelasticFields';
 import PiezoFields from './PiezoFields';
 import FluidFields, { InletRampField, InletTurbulenceFields } from './FluidFields';
 import MagneticFields, { CoilFields } from './MagneticFields';
-import TransportFields, { ConcentrationBCFields, SpeciesLoadFields, SPECIES_LOADS } from './TransportFields';
+import TransportFields, {
+  ConcentrationBCFields, FluidRunPicker, SpeciesLoadFields, SpeciesRow, SPECIES_LOADS,
+} from './TransportFields';
 import DarcyFields, { HeadBCFields, DarcyLoadFields, DARCY_LOADS } from './DarcyFields';
 import ShallowWaterFields, { OutfallLoadFields, SWBCFields, WindLoadFields, SW_BCS } from './ShallowWaterFields';
 
@@ -732,6 +734,28 @@ export default function NodePanel({ node, graphId, onClose }) {
           </Box>
         )}
 
+        {nodeType === 'SPECIES' && (
+          <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
+            <Typography variant="caption" sx={{ color: '#9ccc65' }}>
+              Especie del estudio (transporte 3D o aguas someras): se añade a las del material, en orden de creación.
+              El nombre es el que usan los contornos y vertidos.
+            </Typography>
+            <SpeciesRow sp={{ name: label, ...props }} i={0} noPulse
+              onChange={(sp) => { const { name, ...rest } = sp; setProps({ ...rest, name }); setDirty(true); }}
+              onRemove={() => {}} canRemove={false} />
+          </Box>
+        )}
+
+        {nodeType === 'RESULT' && (
+          <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.75, mt: 1 }}>
+            <Typography variant="caption" sx={{ color: '#80deea' }}>
+              Run enlazado de otro estudio (entrada de flujo): únalo con una arista «Usa flujo» al material de
+              transporte; su velocidad y su huella entran en el estudio.
+            </Typography>
+            <FluidRunPicker value={props.linked_run_id} onChange={(v) => setProp('linked_run_id', v || null)} />
+          </Box>
+        )}
+
         {nodeType === 'OPTIMIZATION' && (
           <>
             <FormControl size="small" fullWidth>
@@ -785,7 +809,7 @@ export default function NodePanel({ node, graphId, onClose }) {
       </Box>
 
       {/* Save button */}
-      {nodeType !== 'RESULT' && (
+      {(nodeType !== 'RESULT' || dirty) && (
         <Box sx={{ p: 1.5, borderTop: '1px solid #333' }}>
           <Button
             variant="contained" fullWidth size="small"

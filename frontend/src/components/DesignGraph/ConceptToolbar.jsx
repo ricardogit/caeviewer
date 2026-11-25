@@ -5,7 +5,7 @@
 import React from 'react';
 import { Box, Typography, Tooltip, Paper } from '@mui/material';
 import {
-  Lightbulb, ViewInAr, Science, Lock, ArrowDownward, AutoAwesome, CheckCircle,
+  Lightbulb, ViewInAr, Science, Lock, ArrowDownward, AutoAwesome, CheckCircle, Opacity,
 } from '@mui/icons-material';
 import { NODE_COLORS } from './GraphEditor';
 
@@ -17,6 +17,7 @@ const NODE_TYPES_CONFIG = [
   { type: 'LOAD',         label: 'Carga',        Icon: ArrowDownward,defaultLabel: 'Carga aplicada' },
   { type: 'RESULT',       label: 'Resultado',    Icon: CheckCircle,  defaultLabel: 'Resultado de simulación' },
   { type: 'OPTIMIZATION', label: 'Optimización', Icon: AutoAwesome,  defaultLabel: 'Optimización topológica' },
+  { type: 'SPECIES',      label: 'Especie',      Icon: Opacity,      defaultLabel: 'Contaminante' },
 ];
 
 function NodeTypeButton({ type, label, Icon, defaultLabel }) {

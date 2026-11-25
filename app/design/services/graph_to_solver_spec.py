@@ -74,7 +74,7 @@ def graph_to_solver_spec(graph_id: str) -> dict:
     # ── Material ───────────────────────────────────────────────────────────
 
     if material_nodes:
-        mat_node = material_nodes[0]  # Use first material as default
+        mat_node = _env_inputs(graph_id, material_nodes[0], nodes, node_map)  # first material = the study's
         props = mat_node.properties or {}
         spec['material'] = {
             'type': props.get('model_type', 'linear_elastic_isotropic'),
@@ -225,6 +225,57 @@ def graph_to_solver_spec(graph_id: str) -> dict:
 
 
 PIEZO_TYPES = ('piezoelectric', 'thermopiezoelectric')
+
+
+class _NodeView:
+    """A MATERIAL node with merged properties (SPECIES nodes, USES_FLOW run): same interface for the readers."""
+
+    def __init__(self, node, props: dict):
+        self.id, self.label, self.node_type, self.properties = node.id, node.label, node.node_type, props
+
+
+SPECIES_MATERIALS = ('scalar_transport', 'shallow_water')
+
+
+def _env_inputs(graph_id: str, mat_node, nodes: list, node_map: dict):
+    """FASE 10.7 graph inputs of transport studies: SPECIES nodes (one species each, after the MATERIAL's inline
+    list, in creation order) and a USES_FLOW edge between the MATERIAL and a RESULT node linked to another study's
+    finished run (``linked_run_id``) → velocity_source run. Without them the node is returned unchanged (hashes too)."""
+    sp_nodes = [n for n in nodes if n.node_type == 'SPECIES']
+    flows = DesignEdge.query.filter_by(graph_id=graph_id, edge_type='USES_FLOW').all()
+    if not sp_nodes and not flows:
+        return mat_node
+    p = dict(mat_node.properties or {})
+    mt = p.get('model_type')
+    if sp_nodes:
+        if mt not in SPECIES_MATERIALS:
+            raise GraphSpecError(f'Los nodos ESPECIE ({", ".join(n.label for n in sp_nodes)}) solo se usan con un '
+                                 'material de transporte o de aguas someras.')
+        extra = []
+        for n in sp_nodes:
+            sp_ = dict(n.properties or {})
+            sp_['name'] = str(sp_.get('name') or n.label or '').strip() or f'Especie {len(extra) + 1}'
+            extra.append(sp_)
+        p['species'] = list(p.get('species') or []) + extra
+    mid = str(mat_node.id)
+    mine = [e for e in flows if mid in (str(e.source_id), str(e.target_id))]
+    if len(flows) > len(mine):
+        raise GraphSpecError('Una arista USA FLUJO debe unir un nodo RESULTADO con el material de transporte.')
+    if mine:
+        if mt != 'scalar_transport':
+            raise GraphSpecError(f'"{mat_node.label}": USA FLUJO solo se aplica a un material de transporte.')
+        if len(mine) > 1:
+            raise GraphSpecError(f'"{mat_node.label}": más de una arista USA FLUJO (una sola fuente de velocidad).')
+        e = mine[0]
+        other = node_map.get(str(e.target_id) if str(e.source_id) == mid else str(e.source_id))
+        if other is None or other.node_type != 'RESULT':
+            raise GraphSpecError('Una arista USA FLUJO debe unir un nodo RESULTADO con el material de transporte.')
+        rid = (other.properties or {}).get('linked_run_id')
+        if not rid:
+            raise GraphSpecError(f'"{other.label}": elija el run de flujo (de otro estudio) que da la velocidad.')
+        p['velocity_source'] = 'run'
+        p['velocity_run_id'] = str(rid)
+    return _NodeView(mat_node, p)
 
 
 def _magnetic_saturation(spec: dict, node) -> None:

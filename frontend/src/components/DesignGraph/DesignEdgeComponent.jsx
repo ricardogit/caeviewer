@@ -12,6 +12,7 @@ const EDGE_STYLES = {
   MANUFACTURED_BY: { color: '#4caf50', dash: '8,4,2,4',  label: 'MANUFACTURA' },
   CONSTRAINS:      { color: '#f44336', dash: 'none',     label: 'RESTRINGE' },
   PRODUCES:        { color: '#00bcd4', dash: 'none',     label: 'PRODUCE' },
+  USES_FLOW:       { color: '#26c6da', dash: '10,3',     label: 'USA FLUJO' },
 };
 
 function DesignEdgeComponent({

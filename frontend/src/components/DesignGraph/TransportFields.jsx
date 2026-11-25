@@ -41,11 +41,19 @@ const n = (props, setProp, k, label, def = '', sx = { flex: 1 }) => (
 );
 
 /** Species of the study's transport MATERIAL (names for the BC / LOAD selectors). */
+/** Species rows of the study: the MATERIAL's inline list + its SPECIES nodes (FASE 10.7, in that order). */
+export function studySpecies(nodes, modelType, fallback = []) {
+  const mat = (nodes || []).find((nd) => nd.data?.node_type === 'MATERIAL'
+    && nd.data?.properties?.model_type === modelType);
+  const nodeSp = (nodes || []).filter((nd) => nd.data?.node_type === 'SPECIES')
+    .map((nd) => ({ ...(nd.data.properties || {}), name: nd.data.properties?.name || nd.data.label }));
+  const inline = mat?.data?.properties?.species || [];
+  return inline.length || nodeSp.length ? [...inline, ...nodeSp] : fallback;
+}
+
 export function useTransportSpecies() {
   const nodes = useDesignStore((s) => s.graphData?.nodes);
-  const mat = (nodes || []).find((nd) => nd.data?.node_type === 'MATERIAL'
-    && nd.data?.properties?.model_type === 'scalar_transport');
-  return (mat?.data?.properties?.species || [DEFAULT_SPECIES]).map((s, i) => s.name || `Especie ${i + 1}`);
+  return studySpecies(nodes, 'scalar_transport', [DEFAULT_SPECIES]).map((s, i) => s.name || `Especie ${i + 1}`);
 }
 
 /** One species: name, unit, D, threshold, decay; initial value c0 or (3-D only) a Gaussian pulse. */
@@ -112,7 +120,7 @@ export function SpeciesRow({ sp, i, onChange, onRemove, canRemove, porous, noPul
 
 const FLOW_PHYSICS = ['fluid', 'darcy'];
 
-function FluidRunPicker({ value, onChange }) {
+export function FluidRunPicker({ value, onChange }) {
   const [runs, setRuns] = useState([]);
   useEffect(() => {
     let alive = true;

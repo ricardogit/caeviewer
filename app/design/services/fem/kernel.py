@@ -1779,6 +1779,8 @@ class FEMKernel:
 
             summary = result.get('summary', {})
             for node in result_nodes:
+                if (node.properties or {}).get('linked_run_id'):
+                    continue                 # RESULT linked to another study's run (USES_FLOW input): keep it
                 node.properties = {
                     'run_id': str(run_id),
                     'max_von_mises_mpa': summary.get('max_von_mises_mpa'),

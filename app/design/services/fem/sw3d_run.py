@@ -185,11 +185,11 @@ def run(spec: dict, emit, tier: int, check_tier) -> dict:
               {'key': 'speed', 'label': 'Velocidad media |ū|', 'unit': 'm/s', 'series': True},
               {'key': 'speed_s', 'label': 'Velocidad en superficie', 'unit': 'm/s', 'series': True},
               {'key': 'H', 'label': 'Calado H', 'unit': 'm', 'series': True},
-              {'key': 'u', 'label': 'ū (este)', 'unit': 'm/s'}, {'key': 'v', 'label': 'v̄ (norte)', 'unit': 'm/s'},
-              {'key': 'us', 'label': 'u superficie (este)', 'unit': 'm/s'},
-              {'key': 'vs', 'label': 'v superficie (norte)', 'unit': 'm/s'},
-              {'key': 'ub', 'label': 'u fondo (este)', 'unit': 'm/s'},
-              {'key': 'vb', 'label': 'v fondo (norte)', 'unit': 'm/s'},
+              {'key': 'u', 'label': 'ū (este)', 'unit': 'm/s', 'series': True}, {'key': 'v', 'label': 'v̄ (norte)', 'unit': 'm/s', 'series': True},
+              {'key': 'us', 'label': 'u superficie (este)', 'unit': 'm/s', 'series': True},
+              {'key': 'vs', 'label': 'v superficie (norte)', 'unit': 'm/s', 'series': True},
+              {'key': 'ub', 'label': 'u fondo (este)', 'unit': 'm/s', 'series': True},
+              {'key': 'vb', 'label': 'v fondo (norte)', 'unit': 'm/s', 'series': True},
               {'key': 'smax', 'label': 'Velocidad media máxima', 'unit': 'm/s'},
               {'key': 'smax_b', 'label': 'Velocidad de fondo máxima', 'unit': 'm/s'},
               {'key': 'depth', 'label': 'Profundidad (batimetría)', 'unit': 'm'},
@@ -197,7 +197,7 @@ def run(spec: dict, emit, tier: int, check_tier) -> dict:
     extra = {k: last[k] for k in ('eta', 'speed', 'speed_s', 'H', 'u', 'v', 'us', 'vs', 'ub', 'vb')}
     extra.update({'smax': grid.node_average(r['max_speed'])[0], 'smax_b': grid.node_average(r['max_speed_bottom'])[0],
                   'depth': mesh.depth, 'flooded': grid.node_average(flooded_c.astype(float))[0]})
-    ts = {'times': times, 'fields': {k: np.stack([s_[k] for s_ in series]) for k in ('eta', 'speed', 'speed_s', 'H')}}
+    ts = {'times': times, 'fields': {k: np.stack([s_[k] for s_ in series]) for k in ('eta', 'speed', 'speed_s', 'H', 'u', 'v', 'us', 'vs', 'ub', 'vb')}}
     for nm, label, unit in (('T', 'Temperatura', '°C'), ('S', 'Salinidad', 'psu')):
         if nm in names_act:
             for lv, lvl in (('s', 'superficie'), ('b', 'fondo')):

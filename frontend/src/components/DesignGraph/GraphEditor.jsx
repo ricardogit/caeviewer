@@ -263,6 +263,7 @@ export const NODE_COLORS = {
   LOAD:         '#fdd835',
   RESULT:       '#00bcd4',
   OPTIMIZATION: '#9c27b0',
+  SPECIES:      '#8bc34a',
 };
 
 // ── Public wrapper (provides ReactFlow context) ────────────────────────────
