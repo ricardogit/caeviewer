@@ -352,25 +352,45 @@ class FEMKernel:
             raise ValueError('Sin condiciones de frontera: el sistema es singular (movimiento de '
                              'cuerpo rígido). Agrega al menos un nodo BC.')
         conn = None
+        contact_fields = None
         if connected:
             csys = cn.ConstrainedSystem(mesh, solver_spec, K, F, (dofs, vals), ref_bcs, ref_loads, mat_spec)
             self._emit(socketio, run_id, 33, f'{csys.dep.sum():,} restricciones de unión eliminadas', t_start)
-            B = csys.near_nullspace()
-            sols = []
-            for k, r in enumerate(csys.rhs):
-                q, info_k = solver.solve_linear(csys.Kq, r, tier=tier, tol=tol,
-                                                max_iter=int(max_iter) if max_iter else None,
-                                                progress_cb=progress_cb, near_nullspace=B)
-                if not np.all(np.isfinite(q)):
-                    raise cn.ConnectorError('El sistema con uniones es singular (algún punto de referencia o cuerpo '
-                                            'queda libre): revisa los acoplamientos, muelles y apoyos.')
-                sols.append(q)
-                if k == 0:
-                    solve_info = info_k
-                elif not info_k.get('converged', False):
-                    solve_info['converged'] = False
-            solve_info['n_solves'] = len(sols)
-            u, conn = csys.finish(sols)
+            n_solves = [0]
+
+            def solve_reduced(cs, cb=progress_cb, cap=None):
+                B = cs.near_nullspace()
+                sols, info0 = [], None
+                for k, r in enumerate(cs.rhs):
+                    mi = int(max_iter) if max_iter else None
+                    if cap:
+                        mi = min(mi or cap, cap)
+                    q, info_k = solver.solve_linear(cs.Kq, r, tier=tier, tol=tol, max_iter=mi,
+                                                    progress_cb=cb, near_nullspace=B)
+                    if not np.all(np.isfinite(q)):
+                        raise cn.ConnectorError('El sistema con uniones es singular (algún punto de referencia o '
+                                                'cuerpo queda libre): revisa los acoplamientos, muelles y apoyos.')
+                    sols.append(q)
+                    if k == 0:
+                        info0 = info_k
+                    elif not info_k.get('converged', False):
+                        info0['converged'] = False
+                n_solves[0] += len(sols)
+                return sols, info0
+
+            if csys.contacts:
+                from app.design.services.fem import contact as ct
+
+                def emit_contact(step, it, changed, df):
+                    self._emit(socketio, run_id, min(90, 35 + 2 * it), f'contacto: paso {step}, iteración {it}, '
+                               f'{changed} cambios de estado', t_start)
+                u, conn, solve_info = ct.solve(csys, lambda cs, cap=None: solve_reduced(cs, None, cap),
+                                               solver_spec.get('contact_settings'), emit_contact)
+                contact_fields = ct.nodal_fields(csys.contacts, mesh.n_nodes)
+            else:
+                sols, solve_info = solve_reduced(csys)
+                u, conn = csys.finish(sols)
+            solve_info['n_solves'] = n_solves[0]
         elif is_linear:
             Kf, rhs, free = reduce_system(K, F, dofs, vals)
             B = rigid_body_modes(mesh.nodes)[free]
@@ -432,6 +452,14 @@ class FEMKernel:
         if conn is not None:
             s['connections'] = conn['connections']
             s['n_solves'] = solve_info.get('n_solves', 1)
+        if contact_fields is not None:
+            results['extra_fields'] = contact_fields
+            s['extra_fields'] = [{'key': 'cpress', 'label': 'Presión de contacto', 'unit': 'MPa'},
+                                 {'key': 'cstatus', 'label': 'Estado de contacto (1 desliza, 2 adherido)', 'unit': ''}]
+            cs = conn['connections'].get('contact_solution') or {}
+            if not cs.get('converged', True):
+                s.setdefault('warnings', []).append('El contacto no convergió (conjunto activo / rozamiento) en '
+                                                    'algún paso de carga: aumenta los pasos de carga.')
         if mesh_meta:
             s['mesh'] = {k: v for k, v in mesh_meta.items() if k not in ('attempts', 'bridge')}
         return results

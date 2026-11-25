@@ -6,11 +6,12 @@ multipliers, K_q stays symmetric positive definite for AMG-PCG). Reference point
 after the 3N node DOFs.
 
 Spec keys (SI; linear static structural studies only):
-  ties        [{label, master: face sets, slave: face sets, tolerance? m}] — node-to-surface tie: every slave node
-              within ``tolerance`` of the master surface follows the master face at its projection (T3/T6 shape
-              functions: reproduces linear fields exactly, so non-matching meshes pass the patch test);
+  ties        [{label, master: face sets, slave: face sets, tolerance? m}] — dual-mortar tie (``mortar_operator``):
+              slave nodes whose faces lie within ``tolerance`` of the master surface follow u_s = G D⁻¹M u_m
+              (biorthogonal multipliers, Popp's modified T6 basis), which passes the patch test on non-matching meshes;
               [{label, auto: True, tolerance?}] — every pair of mesh bodies (connected components) whose boundaries
               touch, the side with more contact nodes being the slave.
+  contacts    see fem/contact.py (separation + Coulomb friction on the same mortar operator).
   couplings   [{ref, label, face_set, kind 'rigid' | 'distributing', point? m}] — reference point (default: the
               area-weighted centroid of the faces). rigid (RBE2): the face nodes move with the point as a rigid body;
               distributing (RBE3): the point moves with the weighted least-squares rigid fit of the face nodes, loads
@@ -47,7 +48,7 @@ class ConnectorError(ValueError):
 
 
 def has_connections(spec: dict) -> bool:
-    return bool(spec.get('ties') or spec.get('couplings') or spec.get('connectors')
+    return bool(spec.get('ties') or spec.get('couplings') or spec.get('connectors') or spec.get('contacts')
                 or any('reference' in e for e in (spec.get('bcs') or []) + (spec.get('loads') or [])))
 
 
@@ -309,21 +310,30 @@ def mortar_operator(nodes: np.ndarray, stris: np.ndarray, mtris: np.ndarray, tol
     Dinv = np.zeros(n_nodes)
     Dinv[sl] = 1.0 / Dg[sl]
     Uhat = sp.diags(Dinv) @ M
+    gi = {}
     if ns == 6:                                    # u_c = û_c, u_m = (1 − 2α) û_m + α (û_c1 + û_c2)
         a_ = MORTAR_ALPHA
         g = {}
         for e in stris[full_all]:
             for c in e[:3]:
-                g[(int(c), int(c))] = 1.0
+                g[(int(c), int(c))] = gi[(int(c), int(c))] = 1.0
             for k, (i, j) in zip((3, 4, 5), ((0, 1), (1, 2), (2, 0))):
                 m = int(e[k])
                 g[(m, m)], g[(m, int(e[i]))], g[(m, int(e[j]))] = 1 - 2 * a_, a_, a_
+                gi[(m, m)] = 1 / (1 - 2 * a_)
+                gi[(m, int(e[i]))] = gi[(m, int(e[j]))] = -a_ / (1 - 2 * a_)
         keys = np.array(list(g.keys()), np.int64)
         G = sp.csr_matrix((np.array(list(g.values())), (keys[:, 0], keys[:, 1])), shape=(n_nodes, n_nodes))
         W = (G @ Uhat).tocsr()
     else:
+        G = sp.csr_matrix((np.ones(len(sl)), (sl, sl)), shape=(n_nodes, n_nodes))
+        gi = {(int(j), int(j)): 1.0 for j in sl}
         W = Uhat.tocsr()
-    return W, sl, {'n_faces': int(full_all.sum()), 'n_partial': int((~full_all).sum()), 'max_gap_m': gap}
+    keys = np.array(list(gi.keys()), np.int64)
+    Ginv = sp.csr_matrix((np.array(list(gi.values())), (keys[:, 0], keys[:, 1])), shape=(n_nodes, n_nodes))
+    # dual quantities (contact): û_s = G⁻¹ u_s, û_s = D⁻¹ M u_m when tied, D = ∫N̂_j (positive)
+    return W, sl, {'n_faces': int(full_all.sum()), 'n_partial': int((~full_all).sum()), 'max_gap_m': gap,
+                   'G': G.tocsr(), 'Ginv': Ginv, 'Uhat': Uhat.tocsr(), 'D': Dg}
 
 
 # ── constraint system ────────────────────────────────────────────────────────
@@ -359,6 +369,8 @@ class ConstrainedSystem:
             self._tie(t, i)
         for c in couplings:
             self._coupling(c)
+        from app.design.services.fem import contact as ct
+        self.contacts = ct.setup(self, spec.get('contacts') or [])
         for b in ref_bcs:
             r = self._ref(b['reference'], 'condición')
             offs = [int(d) for d in b.get('dofs', range(6))]
@@ -379,16 +391,38 @@ class ConstrainedSystem:
             self.F_ext[self.N3 + 6 * r: self.N3 + 6 * r + 6] += np.concatenate([f, m])
             self.ref_load_info.append({'label': ld.get('label'), 'reference': ld['reference'],
                                        'force_N': f.tolist(), 'moment_Nm': m.tolist()})
+        self.material = material or {}
+        self.locked = None                            # bolt shortenings fixed after a preload step (contact)
         Kc, self.preload = self._connectors(spec.get('connectors') or [], material)
         self.K_ext = sp.block_diag((K, sp.csr_matrix((self.n - self.N3, self.n - self.N3)))).tocsr() + Kc
         self.Kc = Kc
         node_fixed = np.asarray(node_presc[0], np.int64)
         for b in np.unique(self.labels[node_fixed // 3]) if len(node_fixed) else []:
             self._join(int(b), self.GROUND)
+        if self.contacts:
+            ct.join_frictional(self, self.contacts)
         self._check_support()
+        self._base = (dict(self.rows), dict(self.presc), self.F_ext.copy(), dict(self.info))
+        self.assemble()
+
+    def assemble(self, extra_rows: dict | None = None, extra_F: np.ndarray | None = None, factor: float = 1.0):
+        """(Re)build the reduced system: the fixed constraints + ``extra_rows`` (contact: dep → (cols, vals), a row
+        whose dependent DOF is already constrained is refused and returned), external loads and prescribed values
+        × ``factor`` + ``extra_F`` (friction forces). → set of refused dependent DOFs."""
+        rows, presc, F, info = self._base
+        self.rows, self.presc = dict(rows), {d: v * factor for d, v in presc.items()}
+        self.F_ext = F * factor if extra_F is None else F * factor + extra_F
+        refused = set()
+        for d, rv in (extra_rows or {}).items():
+            if d in self.rows or d in self.presc:
+                refused.add(d)
+            else:
+                self.rows[d] = rv
+        self.pivots = []
         self._resolve()
         self._distributing_presc()
         self._reduce()
+        return refused
 
     # ── bookkeeping ──
     def _find(self, a):
@@ -454,13 +488,14 @@ class ConstrainedSystem:
             rec['bodies'] = [int(auto_pair[0]) + 1, int(auto_pair[1]) + 1]
         return rec
 
-    def _auto_tie(self, t: dict, label: str):
+    def touching_pairs(self, tol: float, what: str = 'unir'):
+        """Pairs of mesh bodies whose boundaries are within ``tol``: [(slave, master, slave tris, master tris)];
+        the slave is the side with more contact nodes."""
         mesh = self.mesh
         if self.n_bodies < 2:
-            raise ConnectorError(f'«{label}»: la malla tiene un solo cuerpo; no hay nada que unir.')
+            raise ConnectorError(f'La malla tiene un solo cuerpo; no hay nada que {what}.')
         bf = tb.boundary_faces(mesh.elements)
         fb = self.labels[bf[:, 0]]
-        tol = float(t['tolerance']) if t.get('tolerance') else AUTO_TIE_TOL * median_edge(mesh.nodes, bf)
         near: dict[tuple, np.ndarray] = {}
         for b in range(self.n_bodies):
             own, oi = bf[fb == b], np.flatnonzero(fb != b)
@@ -472,18 +507,28 @@ class ConstrainedSystem:
             ob = fb[oi][tri]
             for o in np.unique(ob[close]):
                 near[(b, int(o))] = nb[close & (ob == o)]
-        pairs = sorted({tuple(sorted(k)) for k in near})
-        if not pairs:
-            raise ConnectorError(f'«{label}»: no se encontraron cuerpos en contacto (tolerancia {tol * 1e3:.3g} mm).')
-        for a, b in pairs:
+        out = []
+        for a, b in sorted({tuple(sorted(k)) for k in near}):
             na, nb = len(near.get((a, b), ())), len(near.get((b, a), ()))
             slave, master = (a, b) if na > nb or (na == nb and a > b) else (b, a)
             sf = bf[fb == slave]
             st = sf[np.isin(sf[:, :3], near[(slave, master)]).all(1)]
-            mt = bf[fb == master]
             if len(st):
-                self.info['ties'].append(self._tie_faces(st, mt, tol, f'{label} ({slave + 1}↔{master + 1})',
-                                                         (slave, master)))
+                out.append((slave, master, st, bf[fb == master]))
+        return out
+
+    def _auto_tie(self, t: dict, label: str):
+        tol = float(t['tolerance']) if t.get('tolerance') else AUTO_TIE_TOL * median_edge(
+            self.mesh.nodes, tb.boundary_faces(self.mesh.elements))
+        try:
+            pairs = self.touching_pairs(tol)
+        except ConnectorError:
+            raise ConnectorError(f'«{label}»: la malla tiene un solo cuerpo; no hay nada que unir.')
+        if not pairs:
+            raise ConnectorError(f'«{label}»: no se encontraron cuerpos en contacto (tolerancia {tol * 1e3:.3g} mm).')
+        for slave, master, st, mt in pairs:
+            self.info['ties'].append(self._tie_faces(st, mt, tol, f'{label} ({slave + 1}↔{master + 1})',
+                                                     (slave, master)))
 
     # ── couplings ──
     def _coupling(self, c: dict):
@@ -709,10 +754,13 @@ class ConstrainedSystem:
         bolts = [self.info['connectors'][j] for j in self.preload]
         if bolts:
             U = [self.T @ q for q in q_list[1:]]
-            C = np.array([[c['EA_L'] * (float(np.dot(Uj[c['dofs'][6:9]] - Uj[c['dofs'][:3]], c['axis']))
-                                        + (1.0 if i == j else 0.0))
-                           for j, Uj in enumerate(U)] for i, c in enumerate(bolts)])
-            delta = np.linalg.solve(C, np.array([c['preload_N'] for c in bolts]))
+            if self.locked is not None:              # length locked after the preload step
+                delta = np.asarray(self.locked, float)
+            else:
+                C = np.array([[c['EA_L'] * (float(np.dot(Uj[c['dofs'][6:9]] - Uj[c['dofs'][:3]], c['axis']))
+                                            + (1.0 if i == j else 0.0))
+                               for j, Uj in enumerate(U)] for i, c in enumerate(bolts)])
+                delta = np.linalg.solve(C, np.array([c['preload_N'] for c in bolts]))
             for dj, Uj in zip(delta, U):
                 u = u + dj * Uj
             for c, dj in zip(bolts, delta):
@@ -723,6 +771,7 @@ class ConstrainedSystem:
             F[c['dofs'][:3]] += e
             F[c['dofs'][6:9]] -= e
         R = self.K_ext @ u - F                        # residual: zero at free DOFs, reactions where constrained
+        self.u_ext, self.R = u, R
         Rp = self.S[:self.n].T @ R                    # constraint forces carried to the primary DOFs
         out = self._report(u, R, Rp)
         return u[:self.N3], out
@@ -789,7 +838,8 @@ class ConstrainedSystem:
         lc = float(np.linalg.norm(np.ptp(self.mesh.nodes, axis=0))) or 1.0
         Fr = self.F_ext[N3:].reshape(-1, 6) if self.refs else np.zeros((0, 6))
         scale = max([max(float(np.abs(self.F_ext[:N3][c::3]).sum()) for c in range(3)),
-                     float(np.abs(Fr[:, :3]).sum()), float(np.abs(Fr[:, 3:]).sum()) / lc]
+                     float(np.abs(Fr[:, :3]).sum()), float(np.abs(Fr[:, 3:]).sum()) / lc,
+                     0.5 * max(float(np.abs(Rp[node_fixed[node_fixed % 3 == c]]).sum()) for c in range(3))]
                     + [abs(k.get('axial_force_N', 0.0)) + k.get('shear_force_N', 0.0)
                        + float(np.abs(k.get('force_N', [0.0])).max()) for k in conns])
         return {'reaction_N': reaction.tolist(), 'applied_N': applied, 'scale_N': scale,

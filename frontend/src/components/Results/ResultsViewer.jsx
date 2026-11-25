@@ -19,7 +19,8 @@ import { fieldThreshold, isConcentration, logNormalizer } from './swOverlays';
 import { ProbeCharts, SWOverlay, SWToolbar } from './SWTools';
 import useDesignStore from '../../stores/designStore';
 
-/** Summary rows of an assembly (fem/connectors.py): ties, reference points, springs and bolts. */
+/** Summary rows of an assembly (fem/connectors.py, fem/contact.py): ties, contacts, reference points, springs and
+ * bolts. */
 function connectionRows(c) {
   const f = (v, d = 3) => (v == null ? '—' : Number(v).toPrecision(d));
   const vec = (a, k = 1, d = 3) => (a || []).map(x => f(x * k, d)).join(' / ');
@@ -27,6 +28,15 @@ function connectionRows(c) {
     + `eliminados${c.dropped_by_bc ? ` · ${c.dropped_by_bc} anulados por apoyos` : ''}`]];
   (c.ties || []).forEach((t, i) => rows.push([`Tie ${i + 1}: ${t.label}`, `${t.n_tied} nodos · F [${vec(t.force_N)}] N`
     + ` · hueco máx. ${f(t.max_gap_m * 1e3, 2)} mm${t.n_slave_faces_outside ? ` · ${t.n_slave_faces_outside} caras fuera` : ''}`]));
+  (c.contacts || []).forEach((k, i) => rows.push([`Contacto ${i + 1}: ${k.label}`,
+    `${k.n_closed}/${k.n_slave_nodes} nodos cerrados${k.friction ? ` (${k.n_stick} adheridos · ${k.n_slip} deslizan, μ ${k.friction})` : ''}`
+    + ` · N ${f(k.normal_force_N, 4)} N · p máx. ${f(k.max_pressure_Pa / 1e6)} MPa · área ${f(k.contact_area_m2 * 1e6)} mm²`
+    + ` · hueco máx. ${f(k.max_open_gap_m * 1e3, 2)} mm · deslizamiento máx. ${f(k.max_slip_m * 1e3, 2)} mm`]));
+  if (c.contact_solution) {
+    const s = c.contact_solution;
+    rows.push(['Contacto: solución', `${s.iterations} iteraciones en ${s.load_steps} paso${s.load_steps === 1 ? '' : 's'}`
+      + `${s.converged ? '' : ' · ⚠ no convergió'}${s.stuck_start ? ' · arranque adherido' : ''}`]);
+  }
   (c.couplings || []).forEach(p => rows.push([`Punto ${p.label}`, `u [${vec(p.displacement_m, 1e3)}] mm · `
     + `θ [${vec(p.rotation_rad, 180 / Math.PI)}]°${p.reaction ? ` · reacción [${vec(p.reaction.values)}]` : ''}`]));
   (c.connectors || []).forEach(k => rows.push(k.kind === 'bolt'

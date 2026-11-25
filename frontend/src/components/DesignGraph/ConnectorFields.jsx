@@ -1,5 +1,6 @@
 /**
- * Assemblies (fem/connectors.py): CONNECTOR nodes (tie between solids, spring, bolt) and the remote BC / LOAD fields
+ * Assemblies (fem/connectors.py, fem/contact.py): CONNECTOR nodes (tie between solids, contact with separation and
+ * Coulomb friction, spring, bolt) and the remote BC / LOAD fields
  * (reference point coupled to faces). Every side is a set of CAD faces (`entity_ids`, side B `entity_ids_b`, tie
  * slave `slave_entity_ids`) or, on the parametric beam / inline meshes, face-set names (`face_set`, `face_set_b`,
  * `slave_face_set`). Couplings: rigid (RBE2) or distributing (RBE3); reference point in mm, empty = face centroid.
@@ -17,6 +18,7 @@ const num = (v) => (v === '' || v == null ? null : Number(v));
 
 export const CONNECTOR_TYPES = [
   ['tie', 'Tie (unión pegada entre sólidos)'],
+  ['contact', 'Contacto (separación + rozamiento)'],
   ['spring', 'Muelle (6 rigideces)'],
   ['bolt', 'Tornillo (viga + pretensado)'],
 ];
@@ -155,7 +157,7 @@ export default function ConnectorFields({ props, setProp, cad }) {
         </Select>
       </FormControl>
 
-      {kind === 'tie' && (
+      {(kind === 'tie' || kind === 'contact') && (
         <>
           <FormControl size="small" fullWidth>
             <InputLabel sx={{ color: '#888' }}>Caras</InputLabel>
@@ -173,17 +175,35 @@ export default function ConnectorFields({ props, setProp, cad }) {
                 title="Esclava" placeholder="B_x0" />
             </>
           )}
-          <Box sx={{ display: 'flex', gap: 0.5 }}>
-            <NumField props={props} setProp={setProp} k="tolerance_mm" label="Tolerancia [mm] (vacío = automática)" />
-          </Box>
-          <Typography sx={{ color: '#777', fontSize: 11 }}>
-            Une sólidos mallados por separado (mallas no coincidentes) con un acoplamiento mortar: transmite fuerzas y
-            momentos como si fueran una pieza. Esclava = la cara de malla más fina (en automático, la de más nodos).
-          </Typography>
+          {kind === 'tie' ? (
+            <>
+              <Box sx={{ display: 'flex', gap: 0.5 }}>
+                <NumField props={props} setProp={setProp} k="tolerance_mm" label="Tolerancia [mm] (vacío = automática)" />
+              </Box>
+              <Typography sx={{ color: '#777', fontSize: 11 }}>
+                Une sólidos mallados por separado (mallas no coincidentes) con un acoplamiento mortar: transmite fuerzas y
+                momentos como si fueran una pieza. Esclava = la cara de malla más fina (en automático, la de más nodos).
+              </Typography>
+            </>
+          ) : (
+            <>
+              <Box sx={{ display: 'flex', gap: 0.5 }}>
+                <NumField props={props} setProp={setProp} k="friction" label="Rozamiento μ" def={0} />
+                <NumField props={props} setProp={setProp} k="search_mm" label="Búsqueda [mm] (vacío = auto)" />
+                <NumField props={props} setProp={setProp} k="load_steps" label="Pasos de carga" def={1} />
+              </Box>
+              <Typography sx={{ color: '#777', fontSize: 11 }}>
+                Las caras pueden separarse (sin tracción) y deslizar con rozamiento de Coulomb (μ = 0: sin rozamiento);
+                no penetran. Mortar dual entre mallas no coincidentes, pequeños desplazamientos. Un cuerpo sujeto solo
+                por el contacto necesita rozamiento o carga por desplazamiento. Con tornillos pretensados, el
+                pretensado se aplica primero y luego las cargas.
+              </Typography>
+            </>
+          )}
         </>
       )}
 
-      {kind !== 'tie' && (
+      {kind !== 'tie' && kind !== 'contact' && (
         <>
           <Side props={props} setProp={setProp} cad={cad} idsKey="entity_ids" setKey="face_set"
             title={kind === 'bolt' ? 'Lado A (cabeza)' : 'Lado A'} />

@@ -30,6 +30,19 @@ describe('assembly fields (ties, connectors, remote conditions)', () => {
     expect(setProp).toHaveBeenCalledWith('preload', 12);
   });
 
+  it('contact: friction, search and load steps; faces like the tie', () => {
+    const setProp = vi.fn();
+    const { rerender } = render(<ConnectorFields props={{ connector_type: 'contact' }} setProp={setProp} />);
+    expect(screen.getByText(/Coulomb/)).toBeTruthy();
+    expect(screen.queryByLabelText('Tolerancia [mm] (vacío = automática)')).toBeNull();
+    fireEvent.change(screen.getByLabelText('Rozamiento μ'), { target: { value: '0.2' } });
+    expect(setProp).toHaveBeenCalledWith('friction', 0.2);
+    fireEvent.change(screen.getByLabelText('Pasos de carga'), { target: { value: '4' } });
+    expect(setProp).toHaveBeenCalledWith('load_steps', 4);
+    rerender(<ConnectorFields props={{ connector_type: 'contact', tie_mode: 'faces' }} setProp={setProp} />);
+    expect(screen.getByLabelText('Caras: esclava')).toBeTruthy();
+  });
+
   it('remote displacement toggles DOFs; remote load edits the moment', () => {
     const setProp = vi.fn();
     render(<RemoteBCFields props={{ remote_dofs: [0, 4] }} setProp={setProp} />);
@@ -53,5 +66,17 @@ describe('assembly fields (ties, connectors, remote conditions)', () => {
     expect(screen.getByText('Tie 1: tie 1 (1↔2)')).toBeTruthy();
     expect(screen.getByText('Punto Cabeza')).toBeTruthy();
     expect(screen.getByText(/^N 10000 N \(pretensado 10000\)/)).toBeTruthy();
+  });
+
+  it('results summary lists contacts and the contact solution', () => {
+    render(<SummaryRows header={{ summary: { connections: {
+      n_bodies: 2, n_constraints: 40,
+      contacts: [{ label: 'Apoyo', friction: 0.3, n_slave_nodes: 25, n_closed: 20, n_stick: 12, n_slip: 8,
+        normal_force_N: 2500, max_pressure_Pa: 1.2e6, contact_area_m2: 2.5e-3, max_open_gap_m: 1e-5, max_slip_m: 2e-6 }],
+      contact_solution: { iterations: 9, load_steps: 2, converged: false },
+    } } }} />);
+    expect(screen.getByText('Contacto 1: Apoyo')).toBeTruthy();
+    expect(screen.getByText(/^20\/25 nodos cerrados \(12 adheridos · 8 deslizan, μ 0.3\)/)).toBeTruthy();
+    expect(screen.getByText('9 iteraciones en 2 pasos · ⚠ no convergió')).toBeTruthy();
   });
 });

@@ -1303,7 +1303,7 @@ def _bc_node_to_entry(ctx: dict, node: DesignNode, geometry_id: str = None) -> d
 
 # ── Ties and connectors (assemblies): fem/connectors.py ─────────────────────
 
-CONNECTOR_TYPES = ('tie', 'spring', 'bolt')
+CONNECTOR_TYPES = ('tie', 'contact', 'spring', 'bolt')
 COUPLING_KINDS = ('rigid', 'distributing')
 STIFFNESS_UNITS = {'N/mm': 1e3, 'N/m': 1.0, 'kN/mm': 1e6}
 
@@ -1368,7 +1368,10 @@ def _connector_node(ctx: dict, node, spec: dict) -> None:
     props = node.properties or {}
     kind = props.get('connector_type') or 'tie'
     if kind not in CONNECTOR_TYPES:
-        raise GraphSpecError(f'"{node.label}": tipo de unión «{kind}» desconocido (tie | spring | bolt).')
+        raise GraphSpecError(f'"{node.label}": tipo de unión «{kind}» desconocido (tie | contact | spring | bolt).')
+    if kind == 'contact':
+        _contact_node(ctx, node, spec)
+        return
     if kind == 'tie':
         t = {'label': node.label}
         if props.get('tolerance_mm') not in (None, ''):
@@ -1404,6 +1407,33 @@ def _connector_node(ctx: dict, node, spec: dict) -> None:
             c['preload'] = _num(props, 'preload', node.label, 'el pretensado') * _unit(
                 FORCE_UNITS, props.get('preload_unit'), node, 'kN')
     spec.setdefault('connectors', []).append(c)
+
+
+def _contact_node(ctx: dict, node, spec: dict) -> None:
+    """CONNECTOR «contacto» → spec ``contacts`` (fem/contact.py): separation + Coulomb friction between two bodies.
+    ``tie_mode`` auto | faces (master ``entity_ids`` / ``face_set``, slave ``slave_entity_ids`` / ``slave_face_set``),
+    ``friction`` μ (0 = frictionless), ``search_mm`` (gap still searched; empty = default), ``load_steps`` (the largest
+    of all contact nodes → ``contact_settings``)."""
+    props = node.properties or {}
+    c = {'label': node.label, 'friction': _num(props, 'friction', node.label, 'el coeficiente de rozamiento')
+         if props.get('friction') not in (None, '') else 0.0}
+    if c['friction'] < 0:
+        raise GraphSpecError(f'"{node.label}": el coeficiente de rozamiento debe ser ≥ 0.')
+    if props.get('search_mm') not in (None, ''):
+        c['search'] = _num(props, 'search_mm', node.label, 'la distancia de búsqueda', positive=True) * 1e-3
+    if (props.get('tie_mode') or 'auto') == 'auto':
+        c['auto'] = True
+    else:
+        c['master'] = _side_faces(ctx, node, 'entity_ids', 'face_set', 'caras maestras')
+        c['slave'] = _side_faces(ctx, node, 'slave_entity_ids', 'slave_face_set', 'caras esclavas')
+        if not c['master'] or not c['slave']:
+            raise GraphSpecError(f'"{node.label}": el contacto necesita caras maestras y esclavas (o el modo '
+                                 'automático).')
+    spec.setdefault('contacts', []).append(c)
+    if props.get('load_steps') not in (None, ''):
+        n = int(_num(props, 'load_steps', node.label, 'los pasos de carga', positive=True))
+        st = spec.setdefault('contact_settings', {})
+        st['load_steps'] = max(n, st.get('load_steps', 1))
 
 
 RANS_MODELS = {'rans_k_epsilon': 'k_epsilon', 'rans_k_omega_sst': 'k_omega_sst'}   # graph flow_model → spec model

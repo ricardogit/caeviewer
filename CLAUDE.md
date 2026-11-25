@@ -395,8 +395,44 @@ distributing −0.34 / −0.33 %, offset force = force + F×e exact; remote rota
 8e-11; bolt axial / transverse / torsion exact 1e-12; preload N = P to 1e-10, self-equilibrated, separating load Φ 0.018;
 CAD stepped bar of two solids (partial contact) + auto tie vs one solid −0.009 %, deterministic. Server: inline tied
 assembly = local; graph study with a remote moment and a spring on the same face. Tests `tests/test_connectors.py`. Not
-done: contact (separation / friction), bolt pretension inside the solid (beam only), ties in topology / ROM / export,
-sliding couplings.
+done: bolt pretension inside the solid (beam only), ties in topology / ROM / export, sliding couplings.
+
+**Contact with separation and Coulomb friction (`fem/contact.py`):** spec `contacts` [{label, master, slave (face sets)
+| auto: true, friction μ (0 = frictionless), search m}], `contact_settings` {load_steps 1, max_iter 100}; small sliding,
+linear elastic bodies, on the tie's dual-mortar operator. **Dual variables**: v̂ = A u, A = G⁻¹ − D⁻¹M (slave rows), gap
+ĝ = ĝ0 − n·v̂, contact force p̂ = −n·(GᵀR) with R = Ku − F (the physical nodal force of a T6 corner under uniform
+pressure is ~0 and opened the corners: do not go back), pressure p̂/D. States per slave node: open; slip = one
+elimination row n·v̂ = ĝ0 (pivot = the node's free DOF with the largest |n|) + friction load Aᵀf̂; stick = v̂ = ĝ0 n +
+P v̂_prev on the node's free components (supported components keep their BC). Primal-dual active set for the normal part
+(open → closed g < 0, closed → open p ≤ 0); friction updated **only after the normal set settled** (stick → slip |t| >
+μp; slip → stick when it slips back along its force — at most `MAX_RETURNS` 3 per step, then it keeps slipping at μp:
+locking it stuck violated Coulomb ×26 at an edge node; slip direction −s with a per-node relaxation halved on every
+zig-zag and doubled when monotone — plain −s 2-cycled); convergence = no state change and slip-force change ≤ 1e-5 μ
+p_max. Closed nodes **start slipping without force** (a stuck start tipped a dragged block onto an edge, then a
+slipping knife edge is a mechanism); a body grounded only through friction (`join_frictional`, after the supports)
+starts stuck — otherwise the singular first solve made PCG crawl to its cap (334 s). Each iteration = one linear solve
+with the states frozen (`ConstrainedSystem.assemble(extra_rows, extra_F, factor)`), PCG capped at 10× the first solve's
+iterations: a non-converged / non-finite solve → ConnectorError «singular … el contacto se abrió …» (a moment with the
+resultant outside the bearing face has no equilibrium without tension). Load steps scale loads and prescribed values;
+**preloaded bolts**: step 0 = preload alone, then the bolt shortening is locked (`csys.locked`). Support check: a
+frictionless pair joins its bodies only if rank [n, x × n] = 6. Report `connections.contacts` [n_closed, n_stick, n_slip,
+normal_force_N, force_on_slave_N (incl. stick tractions), max_pressure_Pa, contact_area_m2, max_penetration_m,
+max_open_gap_m, max_slip_m, max_stick_utilisation, …], `contact_solution` {iterations, load_steps, converged, history,
+stuck_start}; extra fields `cpress` [MPa], `cstatus` (1 slip, 2 stick); non-convergence → warning. Graph: CONNECTOR
+`connector_type: 'contact'` (`tie_mode` auto | faces like the tie, `friction`, `search_mm`, `load_steps` → the largest
+in `contact_settings`); topology / ROM / uncertainty / adaptive → 422 (`has_connections`), export → ExportError. UI
+`ConnectorFields.jsx` (contact option), Results rows «Contacto». Hito `python validate_contact.py [--server …]
+[--quick] [--no-cad]` (~3 min): patch test with non-matching T4/T10 meshes (either slave, auto) = the tie's error
+(≤ 3.4e-4, mortar quadrature), N exact; dragged block slip force = μN (1e-7), small drag sticks = tie (1e-15); lift-off
+= beam alone (7e-12), pressed cantilever 19 closed (5 stick / 14 slip, 59 it.); bolted joint without tie: preload = bolt
+= contact force (1e-12), separating load bolt − contact = F, beyond separation bolt = F, transverse Q > μP slips with
+friction = μN and the bolt takes the rest in shear; Hertz quarter sphere R 10 mm T10 (displacement controlled) contact
+radius / p0 +0.60 / −1.31 % at h 0.3 mm, −0.08 / −0.13 % at 0.14 mm (18.7K nodes, 31 s); CAD stepped bar (two solids,
+auto contact μ 0.5): small lateral load = tied bar (1e-11, stuck start), eccentricity 7.2 mm opens part of the face (27
+it.), 14 mm > h/2 → the singular error. Server: T10 blocks through the queue = local, cpress/cstatus in the surface
+pack. Tests `tests/test_contact.py`. Not done: finite sliding (the mortar operator is built once on the reference
+configuration), semi-smooth Newton (fixed point: tens of iterations on mixed stick/slip), contact in topology / ROM /
+export, contact with thermal / non-linear materials.
 
 **BC/LOAD on CAD faces:** BC/LOAD nodes store `entity_ids` (persistent face UUIDs from `geometry_entities`).
 `app/geometry/resolve.py` resolves them to the study geometry version (following `parent_entity_id`);
