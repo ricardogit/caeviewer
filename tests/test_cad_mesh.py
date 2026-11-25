@@ -136,3 +136,29 @@ def test_mesh_brep_size_cap(bracket_brep, monkeypatch):
     monkeypatch.setattr(cm, 'MAX_SURFACE_TRIANGLES', 50)
     with pytest.raises(cm.CADMeshError, match='aumenta el tamaño'):
         cm.mesh_brep(bracket_brep, occ, 4.0, 2, 1e-3)
+
+
+def test_surface_thickness_and_thin_wall_sizes():
+    """Plate 100×50×2 mm with a Ø16×20 boss: wall thickness 2 on the plate faces, 20 at the boss top (rays from
+    the cap); orientation from the mesh alone (no isInside), chord / corner artefacts filtered."""
+    from app.geometry.gmsh_bridge import gmsh_session
+    with gmsh_session('thick') as g:
+        b = g.model.occ.addBox(0, 0, 0, 100, 50, 2)
+        c = g.model.occ.addCylinder(50, 25, 0, 0, 0, 20, 8)
+        g.model.occ.fuse([(3, b)], [(3, c)])
+        g.model.occ.synchronize()
+        g.option.setNumber('Mesh.MeshSizeMax', 5)
+        g.option.setNumber('Mesh.MeshSizeMin', 1.25)
+        g.model.mesh.generate(2)
+        th = mr.surface_thickness(g, 5.0, 2)
+        planes = {s: v for s, v in th.items() if g.model.getType(2, s) == 'Plane'}
+        vol = g.model.occ.getMass(3, g.model.getEntities(3)[0][1])
+    thin = [v[0] for v in planes.values() if v[0] < 5]
+    assert len(thin) >= 2 and np.allclose(thin, 2.0, atol=1e-9)
+    assert all(v[0] >= 1.99 for v in th.values())                  # no sagitta / corner artefacts below the wall
+    sizes, info = cm.thin_wall_sizes(th, 5.0, 2, vol)
+    assert info['budget_limited'] and info['min_thickness'] == pytest.approx(2.0)
+    assert info['estimated_tets'] <= cm.THIN_BUDGET * vol / (cm.REGULAR_TET * 5.0 ** 3) * 1.01
+    assert all(1.0 <= s < 5.0 for s in sizes.values()) and 0.4 < info['layers_min'] < 2
+    roomy, info2 = cm.thin_wall_sizes(th, 5.0, 2, vol * 1e3)        # plenty of budget → t / layers exactly
+    assert not info2['budget_limited'] and min(roomy.values()) == pytest.approx(1.0)

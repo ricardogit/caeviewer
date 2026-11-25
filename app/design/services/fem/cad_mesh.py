@@ -25,7 +25,8 @@ from app.design.services.fem.mesh import FEMMesh, _gmsh_lock, gmsh_extract
 
 logger = logging.getLogger(__name__)
 
-MESHER_VERSION = 5          # bump when meshing options change (invalidates the cache); 5 = repair loop, HXT
+MESHER_VERSION = 6          # bump when meshing options change (invalidates the cache); 5 = repair loop, HXT;
+#                             6 = wall-thickness size limit
 DEFAULT_TARGET_TETS = 15_000
 REGULAR_TET = 1.0 / (6.0 * np.sqrt(2.0))   # volume of a regular tet of edge 1
 UNIT_TO_M = {'mm': 1e-3, 'm': 1.0, 'cm': 1e-2, 'in': 0.0254}
@@ -70,7 +71,37 @@ def default_mesh_size(geo, solids, target_tets: int = DEFAULT_TARGET_TETS) -> fl
 # Mesh.MeshSizeFromCurvature (elements per 2π) and MeshSizeMin / h, per element order.
 # T10 mid-edge nodes follow the curved surface, so 6 elements per turn are enough; with
 # 12 and min 0.05h small fillets blew the "15 000 tets" default up to 393 000 (pedestal).
-MESH_OPTS = {1: {'curvature': 10, 'min_factor': 0.10}, 2: {'curvature': 6, 'min_factor': 0.25}}
+# layers = elements across a wall: a face whose wall thickness t (mesh_repair.surface_thickness) is below
+# layers × its element size gets size t / layers (floor h / THIN_FLOOR); T4 locks in bending → 3, T10 → 2
+MESH_OPTS = {1: {'curvature': 10, 'min_factor': 0.10, 'layers': 3},
+             2: {'curvature': 6, 'min_factor': 0.25, 'layers': 2}}
+THIN_FLOOR = 8
+THIN_BUDGET = 3.0           # thin-wall refinement may grow the mesh to ≤ 3 × the tets of the uniform size h
+
+
+def thin_wall_sizes(th: dict, h: float, layers: int, volume: float) -> tuple[dict, dict]:
+    """Element size per thin-walled face from ``mesh_repair.surface_thickness`` → ({surface: size}, info).
+    Target t / layers (floor h / THIN_FLOOR) where the current triangles are coarser than that. Budget: the tets
+    added in the walls, Σ A·(t/2) / (REGULAR_TET·s³) (each wall is seen from both of its faces), plus the uniform
+    mesh volume / (REGULAR_TET·h³) must stay ≤ THIN_BUDGET × the uniform count; otherwise every wall size is scaled
+    by the same factor k (≥ 1) that meets it, and the walls get fewer layers (``layers_min`` in the info)."""
+    want = {sf: max(t / layers, h / THIN_FLOOR) for sf, (t, edge, _) in th.items() if edge > 1.3 * t / layers}
+    if not want:
+        return {}, {}
+    n0 = volume / (REGULAR_TET * h ** 3)
+    extra = lambda k: sum(th[sf][2] * th[sf][0] / 2 / (REGULAR_TET * (k * s) ** 3)  # noqa: E731
+                          for sf, s in want.items() if k * s < h)
+    k = 1.0
+    room = max((THIN_BUDGET - 1.0) * n0, 0.0)
+    while extra(k) > room and k < h / min(want.values()):
+        k *= 1.1
+    sizes = {sf: min(h, k * s) for sf, s in want.items()}
+    sizes = {sf: s for sf, s in sizes.items() if s < h}
+    info = {'layers': layers, 'faces': len(sizes), 'scale': round(k, 3), 'budget_limited': k > 1.0,
+            'min_thickness': min(th[sf][0] for sf in want), 'min_size': min(sizes.values()) if sizes else h,
+            'layers_min': round(min(th[sf][0] / sizes.get(sf, h) for sf in want), 2),
+            'estimated_tets': int(n0 + extra(k))}
+    return sizes, info
 
 
 def estimate_size(geometry_id, mesh_size=None, order: int = 2) -> dict:
@@ -142,10 +173,12 @@ class _RepairNeeded(Exception):
     """The 2-D mesh must be repaired: self-intersecting face pairs {(a, b): curves to refine} and faces whose mesh
     does not follow the CAD surface [{surface, area_ratio, chord}]."""
 
-    def __init__(self, pairs: dict, unfaithful: list | None = None):
-        super().__init__(f'{len(pairs)} pares de caras que se cruzan, {len(unfaithful or [])} caras infieles')
+    def __init__(self, pairs: dict, unfaithful: list | None = None, thin: bool = False):
+        super().__init__(f'{len(pairs)} pares de caras que se cruzan, {len(unfaithful or [])} caras infieles'
+                         + (', paredes delgadas' if thin else ''))
         self.pairs = pairs
         self.unfaithful = unfaithful or []
+        self.thin = thin
 
 
 def _apply_plan(gmsh, h: float, opts: dict, plan: dict):
@@ -155,20 +188,22 @@ def _apply_plan(gmsh, h: float, opts: dict, plan: dict):
     from app.design.services.fem.mesh_repair import face_radius
     hmin = h * opts['min_factor']
     targets = plan['targets']
+    thin = plan.get('thin') or {}
     gmsh.option.setNumber('Mesh.MeshSizeMax', h)
-    gmsh.option.setNumber('Mesh.MeshSizeMin', min([hmin] + list(targets.values())))
-    gmsh.option.setNumber('Mesh.MeshSizeFromCurvature', 0 if targets else opts['curvature'])
+    gmsh.option.setNumber('Mesh.MeshSizeMin', min([hmin] + list(targets.values()) + list(thin.values())))
+    gmsh.option.setNumber('Mesh.MeshSizeFromCurvature', 0 if (targets or thin) else opts['curvature'])
     for grp in plan['compounds']:
         gmsh.model.mesh.setCompound(2, sorted(grp))
     for sf in sorted(plan['meshadapt']):
         gmsh.model.mesh.setAlgorithm(2, sf, 1)          # MeshAdapt: meshes in 3-D, robust to bad pcurves
-    if not targets:
+    if not (targets or thin):
         return
     fld = gmsh.model.mesh.field
     fields = []
     for _, sf in gmsh.model.getEntities(2):
         r = face_radius(gmsh, sf)
         size = max(hmin, min(h, 2 * np.pi * r / opts['curvature'])) if r else h
+        size = min(size, thin.get(sf, h))                # wall-thickness limit
         if size < h:
             c = fld.add('Constant')
             fld.setNumbers(c, 'SurfacesList', [sf])
@@ -185,6 +220,8 @@ def _apply_plan(gmsh, h: float, opts: dict, plan: dict):
         for k, v in (('SizeMin', size), ('SizeMax', h), ('DistMin', size), ('DistMax', 4 * h)):
             fld.setNumber(t, k, v)
         fields.append(t)
+    if not fields:
+        return
     m = fld.add('Min')
     fld.setNumbers(m, 'FieldsList', fields)
     fld.setAsBackgroundMesh(m)
@@ -192,7 +229,7 @@ def _apply_plan(gmsh, h: float, opts: dict, plan: dict):
 
 def _attempt(brep, occ, h: float, order: int, algo: int, scale_m: float, report: dict, plan: dict):
     from app.design.services.fem.mesh_repair import (straighten_invalid_t10, surface_fidelity,
-                                                     surface_intersections)
+                                                     surface_intersections, surface_thickness)
     from app.design.services.fem.tet_batch import canonicalize
     from app.geometry.gmsh_bridge import gmsh_session, gmsh_signatures, import_brep, match_faces
     with gmsh_session('fem', heal=False) as gmsh:
@@ -209,6 +246,14 @@ def _attempt(brep, occ, h: float, order: int, algo: int, scale_m: float, report:
         if n_tri > MAX_SURFACE_TRIANGLES:
             raise CADMeshError(f'La malla de superficie tiene {n_tri:,} triángulos (máximo '
                                f'{MAX_SURFACE_TRIANGLES:,}): aumenta el tamaño de elemento.')
+        if plan.get('thin') is None:                     # first pass: measure walls, re-mesh if too coarse
+            layers = MESH_OPTS[order]['layers']
+            th = surface_thickness(gmsh, h, layers)
+            vol = sum(gmsh.model.occ.getMass(3, t) for _, t in gmsh.model.getEntities(3))
+            plan['thin'], plan['thin_info'] = thin_wall_sizes(th, h, layers, vol)
+            plan['thin_faces'] = {sf: th[sf][0] for sf in plan['thin']}
+            if plan['thin']:
+                raise _RepairNeeded({}, [], thin=True)
         unfaithful = surface_fidelity(gmsh, h)
         pairs = surface_intersections(gmsh)
         if pairs or unfaithful:
@@ -298,7 +343,7 @@ def mesh_brep(brep: str, occ: dict, h: float, order: int, scale_m: float, progre
     from app.design.services.fem.mesh_repair import tet_quality
     from app.geometry.gmsh_bridge import FaceBridgeError
     report: dict = {'attempts': []}
-    plan: dict = {'targets': {}, 'compounds': [], 'meshadapt': set(), 'failed_faces': []}
+    plan: dict = {'targets': {}, 'compounds': [], 'meshadapt': set(), 'failed_faces': [], 'thin': None}
     tries: dict = {}
     algos = list(ALGORITHMS_3D)
     t0 = time.perf_counter()
@@ -316,7 +361,8 @@ def mesh_brep(brep: str, occ: dict, h: float, order: int, scale_m: float, progre
         except CADMeshError:
             raise
         except _RepairNeeded as e:
-            report['attempts'].append({'algorithm3d': algo, 'ok': False, 'repair': 'surface',
+            report['attempts'].append({'algorithm3d': algo, 'ok': False,
+                                       'repair': 'thickness' if e.thin else 'surface',
                                        'pairs': [list(ab) for ab in e.pairs], 'unfaithful': e.unfaithful})
             _update_plan(plan, e.pairs, h, tries, e.unfaithful)
             if plan['failed_faces']:
@@ -343,6 +389,9 @@ def mesh_brep(brep: str, occ: dict, h: float, order: int, scale_m: float, progre
                         'meshadapt_faces': sorted(tag_to_face.get(t, -t) for t in plan['meshadapt']),
                         'min_local_size': min(plan['targets'].values()) if plan['targets'] else None,
                         'compounds': [sorted(tag_to_face.get(t, -t) for t in g) for g in plan['compounds']]}
+    if plan.get('thin'):
+        report['thickness'] = {**plan['thin_info'],
+                               'thin_faces': sorted(tag_to_face.get(sf, -sf) for sf in plan['thin'])}
     report['quality'] = tet_quality(mesh.nodes, mesh.elements)
     return mesh, report, round(time.perf_counter() - t0, 3)
 

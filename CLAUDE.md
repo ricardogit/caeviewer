@@ -288,7 +288,7 @@ with Gmsh, maps Gmsh surfaces to persistent CAD faces through the H1a bridge (DB
 converts mm → m and caches the result in `DATA_DIR/meshes/<geometry_id>/<key>.npz` (key includes Gmsh
 version and `MESHER_VERSION`; bump it when options change). `NumThreads=1` (multithreaded Gmsh is not
 deterministic). Mesh options per order in `MESH_OPTS`. `estimate_size()` is only an estimate (observed
-−25 %…+140 %); exact size once cached. **Repair loop** (`mesh_brep`, DB-free, `MESHER_VERSION 5`, helpers in
+−25 %…+140 %); exact size once cached. **Repair loop** (`mesh_brep`, DB-free, `MESHER_VERSION 6`, helpers in
 `fem/mesh_repair.py`): rounds in fresh Gmsh sessions (a failed 3-D pass corrupts the session), HXT first
 (`ALGORITHMS_3D` 10, 1, 4; deterministic with 1 thread), no Gmsh healing. After the 2-D pass: (a) triangle-triangle
 intersections (grid-hashed Möller–Trumbore) → local size h/2 … h/8 (Distance + Threshold) on the curves the
@@ -305,7 +305,16 @@ tets with 4 boundary corners) get straight mids (`straighten_invalid_t10`), not 
 (`step_mesher._mesh_tetra_unified`) uses the same loop. Hito `python validate_cad_mesh.py [--part …]` (example
 BREPs in `data/face_bridge_spike/`): 6/7 parts mesh (before 4, all straight T10), volume −0.03…+0.02 %, deterministic;
 "tapa entredos" is reported (faces 20/34 coincide with cylinder 63: a double sheet in the B-rep — OCC fuse /
-removeAllDuplicates / healShapes do not fix it). Slivers remain (min dihedral ≲ 1° on Cuerpo/Pedestal; no sliver
+removeAllDuplicates / healShapes do not fix it). **Wall-thickness limit** (`mesh_repair.surface_thickness`, `cad_mesh.thin_wall_sizes`): after the first 2-D pass,
+rays from every triangle centroid along the inward normal give each face its wall thickness (q25 of the rays, up to
+layers·h; hits on the same CAD face — chord sagitta on concave faces — and grazing hits n_out·d ≤ 0.3 — corners — are
+ignored; inward from the mesh winding, faces oriented by shared-edge directions + signed volume: Gmsh's oriented
+boundary signs do not follow the winding and isInside votes took 170 s). Faces coarser than t/layers (T10 2, T4 3;
+floor h/8) get a Constant size field and the part is re-meshed; budget `THIN_BUDGET` 3 × the uniform tet count, else
+all wall sizes are scaled by one factor (report `thickness` {faces, min_thickness, min_size, layers_min, scale,
+budget_limited, estimated_tets, thin_faces}). Hito (`--no-thin` = reference): tets ×1.4–1.8 (árbol unchanged), walls
+1.4–2.0 layers (Cuerpo 3.8 mm walls at h 9.7: 0.4 → 1.4 layers; impeller 1.6 mm blades 1.5 layers), measurement 1–6 s.
+Slivers remain (min dihedral ≲ 1° on Cuerpo/Pedestal; no sliver
 removal yet). Tests `tests/test_cad_mesh.py`.
 
 **Geometric parameters / RBF mesh morphing (`fem/morph.py`):** change the geometry without re-meshing. GEOMETRY node
