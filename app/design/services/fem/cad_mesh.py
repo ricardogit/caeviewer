@@ -304,6 +304,13 @@ def _update_plan(plan: dict, pairs: dict, h: float, tries: dict, unfaithful: lis
             plan['targets'][c] = h * 0.5 if t is None else max(h / 8, t * 0.5)
 
 
+def is_cached(geometry_id, mesh_size=None, order: int = 2) -> bool:
+    """True when mesh_geometry would read the cache (no Gmsh run): the web process may then build the mesh."""
+    geo, _, solids = _load(geometry_id)
+    h = float(mesh_size) if mesh_size else default_mesh_size(geo, solids)
+    return _cache_path(geo, h, order).exists()
+
+
 def mesh_geometry(geometry_id, mesh_size=None, order: int = 2, progress=None) -> tuple[FEMMesh, dict]:
     """Mesh a ready geometry (cached). ``mesh_size`` in geometry units (mm).
 

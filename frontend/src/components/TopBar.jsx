@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import axios from 'axios';
 import {
   AppBar, Toolbar, IconButton, Typography, Box, Badge, Popover, Chip, Tooltip, Button, Menu, MenuItem, Divider,
 } from '@mui/material';
@@ -64,6 +65,7 @@ function ProjectContext({ meta, preflight }) {
 export default function TopBar({ onMenuClick, selectedFile, selectedMesh, onSetMode }) {
   const [jobsAnchor, setJobsAnchor] = useState(null);
   const [exportAnchor, setExportAnchor] = useState(null);
+  const [deckError, setDeckError] = useState(null);
   const [materialsOpen, setMaterialsOpen] = useState(false);
   const activeJobs = useJobStore(selectActiveCount);
   const initJobs = useJobStore((st) => st.init);
@@ -101,6 +103,28 @@ export default function TopBar({ onMenuClick, selectedFile, selectedMesh, onSetM
     openSolver('graph');
     setHistoryOpen(true);
   };
+  // input deck for another solver (Abaqus / CalculiX .inp, Nastran .bdf): fetched so a 422 shows its reason here
+  const downloadDeck = async (fmt) => {
+    setDeckError(null);
+    try {
+      const r = await axios.get(`/api/design/solver/${latestRun.run_id}/export`, {
+        params: { format: fmt }, responseType: 'blob',
+      });
+      const name = (r.headers['content-disposition'] || '').match(/filename=([^;]+)/)?.[1] || `estudio.${fmt}`;
+      const url = URL.createObjectURL(r.data);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = name;
+      a.click();
+      URL.revokeObjectURL(url);
+      setExportAnchor(null);
+    } catch (e) {
+      let msg = e.message;
+      try { msg = JSON.parse(await e.response.data.text()).error || msg; } catch { /* not JSON */ }
+      setDeckError(msg);
+    }
+  };
+
   const exportHref = (kind) => {
     if (kind === 'graph') return `/api/design/graph/${activeGraphId}/export/jsonld`;
     return `/api/design/solver/${latestRun?.run_id}/report?format=${kind}&download=1`;
@@ -176,13 +200,22 @@ export default function TopBar({ onMenuClick, selectedFile, selectedMesh, onSetM
                 onClick={() => setMaterialsOpen(true)}>Materiales</Button>
             </Tooltip>
             {materialsOpen && <MaterialEditor open onClose={() => setMaterialsOpen(false)} />}
-            <Menu anchorEl={exportAnchor} open={Boolean(exportAnchor)} onClose={() => setExportAnchor(null)}>
+            <Menu anchorEl={exportAnchor} open={Boolean(exportAnchor)}
+              onClose={() => { setExportAnchor(null); setDeckError(null); }}>
               <MenuItem component="a" href={exportHref('markdown')} disabled={!latestRun} onClick={() => setExportAnchor(null)}
                 sx={{ fontSize: 13 }}>Informe de la última simulación (Markdown)</MenuItem>
               <MenuItem component="a" href={exportHref('jsonld')} disabled={!latestRun} onClick={() => setExportAnchor(null)}
                 sx={{ fontSize: 13 }}>Informe de la última simulación (JSON-LD)</MenuItem>
               <MenuItem component="a" href={exportHref('graph')} target="_blank" onClick={() => setExportAnchor(null)}
                 sx={{ fontSize: 13 }}>Grafo del estudio (JSON-LD)</MenuItem>
+              <Divider />
+              <MenuItem disabled={!latestRun} onClick={() => downloadDeck('inp')} sx={{ fontSize: 13 }}>
+                Modelo para Abaqus / CalculiX (.inp)</MenuItem>
+              <MenuItem disabled={!latestRun} onClick={() => downloadDeck('bdf')} sx={{ fontSize: 13 }}>
+                Modelo para Nastran (.bdf, SOL 101)</MenuItem>
+              {deckError && (
+                <Typography sx={{ px: 2, py: 0.5, maxWidth: 360, fontSize: 12, color: '#ef9a9a' }}>{deckError}</Typography>
+              )}
             </Menu>
           </Box>
         )}

@@ -376,6 +376,51 @@ def run_report(run_id):
     return Response(md, mimetype='text/markdown', headers=headers)
 
 
+@bp.route('/<string:run_id>/export', methods=['GET'])
+def export_deck(run_id):
+    """Input deck of a run's study for another solver: ?format=inp (Abaqus / CalculiX) | bdf (Nastran SOL 101).
+    The mesh is rebuilt from the run's spec (CAD: only from the mesh cache) and must match the run's mesh hash."""
+    from flask import Response
+    from app.design.models.graph import DesignGraph
+    from app.design.models.simulation import SimulationRun
+    from app.design.services.fem.export_deck import ExportError, check_spec, write_deck
+    from app.design.services.fem.kernel import FEMKernel
+    from app.design.services.traceability.hasher import mesh_hash
+    run = db.session.get(SimulationRun, run_id)
+    if not run:
+        return jsonify({'error': 'Run not found'}), 404
+    fmt = request.args.get('format', 'inp').lower()
+    spec = dict(run.solver_config or {})
+    if run.purpose not in ('run', 'reproduce'):
+        return jsonify({'error': f'Los runs «{run.purpose}» no se exportan (la malla final no sale de la '
+                                 'especificación); exporta un run normal del estudio.'}), 422
+    try:
+        check_spec(spec)
+    except ExportError as e:
+        return jsonify({'error': str(e)}), 422
+    source = spec.get('mesh_source', 'inline')
+    if source in ('inline', 'graph', 'domain_2d'):
+        return jsonify({'error': f'Malla «{source}»: la exportación necesita una malla paramétrica, CAD o CAE.'}), 422
+    if source == 'geometry':
+        from app.design.services.fem.cad_mesh import is_cached
+        p = spec.get('mesh_params') or {}
+        if not is_cached(spec['geometry_id'], p.get('mesh_size'), int(p.get('order', 2))):
+            return jsonify({'error': 'La malla CAD de este run ya no está en caché: vuelve a simular el estudio '
+                                     'y exporta ese run.'}), 409
+    try:
+        mesh, _ = FEMKernel()._build_mesh(spec)
+        if run.mesh_hash and mesh_hash(mesh.nodes, mesh.elements) != run.mesh_hash:
+            return jsonify({'error': 'La malla reconstruida no coincide con la del run (cambió el mallador o la '
+                                     'geometría): vuelve a simular y exporta ese run.'}), 409
+        graph = db.session.get(DesignGraph, run.graph_id)
+        title = f'{graph.name if graph else "Estudio"} v{run.graph_version} run {run.hash[:12]}'
+        text = write_deck(mesh, spec, fmt, title)
+    except (ExportError, ValueError) as e:
+        return jsonify({'error': str(e)}), 422
+    return Response(text, mimetype='text/plain', headers={
+        'Content-Disposition': f'attachment; filename=run_{run.hash[:12]}.{fmt}'})
+
+
 @bp.route('/<string:run_id>/reproduce', methods=['POST'])
 def reproduce_run(run_id):
     """Re-run exactly the stored spec of a run.

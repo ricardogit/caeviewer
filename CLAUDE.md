@@ -340,6 +340,22 @@ keeps the elements around the hole), volume 1e-6; geometric ROM (E, L, h) valida
 (árbol, 29K nodes, cylinder face ±0.5 mm): 2.5 s. Tests `tests/test_morph.py`. Not done: morphing in level-set
 topology, sliding of free curved faces (they deform with the RBF), CAD write-back of the morphed shape.
 
+**Export to other solvers (`fem/export_deck.py`):** `GET /api/design/solver/<run_id>/export?format=inp|bdf` → Abaqus /
+CalculiX deck or Nastran SOL 101 bulk data of a linear static isotropic structural run (other physics / materials /
+time / non-exportable keys → 422 `ExportError`; adaptive runs → 422). The mesh is rebuilt from `solver_config`
+(morph included; CAD only from the mesh cache, `cad_mesh.is_cached`, else 409 — no Gmsh in the web process) and must
+match `run.mesh_hash` (409). SI units; C3D4/C3D10 = CTETRA(4/10) in the kernel's canonical order (no permutation);
+supports = the `dirichlet()` result grouped by (condition, DOF) → *BOUNDARY / SPC1 / SPC (later entries win as in the
+kernel); pressure → *DSLOAD P / PLOAD4 (positive into the element everywhere); face total force, node and node-set
+forces → the kernel's consistent nodal forces (*CLOAD / FORCE: exact whatever the target does with tractions);
+gravity / body force → GRAV (ρ from the material; a load density ≠ ρ → error). .inp also carries every mesh face set
+as surface + node set `FACE_<name>`. .bdf: GRID*/MAT1*/FORCE*/PLOAD4* large field (10 significant digits), CTETRA
+small field with `+` continuations, LOAD combines FORCE/PLOAD4 (SID 100) and GRAV (101). UI: TopBar Exportar → «Modelo
+para Abaqus / CalculiX» / «Nastran» (latest run, error shown in the menu). Hito `python validate_export.py [--server …]`:
+each deck read back by meshio + independent readers applying the formats' conventions, solved: load vector .inp
+1e-15 / .bdf ≤ 1.3e-8 (10 digits), supports identical, displacement = kernel (1e-15 direct, 7e-9 vs the kernel's PCG).
+No Abaqus / Nastran / CalculiX run here. Tests `tests/test_export_deck.py`.
+
 **BC/LOAD on CAD faces:** BC/LOAD nodes store `entity_ids` (persistent face UUIDs from `geometry_entities`).
 `app/geometry/resolve.py` resolves them to the study geometry version (following `parent_entity_id`);
 `graph_to_solver_spec.py` turns them into `face_set` entries and raises `GraphSpecError` (→ 422) for
