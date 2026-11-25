@@ -173,7 +173,7 @@ def graph_to_solver_spec(graph_id: str) -> dict:
 
     # ── BC & LOAD with Phase 2-3 edge scoping ──────────────────────────────
 
-    ctx = {'geometry_id': spec.get('geometry_id'), 'normals': None}
+    ctx = {'geometry_id': spec.get('geometry_id'), 'normals': None, 'n_refs': 0, 'couplings': []}
     use_edge_scoping = False
     edges = DesignEdge.query.filter_by(graph_id=graph_id).order_by(DesignEdge.created_at, DesignEdge.id).all()
 
@@ -218,6 +218,11 @@ def graph_to_solver_spec(graph_id: str) -> dict:
         for load_node in load_nodes:
             load_entry = _load_node_to_entry(ctx, load_node)
             spec['loads'].append(load_entry)
+
+    for cnode in (n for n in nodes if n.node_type == 'CONNECTOR'):   # assemblies: ties, springs, bolts
+        _connector_node(ctx, cnode, spec)
+    if ctx['couplings']:
+        spec['couplings'] = ctx['couplings']
 
     _set_physics(spec, material_nodes[0] if material_nodes else None)
     _finalize_physics(spec)
@@ -1271,6 +1276,8 @@ def _bc_node_to_entry(ctx: dict, node: DesignNode, geometry_id: str = None) -> d
         if geometry_id:
             entry['geometry_id'] = geometry_id
         return entry
+    if bc_type == 'remote_displacement':          # reference point on faces: prescribed u / rotation
+        return _remote_bc(ctx, node)
     if props.get('dofs'):
         dofs = sorted({int(d) for d in props['dofs'] if int(d) in (0, 1, 2)})
         if not dofs:
@@ -1292,6 +1299,111 @@ def _bc_node_to_entry(ctx: dict, node: DesignNode, geometry_id: str = None) -> d
     if geometry_id:
         entry['geometry_id'] = geometry_id
     return entry
+
+
+# ── Ties and connectors (assemblies): fem/connectors.py ─────────────────────
+
+CONNECTOR_TYPES = ('tie', 'spring', 'bolt')
+COUPLING_KINDS = ('rigid', 'distributing')
+STIFFNESS_UNITS = {'N/mm': 1e3, 'N/m': 1.0, 'kN/mm': 1e6}
+
+
+def _side_faces(ctx: dict, node, ids_key: str, set_key: str, what: str, default=None):
+    """Faces of one side of a connection: CAD faces (``ids_key``) or named face sets (``set_key``, parametric beam)."""
+    props = node.properties or {}
+    if props.get(ids_key):
+        return sorted(_face_names(ctx, props[ids_key], f'"{node.label}" ({what})'))
+    v = props.get(set_key) or default
+    if not v:
+        return None
+    return v if isinstance(v, list) else [s.strip() for s in str(v).split(',') if s.strip()]
+
+
+def _add_coupling(ctx: dict, node, faces, kind: str, suffix: str = '', prefix: str = '') -> str:
+    """Reference point (6 DOF) on ``faces``: name rp<k> in graph order (labels are not hashed). Point in mm (CAD
+    frame) when given, else the area-weighted centroid of the faces."""
+    props = node.properties or {}
+    if kind not in COUPLING_KINDS:
+        raise GraphSpecError(f'"{node.label}": acoplamiento «{kind}» desconocido (rigid | distributing).')
+    if not faces:
+        raise GraphSpecError(f'"{node.label}"{suffix}: selecciona las caras del acoplamiento.')
+    ctx['n_refs'] = ctx.get('n_refs', 0) + 1
+    c = {'ref': f"rp{ctx['n_refs']}", 'label': node.label + suffix, 'face_set': faces, 'kind': kind}
+    pt = [props.get(prefix + k) for k in ('point_x', 'point_y', 'point_z')]
+    if any(v not in (None, '') for v in pt):
+        try:
+            c['point'] = [float(v) / 1000.0 for v in pt]
+        except (TypeError, ValueError):
+            raise GraphSpecError(f'"{node.label}"{suffix}: el punto de referencia necesita x, y, z (mm).')
+    ctx.setdefault('couplings', []).append(c)
+    return c['ref']
+
+
+def _remote_bc(ctx: dict, node) -> dict:
+    """BC «desplazamiento remoto»: a reference point on the faces with prescribed u (mm) / rotation (°)."""
+    props = node.properties or {}
+    faces = _side_faces(ctx, node, 'entity_ids', 'face_set', 'caras', default='tip')
+    ref = _add_coupling(ctx, node, faces, props.get('coupling') or 'rigid')
+    dofs = sorted({int(d) for d in (props.get('remote_dofs') if props.get('remote_dofs') is not None
+                                    else range(6)) if 0 <= int(d) < 6})
+    if not dofs:
+        raise GraphSpecError(f'"{node.label}": marca al menos un grado de libertad (UX…RZ) del punto remoto.')
+    keys = ('ux_mm', 'uy_mm', 'uz_mm', 'rx_deg', 'ry_deg', 'rz_deg')
+    scale = (1e-3,) * 3 + (math.pi / 180,) * 3
+    values = [float(props.get(keys[d]) or 0) * scale[d] for d in dofs]
+    return {'reference': ref, 'dofs': dofs, 'values': values, 'label': node.label}
+
+
+def _remote_load(ctx: dict, node, f_dir) -> dict:
+    """LOAD «carga remota»: force (magnitude · direction) + moment (N·m) at a reference point on the faces."""
+    props = node.properties or {}
+    faces = _side_faces(ctx, node, 'entity_ids', 'face_set', 'caras', default='tip')
+    ref = _add_coupling(ctx, node, faces, props.get('coupling') or 'distributing')
+    f = float(props.get('magnitude', 0) or 0) * _unit(FORCE_UNITS, props.get('unit'), node, 'N')
+    m = [float(props.get(k) or 0) for k in ('moment_x', 'moment_y', 'moment_z')]
+    return {'reference': ref, 'force': [f * c for c in f_dir], 'moment': m, 'label': node.label}
+
+
+def _connector_node(ctx: dict, node, spec: dict) -> None:
+    props = node.properties or {}
+    kind = props.get('connector_type') or 'tie'
+    if kind not in CONNECTOR_TYPES:
+        raise GraphSpecError(f'"{node.label}": tipo de unión «{kind}» desconocido (tie | spring | bolt).')
+    if kind == 'tie':
+        t = {'label': node.label}
+        if props.get('tolerance_mm') not in (None, ''):
+            t['tolerance'] = _num(props, 'tolerance_mm', node.label, 'la tolerancia', positive=True) * 1e-3
+        if (props.get('tie_mode') or 'auto') == 'auto':
+            t['auto'] = True
+        else:
+            t['master'] = _side_faces(ctx, node, 'entity_ids', 'face_set', 'caras maestras')
+            t['slave'] = _side_faces(ctx, node, 'slave_entity_ids', 'slave_face_set', 'caras esclavas')
+            if not t['master'] or not t['slave']:
+                raise GraphSpecError(f'"{node.label}": el tie necesita caras maestras y esclavas (o el modo automático).')
+        spec.setdefault('ties', []).append(t)
+        return
+    coupling = props.get('coupling') or 'rigid'
+    a = _add_coupling(ctx, node, _side_faces(ctx, node, 'entity_ids', 'face_set', 'lado A'), coupling, ' (A)')
+    b = None
+    if not (kind == 'spring' and props.get('to_ground')):
+        b = _add_coupling(ctx, node, _side_faces(ctx, node, 'entity_ids_b', 'face_set_b', 'lado B'), coupling,
+                          ' (B)', prefix='b_')
+    if kind == 'spring':
+        ku = _unit(STIFFNESS_UNITS, props.get('k_unit'), node, 'N/mm')
+        k = [float(props.get(c) or 0) * ku for c in ('kx', 'ky', 'kz')]
+        k += [float(props.get(c) or 0) for c in ('krx', 'kry', 'krz')]          # N·m/rad
+        if min(k) < 0 or not any(k):
+            raise GraphSpecError(f'"{node.label}": el muelle necesita rigideces ≥ 0 y al menos una > 0.')
+        c = {'label': node.label, 'kind': 'spring', 'a': a, 'b': b, 'stiffness': k}
+    else:
+        c = {'label': node.label, 'kind': 'bolt', 'a': a, 'b': b,
+             'diameter': _num(props, 'diameter_mm', node.label, 'el diámetro del tornillo', positive=True) * 1e-3}
+        if props.get('E_GPa') not in (None, ''):
+            c['E'] = _num(props, 'E_GPa', node.label, 'el módulo E del tornillo', positive=True) * 1e9
+        if props.get('preload') not in (None, '', 0):
+            c['preload'] = _num(props, 'preload', node.label, 'el pretensado') * _unit(
+                FORCE_UNITS, props.get('preload_unit'), node, 'kN')
+    spec.setdefault('connectors', []).append(c)
 
 
 RANS_MODELS = {'rans_k_epsilon': 'k_epsilon', 'rans_k_omega_sst': 'k_omega_sst'}   # graph flow_model → spec model
@@ -1441,6 +1553,8 @@ def _load_node_to_entry(ctx: dict, node: DesignNode, geometry_id: str = None) ->
         g = mag * _unit(ACCEL_UNITS, props.get('unit'), node, 'm/s²') if mag else 9.80665
         entry['gravity'] = [g * dx, g * dy, g * dz]
         return entry
+    if load_type == 'remote_force':               # force + moment at a reference point on faces
+        return _remote_load(ctx, node, (dx, dy, dz))
     if load_type not in ('force', 'pressure'):
         raise GraphSpecError(f'"{node.label}": el tipo de carga "{load_type}" aún no está soportado '
                              '(disponibles: force, pressure, gravity, heat_flux, convection, heat_source, '

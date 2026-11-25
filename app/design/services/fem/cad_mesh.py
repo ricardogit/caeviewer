@@ -25,7 +25,7 @@ from app.design.services.fem.mesh import FEMMesh, _gmsh_lock, gmsh_extract
 
 logger = logging.getLogger(__name__)
 
-MESHER_VERSION = 6          # bump when meshing options change (invalidates the cache); 5 = repair loop, HXT;
+MESHER_VERSION = 7          # 7 = assemblies (several solids, contact faces are not defects); bump when meshing options change (invalidates the cache); 5 = repair loop, HXT;
 #                             6 = wall-thickness size limit
 DEFAULT_TARGET_TETS = 15_000
 REGULAR_TET = 1.0 / (6.0 * np.sqrt(2.0))   # volume of a regular tet of edge 1
@@ -320,9 +320,10 @@ def mesh_geometry(geometry_id, mesh_size=None, order: int = 2, progress=None) ->
     if order not in (1, 2):
         raise CADMeshError('El orden de elemento debe ser 1 (T4) o 2 (T10).')
     geo, faces, solids = _load(geometry_id)
-    if len(solids) != 1:
-        raise CADMeshError(f'La geometría tiene {len(solids)} sólidos; por ahora el kernel FEM '
-                           'solo malla piezas de un sólido (ensambles requieren contacto o fusión).')
+    if not solids:
+        raise CADMeshError('La geometría no tiene sólidos que mallar.')
+    # several solids (assembly): each one is meshed on its own (non-matching interfaces); the study joins them
+    # with ties / connectors (fem/connectors.py), the kernel refuses bodies left unsupported
     h = float(mesh_size) if mesh_size else default_mesh_size(geo, solids)
     path = _cache_path(geo, h, order)
     if path.exists():
@@ -400,6 +401,8 @@ def mesh_brep(brep: str, occ: dict, h: float, order: int, scale_m: float, progre
         report['thickness'] = {**plan['thin_info'],
                                'thin_faces': sorted(tag_to_face.get(sf, -sf) for sf in plan['thin'])}
     report['quality'] = tet_quality(mesh.nodes, mesh.elements)
+    from app.design.services.fem.connectors import body_labels
+    report['n_bodies'] = int(body_labels(mesh.elements, mesh.n_nodes)[1])
     return mesh, report, round(time.perf_counter() - t0, 3)
 
 

@@ -19,6 +19,23 @@ import { fieldThreshold, isConcentration, logNormalizer } from './swOverlays';
 import { ProbeCharts, SWOverlay, SWToolbar } from './SWTools';
 import useDesignStore from '../../stores/designStore';
 
+/** Summary rows of an assembly (fem/connectors.py): ties, reference points, springs and bolts. */
+function connectionRows(c) {
+  const f = (v, d = 3) => (v == null ? '—' : Number(v).toPrecision(d));
+  const vec = (a, k = 1, d = 3) => (a || []).map(x => f(x * k, d)).join(' / ');
+  const rows = [['Uniones', `${c.n_bodies} cuerpo${c.n_bodies === 1 ? '' : 's'} · ${(c.n_constraints || 0).toLocaleString()} GDL `
+    + `eliminados${c.dropped_by_bc ? ` · ${c.dropped_by_bc} anulados por apoyos` : ''}`]];
+  (c.ties || []).forEach((t, i) => rows.push([`Tie ${i + 1}: ${t.label}`, `${t.n_tied} nodos · F [${vec(t.force_N)}] N`
+    + ` · hueco máx. ${f(t.max_gap_m * 1e3, 2)} mm${t.n_slave_faces_outside ? ` · ${t.n_slave_faces_outside} caras fuera` : ''}`]));
+  (c.couplings || []).forEach(p => rows.push([`Punto ${p.label}`, `u [${vec(p.displacement_m, 1e3)}] mm · `
+    + `θ [${vec(p.rotation_rad, 180 / Math.PI)}]°${p.reaction ? ` · reacción [${vec(p.reaction.values)}]` : ''}`]));
+  (c.connectors || []).forEach(k => rows.push(k.kind === 'bolt'
+    ? [`Tornillo ${k.label}`, `N ${f(k.axial_force_N, 5)} N${k.preload_N ? ` (pretensado ${f(k.preload_N, 5)})` : ''} · `
+      + `V ${f(k.shear_force_N)} N · M ${f(k.bending_moment_Nm)} N·m · σ máx. ${f(k.max_stress_Pa / 1e6)} MPa`]
+    : [`Muelle ${k.label}`, `F [${vec(k.force_N)}] N${(k.moment_Nm || []).some(Boolean) ? ` · M [${vec(k.moment_Nm)}] N·m` : ''}`]));
+  return rows;
+}
+
 function FitOnce({ box, keyId }) {
   const { camera, controls } = useThree();
   const done = useRef(null);
@@ -268,6 +285,7 @@ export function SummaryRows({ header }) {
         + `${s.mesh.morph.volume_change >= 0 ? '+' : ''}${fmt(100 * s.mesh.morph.volume_change)} %, `
         + `elemento más deformado ×${fmt(s.mesh.morph.min_volume_ratio)}`],
     ] : []),
+    ...(s.connections ? connectionRows(s.connections) : []),
     ...(hasU ? [
       header?.material?.E1
         ? ['E1 / E2 / E3', [header.material.E1, header.material.E2, header.material.E3].map(v => fmt(v / 1e9)).join(' / ') + ' GPa']

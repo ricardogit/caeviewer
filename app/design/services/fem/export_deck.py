@@ -56,6 +56,8 @@ def check_spec(spec: dict) -> None:
         raise ExportError('El material no tiene E y ν.')
     if spec.get('time'):
         raise ExportError('Los estudios transitorios no se exportan.')
+    if spec.get('ties') or spec.get('couplings') or spec.get('connectors'):
+        raise ExportError('Las uniones (tie, acoplamientos, muelles, tornillos) aún no se exportan.')
     for i, bc in enumerate(spec.get('bcs') or []):
         extra = set(bc) & FOREIGN_KEYS
         if extra or not ({'face_set', 'node_set'} & set(bc)):

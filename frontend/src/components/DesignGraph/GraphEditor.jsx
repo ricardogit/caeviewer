@@ -264,6 +264,7 @@ export const NODE_COLORS = {
   RESULT:       '#00bcd4',
   OPTIMIZATION: '#9c27b0',
   SPECIES:      '#8bc34a',
+  CONNECTOR:    '#ff7043',
 };
 
 // ── Public wrapper (provides ReactFlow context) ────────────────────────────

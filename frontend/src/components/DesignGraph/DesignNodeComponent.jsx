@@ -7,7 +7,7 @@ import { Handle, Position } from 'reactflow';
 import { Box, Typography, Chip } from '@mui/material';
 import {
   Lightbulb, ViewInAr, Science, Lock, ArrowDownward,
-  CheckCircle, AutoAwesome, Opacity,
+  CheckCircle, AutoAwesome, Opacity, Link,
 } from '@mui/icons-material';
 
 const NODE_CONFIG = {
@@ -19,6 +19,7 @@ const NODE_CONFIG = {
   RESULT:       { color: '#00bcd4', bg: '#00697022', Icon: CheckCircle,    label: 'Resultado' },
   OPTIMIZATION: { color: '#9c27b0', bg: '#4a148c22', Icon: AutoAwesome,   label: 'Optimización' },
   SPECIES:      { color: '#8bc34a', bg: '#33691e22', Icon: Opacity,       label: 'Especie' },
+  CONNECTOR:    { color: '#ff7043', bg: '#bf360c22', Icon: Link,          label: 'Unión' },
 };
 
 function DesignNodeComponent({ data, selected }) {
@@ -147,6 +148,16 @@ function DesignNodeComponent({ data, selected }) {
           <Typography variant="caption" sx={{ color: '#bbb', fontSize: 9, mt: 0.3, display: 'block' }}>
             {data.properties?.unit || 'mg/L'}{data.properties?.threshold != null && data.properties?.threshold !== ''
               ? ` · umbral ${data.properties.threshold}` : ''}{data.properties?.decay ? ' · decae' : ''}
+          </Typography>
+        )}
+        {data.node_type === 'CONNECTOR' && (
+          <Typography variant="caption" sx={{ color: '#bbb', fontSize: 9, mt: 0.3, display: 'block' }}>
+            {{ spring: 'muelle', bolt: 'tornillo' }[data.properties?.connector_type]
+              || (data.properties?.tie_mode === 'faces' ? 'tie (caras elegidas)' : 'tie automático')}
+            {data.properties?.connector_type === 'bolt' && data.properties?.diameter_mm
+              ? ` · M${data.properties.diameter_mm}` : ''}
+            {data.properties?.connector_type === 'bolt' && data.properties?.preload
+              ? ` · ${data.properties.preload} ${data.properties.preload_unit || 'kN'}` : ''}
           </Typography>
         )}
         {data.node_type === 'RESULT' && data.properties?.linked_run_id && (

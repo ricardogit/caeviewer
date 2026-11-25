@@ -356,6 +356,48 @@ each deck read back by meshio + independent readers applying the formats' conven
 1e-15 / .bdf ≤ 1.3e-8 (10 digits), supports identical, displacement = kernel (1e-15 direct, 7e-9 vs the kernel's PCG).
 No Abaqus / Nastran / CalculiX run here. Tests `tests/test_export_deck.py`.
 
+**Assemblies: ties, couplings, springs, bolts (`fem/connectors.py`):** several solids in one mesh (CAD with more than
+one solid — `cad_mesh` meshes each on its own, non-matching interfaces, `MESHER_VERSION 7`: contact faces of two solids
+are not reported as intersections, wall thickness is measured per solid, report `n_bodies`; or inline meshes,
+`connectors.merge_meshes`). Spec: `ties` [{master, slave (face sets) | auto: true, tolerance m (default 0.1 × median
+master edge)}], `couplings` [{ref, face_set, kind rigid|distributing, point m (default area centroid)}] = reference
+points with 6 DOF (u, θ), `connectors` [{kind spring, a, b|None (ground), stiffness [kx ky kz krx kry krz] global} |
+{kind bolt, a, b, diameter, E (default material), preload N}]; BCs / loads with `reference` (dofs 0..5 + values; force +
+moment). **Constraint elimination**: extended DOFs (3N + 6 per reference + a constant column), dependent rows resolved
+by repeated squaring (cycle → error), u = Tq + g, Kq = TᵀKT; reactions through Sᵀ. A support on a node wins over a
+tie/rigid row, the first constraint on a node wins (`dropped_by_bc`, `duplicates`). A rigid coupling whose free nodes
+cannot fix its 6 DOF (two rigid couplings on the same faces, a coupling on a supported face) follows the rigid fit of
+the taken nodes (exact when they move rigidly; `follows_shared_nodes`) — before, that reference was singular (NaN).
+**Tie = dual mortar** (Wohlmuth biorthogonal multipliers; T6 slaves with the Popp 2012 modified basis α = 0.2),
+Dunavant-7 on 4^level sub-triangles (level 2 ≤ 4000 slave faces, else 1), only slave triangles whose points all project
+within tol; projection candidates = k-nearest centroids + the triangles around the 2 nearest vertices (thin triangles'
+centroids are far away: the auto tie missed faces, 4 % patch-test error). A node-to-surface tie failed the patch test
+(+6 % tip, +1.4 % refined): do not go back. Auto: slave = the body side with more contact nodes, master = all faces of
+the other body. Rigid RBE2 u_i = u_r + θ × r_i; distributing RBE3 [u_r; θ] = M⁻¹Σw_iG_iᵀu_i (lumped area weights); a
+prescribed DOF of a dependent reference → a pivot face DOF (reaction recovered). Bolt = 12×12 Timoshenko beam (circular,
+κ 0.9); **preload** (Abaqus semantics: axial force with the joint assembled) = one extra solve per preloaded bolt
+(≤ `MAX_PRELOADED` 24) and a small C δ = P system. Union-find over bodies / references / ground → an unsupported body
+is an error, a non-finite solution too. Kernel: linear static structural only (iso / ortho, no thermal, no time:
+`check_supported`), `summary.connections` {ties [force_N, n_tied, max_gap_m], couplings [displacement_m, rotation_rad,
+reaction], connectors [spring force/moment; bolt axial/shear/torque/bending, stresses, shortening], n_bodies,
+n_constraints}; equilibrium scaled by the load path (`scale_N`: a pure remote moment has no net force). Topology / ROM /
+uncertainty / adaptive → 422 `connections_unsupported` (`prepare_spec` when not full_kernel); export → ExportError.
+Graph: node type **CONNECTOR** (`connector_type` tie | spring | bolt; `tie_mode` auto | faces, master `entity_ids` /
+`face_set` + `slave_entity_ids` / `slave_face_set`, `tolerance_mm`; side A `entity_ids` / `face_set`, side B
+`entity_ids_b` / `face_set_b` or `to_ground`, `coupling`, points `point_x..` / `b_point_x..` mm, kx ky kz + `k_unit`
+N/mm, krx.. N·m/rad, `diameter_mm`, `E_GPa`, `preload` + `preload_unit`), BC `bc_type: 'remote_displacement'`
+(`remote_dofs`, ux_mm.., rx_deg..; rigid by default), LOAD `load_type: 'remote_force'` (magnitude / unit / direction +
+moment_x..z N·m; distributing by default). References are named rp1, rp2… in graph order (labels are not hashed). UI
+`DesignGraph/ConnectorFields.jsx` (+ test), Results rows «Uniones / Tie / Punto / Muelle / Tornillo». Hito `python
+validate_connectors.py [--server …] [--no-cad]` (~1 min): mortar patch test T4/T10 (either slave, auto) ≤ 6.9e-5;
+cantilever cut at mid-span with different meshes = monolithic −0.002 % (Timoshenko −0.51 %); remote moment rigid /
+distributing −0.34 / −0.33 %, offset force = force + F×e exact; remote rotation reaction +0.34 / +0.10 %; spring exact
+8e-11; bolt axial / transverse / torsion exact 1e-12; preload N = P to 1e-10, self-equilibrated, separating load Φ 0.018;
+CAD stepped bar of two solids (partial contact) + auto tie vs one solid −0.009 %, deterministic. Server: inline tied
+assembly = local; graph study with a remote moment and a spring on the same face. Tests `tests/test_connectors.py`. Not
+done: contact (separation / friction), bolt pretension inside the solid (beam only), ties in topology / ROM / export,
+sliding couplings.
+
 **BC/LOAD on CAD faces:** BC/LOAD nodes store `entity_ids` (persistent face UUIDs from `geometry_entities`).
 `app/geometry/resolve.py` resolves them to the study geometry version (following `parent_entity_id`);
 `graph_to_solver_spec.py` turns them into `face_set` entries and raises `GraphSpecError` (→ 422) for

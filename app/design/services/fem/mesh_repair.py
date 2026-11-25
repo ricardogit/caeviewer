@@ -115,8 +115,14 @@ def surface_intersections(gmsh) -> dict:
     own = np.concatenate(owner)
     i, j = triangle_intersections(xyz.reshape(-1, 3), T)
     out: dict = {}
+    vols = {}                      # assemblies: the contact faces of two solids touch, they are not a defect
     for a, b in zip(own[i], own[j]):
         k = (int(min(a, b)), int(max(a, b)))
+        for s in k:
+            if s not in vols:
+                vols[s] = set(gmsh.model.getAdjacencies(2, s)[0].tolist())
+        if vols[k[0]] and vols[k[1]] and not vols[k[0]] & vols[k[1]]:
+            continue
         out[k] = out.get(k, 0) + 1
     return out
 
@@ -281,22 +287,35 @@ def surface_thickness(gmsh, h: float, layers: int, q: float = 0.25) -> dict:
     normal to the first triangle it hits (not sharing a vertex with it), up to layers · h (thicker walls never need
     a smaller size); the face value is the ``q`` quantile of its rays (rays at concave corners hit the adjacent face
     early: a low quantile, not the minimum). Inward from the winding, oriented per face by ``_face_orientation``.
-    → {surface: (thickness, median triangle edge, area)} for faces where at least 30 % of the rays hit."""
+    → {surface: (thickness, median triangle edge, area)} for faces where at least 30 % of the rays hit.
+    Assemblies: measured solid by solid (a ray must not cross into the neighbouring part); a face shared by two
+    solids keeps the smaller value."""
     tags, xyz, _ = gmsh.model.mesh.getNodes()
-    if not len(tags) or len(gmsh.model.getEntities(3)) != 1:
+    vols = gmsh.model.getEntities(3)
+    if not len(tags) or not vols:
         return {}
     X = xyz.reshape(-1, 3)
     lk = np.full(int(tags.max()) + 1, -1, np.int64)
     lk[tags.astype(np.int64)] = np.arange(len(tags))
-    tris, owner = [], []
+    tri_of = {}
     for _, sf in gmsh.model.getEntities(2):
         _, en = gmsh.model.mesh.getElementsByType(2, sf)
         if len(en):
-            tris.append(lk[en.astype(np.int64)].reshape(-1, 3))
-            owner.append(np.full(len(en) // 3, sf))
-    if not tris:
-        return {}
-    T, own = np.concatenate(tris), np.concatenate(owner)
+            tri_of[sf] = lk[en.astype(np.int64)].reshape(-1, 3)
+    out: dict = {}
+    for _, v in vols:
+        surfs = [int(s) for s in gmsh.model.getAdjacencies(3, v)[1] if int(s) in tri_of]
+        if not surfs:
+            continue
+        T = np.concatenate([tri_of[s] for s in surfs])
+        own = np.concatenate([np.full(len(tri_of[s]), s) for s in surfs])
+        for sf, val in _solid_thickness(X, T, own, h, layers, q).items():
+            if sf not in out or val[0] < out[sf][0]:
+                out[sf] = val
+    return out
+
+
+def _solid_thickness(X, T, own, h: float, layers: int, q: float) -> dict:
     P = X[T]
     c = P.mean(1)
     n = np.cross(P[:, 1] - P[:, 0], P[:, 2] - P[:, 0])

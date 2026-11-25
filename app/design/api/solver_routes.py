@@ -97,6 +97,10 @@ def prepare_spec(graph_id: str, data: dict, adjust=None, full_kernel: bool = Fal
         return None, (jsonify({'error': 'Esta herramienta solo admite material elástico lineal; el estudio '
                                         'usa un material no lineal (usa Simular).',
                                'kind': 'nonlinear_unsupported'}), 422)
+    from app.design.services.fem.connectors import has_connections
+    if not full_kernel and has_connections(data):
+        return None, (jsonify({'error': 'Esta herramienta aún no admite uniones (tie, acoplamientos, muelles, '
+                                        'tornillos): usa Simular.', 'kind': 'connections_unsupported'}), 422)
     if isotropic_only and (data.get('material') or {}).get('type', 'linear_elastic_isotropic') not in (
             'linear_elastic_isotropic', 'thermoelastic'):
         return None, (jsonify({'error': 'Esta herramienta (ROM / incertidumbre) parametriza E y ν: solo admite '

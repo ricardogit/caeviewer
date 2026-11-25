@@ -14,6 +14,7 @@ import { NODE_COLORS } from './GraphEditor';
 import FaceSelector, { useStudyGeometryId } from './FaceSelector';
 import CadGeometryFields from './CadGeometryFields';
 import MorphFields from './MorphFields';
+import ConnectorFields, { RemoteBCFields, RemoteLoadFields } from './ConnectorFields';
 import PlasticityFields from './PlasticityFields';
 import OrthotropicFields from './OrthotropicFields';
 import HyperelasticFields from './HyperelasticFields';
@@ -49,7 +50,9 @@ export const MATERIAL_TYPES = [
 const BC_TYPES = [
   ['fixed', 'Empotrado (UX, UY, UZ)'], ['pinned', 'Articulado (UX, UY, UZ)'],
   ['roller_x', 'Rodillo: UX = 0'], ['roller_y', 'Rodillo: UY = 0'], ['roller_z', 'Rodillo: UZ = 0'],
-  ['symmetry', 'Simetría (normal = 0)'], ['temperature', 'Temperatura impuesta (térmico)'],
+  ['symmetry', 'Simetría (normal = 0)'],
+  ['remote_displacement', 'Desplazamiento / giro remoto (punto de referencia)'],
+  ['temperature', 'Temperatura impuesta (térmico)'],
   ['voltage', 'Potencial eléctrico / electrodo (piezo)'],
   ['velocity', 'Velocidad impuesta / entrada (fluido)'],
   ['magnetic_potential', 'Potencial magnético / polo (magnético)'],
@@ -63,6 +66,7 @@ const BC_TYPES = [
 const BC_DEFAULT_DOFS = { fixed: [0, 1, 2], pinned: [0, 1, 2], roller_x: [0], roller_y: [1], roller_z: [2] };
 const LOAD_TYPES = [
   ['force', 'Fuerza total sobre caras'], ['pressure', 'Presión normal'], ['gravity', 'Gravedad (peso propio)'],
+  ['remote_force', 'Carga remota: fuerza + momento en un punto'],
   ['heat_flux', 'Flujo de calor (térmico)'], ['convection', 'Convección (térmico)'],
   ['heat_source', 'Fuente de calor interna (térmico)'],
   ['surface_charge', 'Carga eléctrica superficial (piezo)'],
@@ -75,7 +79,7 @@ const LOAD_TYPES = [
   ['torque', 'Par (próximamente)'],
 ];
 const LOAD_UNITS = {
-  force: ['N', 'kN', 'MN', 'lbf'], pressure: ['Pa', 'kPa', 'MPa', 'GPa', 'psi', 'bar'], gravity: ['m/s²', 'g'],
+  force: ['N', 'kN', 'MN', 'lbf'], remote_force: ['N', 'kN', 'MN', 'lbf'], pressure: ['Pa', 'kPa', 'MPa', 'GPa', 'psi', 'bar'], gravity: ['m/s²', 'g'],
   heat_flux: ['W/m²', 'kW/m²'], convection: ['W/m²·K'], heat_source: ['W/m³', 'kW/m³', 'MW/m³'],
   surface_charge: ['C/m²', 'mC/m²', 'µC/m²'], magnetic_flux: ['T', 'mT'],
   point_source: [''], species_flux: [''], exchange: [''], species_source: [''],
@@ -416,6 +420,9 @@ export default function NodePanel({ node, graphId, onClose }) {
                 </>
               );
             })()}
+            {props.bc_type === 'remote_displacement' && (
+              <RemoteBCFields props={props} setProp={setProp} cad={!!studyGeometryId} />
+            )}
             {props.bc_type === 'coil' && <CoilFields props={props} setProp={setProp} showFaceSet={!studyGeometryId} />}
             {props.bc_type === 'concentration' && (
               <ConcentrationBCFields props={props} setProp={setProp} showFaceSet={!studyGeometryId} />
@@ -456,7 +463,7 @@ export default function NodePanel({ node, graphId, onClose }) {
                 )}
               </>
             )}
-            {!['symmetry', 'velocity', 'coil', 'concentration', 'hydraulic_head', ...SW_BCS].includes(props.bc_type) && !SCALAR_BC[props.bc_type] && (
+            {!['symmetry', 'velocity', 'coil', 'concentration', 'hydraulic_head', 'remote_displacement', ...SW_BCS].includes(props.bc_type) && !SCALAR_BC[props.bc_type] && (
               <Box>
                 <Typography variant="caption" sx={{ color: '#888', mb: 0.5, display: 'block' }}>
                   Desplazamientos restringidos:
@@ -493,7 +500,7 @@ export default function NodePanel({ node, graphId, onClose }) {
                 </Box>
               </Box>
             )}
-            {!SCALAR_BC[props.bc_type] && !['velocity', 'coil', 'concentration', 'hydraulic_head', ...SW_BCS].includes(props.bc_type) && (
+            {!SCALAR_BC[props.bc_type] && !['velocity', 'coil', 'concentration', 'hydraulic_head', 'remote_displacement', ...SW_BCS].includes(props.bc_type) && (
               <TextField
                 label="Desplazamiento prescrito [m]"
                 size="small" fullWidth type="number"
@@ -504,7 +511,7 @@ export default function NodePanel({ node, graphId, onClose }) {
                 InputLabelProps={{ style: { color: '#888' } }}
               />
             )}
-            {!studyGeometryId && !['concentration', 'hydraulic_head', ...SW_BCS].includes(props.bc_type) && (
+            {!studyGeometryId && !['concentration', 'hydraulic_head', 'remote_displacement', ...SW_BCS].includes(props.bc_type) && (
               <TextField
                 label="Conjunto de nodos (malla CAE / viga de prueba)"
                 size="small" fullWidth
@@ -684,13 +691,17 @@ export default function NodePanel({ node, graphId, onClose }) {
                   </Box>
                   <Box sx={{ bgcolor: '#1b3a1b', border: '1px solid #2e7d32', borderRadius: 0.5, p: 1 }}>
                     <Typography variant="caption" sx={{ color: '#81c784', fontSize: 11 }}>
-                      {lt === 'gravity' ? 'Aceleración' : 'Fuerza total (repartida por área)'}:
+                      {lt === 'gravity' ? 'Aceleración' : lt === 'remote_force' ? 'Fuerza en el punto de referencia'
+                        : 'Fuerza total (repartida por área)'}:
                     </Typography>
                     <Typography variant="caption" sx={{ color: '#a5d6a7', fontFamily: 'monospace', display: 'block', fontSize: 10, mt: 0.25 }}>
                       [{dir.map(d => (((props.magnitude ?? (lt === 'gravity' ? 9.80665 : 0)) * d) / n).toFixed(2)).join(', ')}] {unit}
                     </Typography>
                   </Box>
                 </>
+              )}
+              {lt === 'remote_force' && (
+                <RemoteLoadFields props={props} setProp={setProp} cad={!!studyGeometryId} />
               )}
               {!studyGeometryId && lt === 'force' && (
                 <TextField
@@ -748,6 +759,10 @@ export default function NodePanel({ node, graphId, onClose }) {
               onChange={(sp) => { const { name, ...rest } = sp; setProps({ ...rest, name }); setDirty(true); }}
               onRemove={() => {}} canRemove={false} />
           </Box>
+        )}
+
+        {nodeType === 'CONNECTOR' && (
+          <ConnectorFields props={props} setProp={setProp} cad={!!studyGeometryId} />
         )}
 
         {nodeType === 'RESULT' && (

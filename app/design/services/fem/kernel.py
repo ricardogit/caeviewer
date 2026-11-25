@@ -19,6 +19,7 @@ import time
 
 import numpy as np
 
+from app.design.services.fem import connectors as cn
 from app.design.services.fem import tet_batch as tb
 from app.design.services.fem import thermal as th
 from app.design.services.fem.assembler import (assemble_K, assemble_F, apply_bcs, dirichlet,
@@ -246,6 +247,9 @@ class FEMKernel:
         physics = set(solver_spec.get('physics') or ['structural'])
         all_bcs = solver_spec.get('bcs', [])
         all_loads = solver_spec.get('loads', [])
+        connected = cn.has_connections(solver_spec)
+        if connected:                    # ties / couplings / springs / bolts: linear static structural only
+            cn.check_supported(solver_spec)
         resolve_free_faces(mesh, all_bcs + all_loads)
         self._emit(socketio, run_id, 5, f'mesh built: {mesh.n_nodes:,} nodes, '
                    f'{mesh.n_elements:,} {mesh.element_type} elements', t_start)
@@ -316,10 +320,10 @@ class FEMKernel:
         logger.info(f"Assembling K ({mesh.n_dof_structural:,} DOF, {mesh.element_type})...")
         t_asm = time.perf_counter()
         K = assemble_K(mesh, D)
-        bcs = [b for b in all_bcs if not th.is_thermal_bc(b)]
+        bcs, ref_bcs = cn.split_entries([b for b in all_bcs if not th.is_thermal_bc(b)])
         rho = float(mat_spec.get('rho', 0.0) or 0.0)
-        loads = [({**ld, 'density': ld.get('density', rho)} if 'gravity' in ld else ld)
-                 for ld in all_loads if not th.is_thermal_load(ld)]
+        loads, ref_loads = cn.split_entries([({**ld, 'density': ld.get('density', rho)} if 'gravity' in ld else ld)
+                                             for ld in all_loads if not th.is_thermal_load(ld)])
         load_info: list = []
         F = assemble_F(mesh, loads, load_info)
         eps0 = None
@@ -344,10 +348,30 @@ class FEMKernel:
             self._emit(socketio, run_id, pct, f'CG iter {it}', t_start, iter=it, residual=res)
 
         dofs, vals = dirichlet(mesh, bcs)
-        if not len(dofs):
+        if not len(dofs) and not connected:
             raise ValueError('Sin condiciones de frontera: el sistema es singular (movimiento de '
                              'cuerpo rígido). Agrega al menos un nodo BC.')
-        if is_linear:
+        conn = None
+        if connected:
+            csys = cn.ConstrainedSystem(mesh, solver_spec, K, F, (dofs, vals), ref_bcs, ref_loads, mat_spec)
+            self._emit(socketio, run_id, 33, f'{csys.dep.sum():,} restricciones de unión eliminadas', t_start)
+            B = csys.near_nullspace()
+            sols = []
+            for k, r in enumerate(csys.rhs):
+                q, info_k = solver.solve_linear(csys.Kq, r, tier=tier, tol=tol,
+                                                max_iter=int(max_iter) if max_iter else None,
+                                                progress_cb=progress_cb, near_nullspace=B)
+                if not np.all(np.isfinite(q)):
+                    raise cn.ConnectorError('El sistema con uniones es singular (algún punto de referencia o cuerpo '
+                                            'queda libre): revisa los acoplamientos, muelles y apoyos.')
+                sols.append(q)
+                if k == 0:
+                    solve_info = info_k
+                elif not info_k.get('converged', False):
+                    solve_info['converged'] = False
+            solve_info['n_solves'] = len(sols)
+            u, conn = csys.finish(sols)
+        elif is_linear:
             Kf, rhs, free = reduce_system(K, F, dofs, vals)
             B = rigid_body_modes(mesh.nodes)[free]
             uf, solve_info = solver.solve_linear(Kf, rhs, tier=tier, tol=tol,
@@ -364,12 +388,17 @@ class FEMKernel:
             logger.warning('Solver did not converge: %s', solve_info)
 
         # equilibrium check: reactions at constrained DOFs must balance the applied loads
-        R = K @ u - F
-        reaction = [float(R[c::3][dofs[dofs % 3 == c] // 3].sum()) for c in range(3)]
-        applied = [float(F[c::3].sum()) for c in range(3)]
+        if conn is not None:             # reactions carried through the constraints (+ remote supports, springs)
+            reaction, applied = conn['reaction_N'], conn['applied_N']
+        else:
+            R = K @ u - F
+            reaction = [float(R[c::3][dofs[dofs % 3 == c] // 3].sum()) for c in range(3)]
+            applied = [float(F[c::3].sum()) for c in range(3)]
         scale = max(1e-30, float(np.abs(applied).max()), float(np.abs(reaction).max()))
         if T is not None:      # the thermal load is self-equilibrated: compare with its gross size
             scale = max(scale, max(float(np.abs(F[c::3]).sum()) for c in range(3)))
+        if conn is not None:   # remote moments / bolt preloads: no net force, compare with the load path
+            scale = max(scale, conn['scale_N'])
         equilibrium_error = float(np.abs(np.add(reaction, applied)).max() / scale)
         solve_info['assembly_s'] = round(t_asm, 3)
 
@@ -400,6 +429,9 @@ class FEMKernel:
             'mesh_hash': mesh_hash(mesh.nodes, mesh.elements),
             'result_hash': array_hash(u if T is None else np.concatenate([u, T])),
         })
+        if conn is not None:
+            s['connections'] = conn['connections']
+            s['n_solves'] = solve_info.get('n_solves', 1)
         if mesh_meta:
             s['mesh'] = {k: v for k, v in mesh_meta.items() if k not in ('attempts', 'bridge')}
         return results

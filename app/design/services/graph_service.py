@@ -15,7 +15,8 @@ except ImportError:
     NX_AVAILABLE = False
     logger.warning("networkx not installed — run: pip install networkx")
 
-VALID_NODE_TYPES = {'CONCEPT', 'GEOMETRY', 'MATERIAL', 'BC', 'LOAD', 'RESULT', 'OPTIMIZATION', 'SPECIES'}
+VALID_NODE_TYPES = {'CONCEPT', 'GEOMETRY', 'MATERIAL', 'BC', 'LOAD', 'RESULT', 'OPTIMIZATION', 'SPECIES',
+                    'CONNECTOR'}       # CONNECTOR: tie / spring / bolt between faces (assemblies, fem/connectors.py)
 VALID_EDGE_TYPES = {
     # Semantic edges (Phase 2-3) — stronger meaning than Phase 1
     'CONSTRAINS_MATERIAL',      # MATERIAL → GEOMETRY: material assignment
