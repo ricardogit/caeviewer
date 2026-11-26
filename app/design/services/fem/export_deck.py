@@ -86,6 +86,17 @@ def check_spec(spec: dict) -> None:
             raise ExportError('El análisis modal no admite contacto.')
         if not float(mat.get('rho') or 0) > 0:
             raise ExportError('El análisis modal necesita la densidad ρ > 0.')
+    # FASE 11.4 joints are not written to the decks yet
+    if spec.get('welds'):
+        raise ExportError('Las soldaduras (puntos / cordón) todavía no se exportan.')
+    if spec.get('adhesives'):
+        raise ExportError('Las capas de adhesivo todavía no se exportan.')
+    if any(c.get('kind') == 'solid_bolt' for c in spec.get('connectors') or []):
+        raise ExportError('Los tornillos sólidos con sección de pretensado todavía no se exportan.')
+    if any(c.get('radius') for c in spec.get('couplings') or []):
+        raise ExportError('Los acoplamientos con arandela (radio) todavía no se exportan.')
+    if any(t.get('pairs') for t in (spec.get('ties') or []) + (spec.get('contacts') or [])):
+        raise ExportError('Los ties / contactos con parejas de cuerpos elegidas todavía no se exportan.')
     for i, bc in enumerate(spec.get('bcs') or []):
         extra = set(bc) & FOREIGN_KEYS
         if extra or not ({'face_set', 'node_set', 'reference'} & set(bc)):

@@ -1321,7 +1321,7 @@ def _bc_node_to_entry(ctx: dict, node: DesignNode, geometry_id: str = None) -> d
 
 # ── Ties and connectors (assemblies): fem/connectors.py ─────────────────────
 
-CONNECTOR_TYPES = ('tie', 'contact', 'spring', 'bolt', 'mass')
+CONNECTOR_TYPES = ('tie', 'contact', 'spring', 'bolt', 'mass', 'solid_bolt', 'spot_weld', 'seam_weld', 'adhesive')
 COUPLING_KINDS = ('rigid', 'distributing')
 STIFFNESS_UNITS = {'N/mm': 1e3, 'N/m': 1.0, 'kN/mm': 1e6}
 
@@ -1335,6 +1335,51 @@ def _side_faces(ctx: dict, node, ids_key: str, set_key: str, what: str, default=
     if not v:
         return None
     return v if isinstance(v, list) else [s.strip() for s in str(v).split(',') if s.strip()]
+
+
+def _points_mm(node, key: str, what: str) -> list:
+    """[[x, y, z] m] from a list of {x, y, z} / [x, y, z] in mm (weld points, seam path)."""
+    out = []
+    for q in (node.properties or {}).get(key) or []:
+        v = [q.get('x'), q.get('y'), q.get('z')] if isinstance(q, dict) else list(q or [])[:3]
+        if len(v) < 3 or any(c in (None, '') for c in v):
+            continue
+        try:
+            out.append([float(c) / 1000.0 for c in v])
+        except (TypeError, ValueError):
+            raise GraphSpecError(f'"{node.label}": {what} necesita x, y, z numéricos (mm).')
+    return out
+
+
+def _pairs(ctx: dict, node) -> list | None:
+    """Reviewed body pairs of an automatic tie / contact: [[faces of body a, faces of body b]] — each side a list
+    of CAD face ids (one face of that body is enough) or face set names."""
+    out = []
+    for i, pr in enumerate((node.properties or {}).get('pairs') or []):
+        if not isinstance(pr, (list, tuple)) or len(pr) != 2:
+            raise GraphSpecError(f'"{node.label}": la pareja {i + 1} necesita dos cuerpos.')
+        sides = []
+        for side in pr:
+            ids = side if isinstance(side, list) else [side]
+            ids = [str(x) for x in ids if x not in (None, '')]
+            if not ids:
+                raise GraphSpecError(f'"{node.label}": la pareja {i + 1} tiene un cuerpo sin caras.')
+            names = [x for x in ids if not _is_uuid(x)]
+            uu = [x for x in ids if _is_uuid(x)]
+            if uu:
+                names += sorted(_face_names(ctx, uu, f'"{node.label}" (pareja {i + 1})'))
+            sides.append(names)
+        out.append(sides)
+    return out or None
+
+
+def _is_uuid(x) -> bool:
+    import uuid as _uuid
+    try:
+        _uuid.UUID(str(x))
+        return True
+    except ValueError:
+        return False
 
 
 def _add_coupling(ctx: dict, node, faces, kind: str, suffix: str = '', prefix: str = '') -> str:
@@ -1353,6 +1398,13 @@ def _add_coupling(ctx: dict, node, faces, kind: str, suffix: str = '', prefix: s
             c['point'] = [float(v) / 1000.0 for v in pt]
         except (TypeError, ValueError):
             raise GraphSpecError(f'"{node.label}"{suffix}: el punto de referencia necesita x, y, z (mm).')
+    side = 'b' if prefix == 'b_' else 'a'
+    if props.get('washer_d_mm') not in (None, '', 0) and (props.get('washer_side') or 'both') in ('both', side):
+        # washer / head: only the faces within its radius of the point
+        if 'point' not in c:
+            raise GraphSpecError(f'"{node.label}"{suffix}: la arandela necesita el punto del eje del tornillo '
+                                 '(x, y, z en mm).')
+        c['radius'] = _num(props, 'washer_d_mm', node.label, 'el diámetro de arandela', positive=True) / 2000.0
     ctx.setdefault('couplings', []).append(c)
     return c['ref']
 
@@ -1387,9 +1439,12 @@ def _connector_node(ctx: dict, node, spec: dict) -> None:
     kind = props.get('connector_type') or 'tie'
     if kind not in CONNECTOR_TYPES:
         raise GraphSpecError(f'"{node.label}": tipo de unión «{kind}» desconocido '
-                             '(tie | contact | spring | bolt | mass).')
+                             '(tie | contact | spring | bolt | mass | solid_bolt | spot_weld | seam_weld | adhesive).')
     if kind == 'contact':
         _contact_node(ctx, node, spec)
+        return
+    if kind in ('spot_weld', 'seam_weld', 'adhesive', 'solid_bolt'):   # FASE 11.4
+        _joint_node(ctx, node, spec, kind)
         return
     if kind == 'tie':
         t = {'label': node.label}
@@ -1397,6 +1452,9 @@ def _connector_node(ctx: dict, node, spec: dict) -> None:
             t['tolerance'] = _num(props, 'tolerance_mm', node.label, 'la tolerancia', positive=True) * 1e-3
         if (props.get('tie_mode') or 'auto') == 'auto':
             t['auto'] = True
+            pairs = _pairs(ctx, node)
+            if pairs:
+                t['pairs'] = pairs
         else:
             t['master'] = _side_faces(ctx, node, 'entity_ids', 'face_set', 'caras maestras')
             t['slave'] = _side_faces(ctx, node, 'slave_entity_ids', 'slave_face_set', 'caras esclavas')
@@ -1449,6 +1507,9 @@ def _contact_node(ctx: dict, node, spec: dict) -> None:
         c['search'] = _num(props, 'search_mm', node.label, 'la distancia de búsqueda', positive=True) * 1e-3
     if (props.get('tie_mode') or 'auto') == 'auto':
         c['auto'] = True
+        pairs = _pairs(ctx, node)
+        if pairs:
+            c['pairs'] = pairs
     else:
         c['master'] = _side_faces(ctx, node, 'entity_ids', 'face_set', 'caras maestras')
         c['slave'] = _side_faces(ctx, node, 'slave_entity_ids', 'slave_face_set', 'caras esclavas')
@@ -1460,6 +1521,56 @@ def _contact_node(ctx: dict, node, spec: dict) -> None:
         n = int(_num(props, 'load_steps', node.label, 'los pasos de carga', positive=True))
         st = spec.setdefault('contact_settings', {})
         st['load_steps'] = max(n, st.get('load_steps', 1))
+
+
+def _joint_node(ctx: dict, node, spec: dict, kind: str) -> None:
+    """FASE 11.4 joints. Welds / adhesive: side A ``entity_ids`` / ``face_set`` (the slave: its faces follow B),
+    side B ``entity_ids_b`` / ``face_set_b``. Spot weld: ``weld_points`` [{x, y, z} mm] (one weld each) +
+    ``diameter_mm`` (nugget); seam: ``path_points`` (≥ 2) + ``width_mm``; adhesive: ``thickness_mm``, ``E_GPa``, ``nu``
+    → kn = E/t, kt = G/t. Solid bolt: the shank face (``entity_ids`` / ``face_set``) gives the axis and the body; the
+    pretension section is at mid-shank or at ``point_x..`` (mm)."""
+    props = node.properties or {}
+    lbl = node.label
+    if kind == 'solid_bolt':
+        c = {'label': lbl, 'kind': 'solid_bolt',
+             'shank': _side_faces(ctx, node, 'entity_ids', 'face_set', 'vástago')}
+        if not c['shank']:
+            raise GraphSpecError(f'"{lbl}": selecciona la cara cilíndrica del vástago del tornillo.')
+        pt = [props.get(k) for k in ('point_x', 'point_y', 'point_z')]
+        if all(v not in (None, '') for v in pt):
+            c['point'] = [float(v) / 1000.0 for v in pt]
+        if props.get('preload') not in (None, '', 0):
+            c['preload'] = _num(props, 'preload', lbl, 'el pretensado') * _unit(
+                FORCE_UNITS, props.get('preload_unit'), node, 'kN')
+        spec.setdefault('connectors', []).append(c)
+        return
+    a = _side_faces(ctx, node, 'entity_ids', 'face_set', 'lado A')
+    b = _side_faces(ctx, node, 'entity_ids_b', 'face_set_b', 'lado B')
+    if not a or not b:
+        raise GraphSpecError(f'"{lbl}": selecciona las caras de las dos piezas (lado A y lado B).')
+    e = {'label': lbl, 'a': a, 'b': b}
+    if props.get('tolerance_mm') not in (None, ''):
+        e['tolerance'] = _num(props, 'tolerance_mm', lbl, 'la tolerancia', positive=True) * 1e-3
+    if kind == 'adhesive':
+        e.update(thickness=_num(props, 'thickness_mm', lbl, 'el espesor del adhesivo', positive=True) * 1e-3,
+                 E=_num(props, 'E_GPa', lbl, 'el módulo E del adhesivo', positive=True) * 1e9)
+        if props.get('nu') not in (None, ''):
+            e['nu'] = _num(props, 'nu', lbl, 'el coeficiente de Poisson del adhesivo')
+        spec.setdefault('adhesives', []).append(e)
+        return
+    if kind == 'spot_weld':
+        pts = _points_mm(node, 'weld_points', 'cada punto de soldadura')
+        if not pts:
+            raise GraphSpecError(f'"{lbl}": añade al menos un punto de soldadura (x, y, z en mm).')
+        e.update(kind='spot', points=pts,
+                 diameter=_num(props, 'diameter_mm', lbl, 'el diámetro de la pepita', positive=True) * 1e-3)
+    else:
+        pts = _points_mm(node, 'path_points', 'el recorrido del cordón')
+        if len(pts) < 2:
+            raise GraphSpecError(f'"{lbl}": el cordón necesita al menos dos puntos de su recorrido (mm).')
+        e.update(kind='seam', points=pts,
+                 width=_num(props, 'width_mm', lbl, 'el ancho del cordón', positive=True) * 1e-3)
+    spec.setdefault('welds', []).append(e)
 
 
 ANALYSIS_TYPES = ('static', 'modal', 'harmonic', 'transient')

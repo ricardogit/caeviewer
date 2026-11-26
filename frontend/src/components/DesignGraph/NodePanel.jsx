@@ -17,6 +17,7 @@ import CadGeometryFields from './CadGeometryFields';
 import MorphFields from './MorphFields';
 import ConnectorFields, { RemoteBCFields, RemoteLoadFields } from './ConnectorFields';
 import AnalysisFields from './AnalysisFields';
+import AssemblyReviewDialog from './AssemblyReviewDialog';
 import TargetFields from './TargetFields';
 import PlasticityFields from './PlasticityFields';
 import OrthotropicFields from './OrthotropicFields';
@@ -108,6 +109,8 @@ export default function NodePanel({ node, graphId, onClose }) {
   const [level, setLevel] = useState(node.data.level || 0);
   const [dirty, setDirty] = useState(false);
   const [matEditor, setMatEditor] = useState(false);
+  const [assembly, setAssembly] = useState(false);
+  const activeGraphId = useDesignStore((s) => s.activeGraphId);
 
   const nodeType = node.data.node_type;
   const color = NODE_COLORS[nodeType] || '#888';
@@ -781,7 +784,13 @@ export default function NodePanel({ node, graphId, onClose }) {
         )}
 
         {nodeType === 'CONNECTOR' && (
-          <ConnectorFields props={props} setProp={setProp} cad={!!studyGeometryId} />
+          <>
+            <ConnectorFields props={props} setProp={setProp} cad={!!studyGeometryId} />
+            <Button size="small" variant="outlined" sx={{ mt: 1 }} onClick={() => setAssembly(true)}>
+              Revisión del ensamblaje (tornillos, contactos)…
+            </Button>
+            {assembly && <AssemblyReviewDialog open={assembly} onClose={() => setAssembly(false)} graphId={activeGraphId} />}
+          </>
         )}
 
         {nodeType === 'ANALYSIS' && <AnalysisFields props={props} setProp={setProp} />}

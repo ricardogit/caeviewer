@@ -472,6 +472,56 @@ pack. Tests `tests/test_contact.py`. Not done: finite sliding (the mortar operat
 configuration), semi-smooth Newton (fixed point: tens of iterations on mixed stick/slip), contact in topology / ROM,
 contact with thermal / non-linear materials.
 
+**Joints and assembly review (FASE 11.4, `fem/connectors.py`, `app/design/services/assembly/`):**
+- **Spot / seam welds** (spec `welds` [{label, kind spot|seam, a, b (face sets; A = the slave, its faces follow B),
+  points m, diameter | width, tolerance}]) = the tie's dual mortar on a **patch** of A: spot = the A triangles whose
+  centroid is within d/2 of the foot of each point (+ the foot's triangle; a point farther than d/2 + tol from A →
+  error), seam = the A triangles within width/2 of the polyline. Faces must touch (no gap-bridging CWELD/ACM). Report
+  `connections.welds` per point: force on A, normal (+ = A pulled off B) / shear, nugget stresses, patch / nugget area
+  (warning outside [0.25, 4]: refine the mesh to the nugget); seam: `line_load_N_m` = |F|/L, `max_line_load_N_m`,
+  binned `profile`.
+- **Adhesive** (`adhesives` [{label, a, b, thickness, E, nu 0.35 | kn, kt}]): energy ∫jᵀCj dA, jump j = u_A − W u_B
+  (W = mortar projection), C = kn nnᵀ + kt (I − nnᵀ), kn = E/t, kt = G/t, integrated with the **consistent** surface
+  mass (lumped areas: +0.3 % and a non-uniform stress); projection tolerance max(1.5 t, tie tol). Report σn (+ = peel),
+  τ, force, area; nodal fields `adh_sn` / `adh_tau` [MPa] (merged into `extra_fields`).
+- **Solid bolt** (`connectors` {kind solid_bolt, shank (cylindrical face set) | point + axis, preload}): `split_pretension`
+  (kernel, after the mesh build) cuts the bolt body at the plane (mid-shank or `point`) along element faces: elements
+  with centroid on the + side get copies of the shared nodes → `mesh.pretension`. One shortening DOF s per section
+  (after the reference points), rows u⁺ = u⁻ − s·n, s prescribed 0 (locked); preload = the beam bolts' C δ = P system
+  (unit-s responses), tension = generalised reaction of s. Report = the bolt record + section shear / torque / bending
+  (`_solid_report`). Cut faces are excluded from `touching_pairs`; head / nut are joined to the parts with ties or
+  contact. Coupling `radius` (graph `washer_d_mm`, `washer_side` both|a|b): only faces within the radius of the point
+  (washer seat of a beam bolt).
+- **Pair review**: tie / contact auto `pairs` [[faces of body a, faces of body b]] → `select_pairs` keeps only those
+  body pairs (a requested pair that does not touch → error). `assembly.service.mesh_pairs(mesh)` (DB-free): touching
+  body pairs with area, centroid, max gap and the face sets on each side.
+- **Bolt detection** (`assembly/holes.py`, DB-free `propose_bolts(faces)` on per-face triangles = the H1c `view.glb`
+  tessellation): cylinders by the null direction of their normals + circle fit, concave = hole (≥ 90° arc, r ≤ 40 mm),
+  halves merged; coaxial holes of different solids with contiguous extents stack; end seats = planar faces of the end
+  solid normal to the axis at the stack end touching the rim; no seat at one end = tapped hole (B = the thread
+  cylinder). Size = largest ISO bolt whose ISO 273 medium clearance (or tap drill) fits, washer ISO 7089, preload
+  0.7·640 MPa·A_s (8.8). `connector_props` → CONNECTOR bolt (rigid washer couplings, points, faces).
+- API `/api/design/assembly` (`assembly_routes.py`): `GET /<g>/bolts` (CAD only; 409 without tessellation), `POST
+  /<g>/bolts {proposals}` → CONNECTOR nodes, `GET /<g>/pairs` (mesh from the cache only, else 409; adds one persistent
+  face id + solid index per side). Graph CONNECTOR types `spot_weld` (`diameter_mm`, `weld_points` [{x,y,z} mm]),
+  `seam_weld` (`width_mm`, `path_points`), `adhesive` (`thickness_mm`, `E_GPa`, `nu`), `solid_bolt` (shank faces,
+  optional section point, preload), tie / contact `pairs`, bolt `washer_d_mm` / `washer_side`. UI `ConnectorFields.jsx`
+  (`PointList`, `JointFields`), `AssemblyReviewDialog.jsx` (from any CONNECTOR panel: bolt proposals with editable
+  preload, pairs → tie / contact (μ) / nothing written as `review: true` nodes), Results rows «Punto de soldadura /
+  Cordón / Adhesivo / Tornillo sólido». Export → ExportError (not mapped yet); topology / ROM / uncertainty / adaptive →
+  422 like the other connections. `assembly/samples.py` = Gmsh OCC bolted plates (tests / hito only).
+- Contact: an open node that closes now starts **sliding without force** (it closed stuck before: pinned to its old
+  tangential position, a contact-edge node 2-cycled open ↔ stick under a bolt preload); `FEM_KERNEL_VERSION` 5.
+  **Friction under a bolt preload still does not converge** (fixed-point slip directions wander at the edge of the
+  clamped ring: beam and solid bolts alike, 100 it. per step) — use μ = 0 or a tie there until semi-smooth Newton.
+- Hito `python validate_joints.py [--server …] [--no-gmsh]` (~5 min): adhesive butt joint (non-matching T10) tip
+  1.2e-9, σn 2.4999–2.5003 MPa vs 2.5, rigid-block shear kt·δ·A −8e-5; one spot weld carries 500 N exactly, two
+  share 253.3 / 252.8 N, seam q = F/L exact (edges 2.2×), full-overlap seam = tie 0; solid bolt in a clamped bar T = P,
+  σ = P/A exact; Gmsh plates: M10 through (grip 16 mm, seats z 0 / 16) and tapped detected, pair area 2309 vs 2305 mm²
+  (tessellation); bolted joint P 20 kN + F 2 kN, frictionless contact: bolt − contact = F in both, beam T 19903.4 N vs
+  solid 19892.9 N (−0.05 %, 9.8K nodes, 165 s), preload alone T = P. Server: inline adhesive through the queue = local, adh fields in
+  the pack, assembly API on a study without CAD, schema 422. Tests `tests/test_joints.py`, `Joints.test.jsx`.
+
 **BC/LOAD on CAD faces:** BC/LOAD nodes store `entity_ids` (persistent face UUIDs from `geometry_entities`).
 `app/geometry/resolve.py` resolves them to the study geometry version (following `parent_entity_id`);
 `graph_to_solver_spec.py` turns them into `face_set` entries and raises `GraphSpecError` (→ 422) for

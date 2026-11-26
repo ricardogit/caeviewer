@@ -144,9 +144,9 @@ class ContactPair:
         old = self.state.copy()
         for k in range(len(self.nodes)):
             if self.state[k] == OPEN:
-                if self.g[k] < -gtol:
-                    self.state[k] = STICK if self.mu > 0 else SLIP
-                    self.f_slip[k] = 0.0
+                if self.g[k] < -gtol:          # closes sliding without force, like the start: closing stuck pins
+                    self.state[k] = SLIP           # it to its old tangential position and a contact-edge node
+                    self.f_slip[k] = 0.0           # 2-cycled open ↔ stick (bolted joint under preload)
             elif p[k] <= 0.0:
                 self.state[k] = OPEN
                 self.f_slip[k] = 0.0
@@ -258,6 +258,7 @@ def setup(csys, contacts: list) -> list:
             if not found:
                 raise cn.ConnectorError(f'«{label}»: no se encontraron cuerpos en contacto '
                                         f'(distancia {tol * 1e3:.3g} mm).')
+            found = csys.select_pairs(c, found, label, tol)
             for slave, master, st, mt in found:
                 pairs.append(ContactPair(f'{label} ({slave + 1}↔{master + 1})', mesh, st, mt, mu, tol,
                                          (slave, master), cn))

@@ -1455,6 +1455,20 @@ malla, el límite por espesor, el ROM POD, la topología, Monte Carlo, la simili
 - **Tornillo sólido con pretensado** (sección de pretensado en el vástago mallado: pendiente en FASE 2).
 - **Contacto automático de ensamblaje** completo (todas las parejas de cuerpos, ya en `touching_pairs`) con
   revisión en UI; parámetros de unión como parámetros de 11.3.
+- **Estado (2026-11-26)**: hecho. Soldadura por puntos / cordón = tie mortar dual restringido a la pepita o a la
+  franja del cordón (fuerza normal / cortante por punto, carga por unidad de longitud y perfil del cordón); adhesivo =
+  capa elástica kn = E/t, kt = G/t integrada con la masa de superficie consistente (σn de pelado, τ, campos adh_sn /
+  adh_tau); tornillo sólido = malla cortada por la sección de pretensado (copias de nodos) + un GDL de acortamiento por
+  sección, mezclado con los tornillos viga en el mismo sistema de pretensado; arandela (`washer_d_mm`) en los
+  acoplamientos del tornillo viga. Detección de tornillos (`app/design/services/assembly/`) sobre la teselación por
+  cara del GLB: cilindros cóncavos coaxiales en sólidos distintos, asientos de cabeza / tuerca, agujero ciego = roscado,
+  métrica ISO 273 y pretensado 0.7·Rp0.2·As (8.8) → nodos CONNECTOR; revisión de parejas de cuerpos (área, holgura)
+  → tie / contacto / nada por pareja (`pairs`). API `/api/design/assembly`, diálogo «Revisión del ensamblaje». Los
+  campos numéricos de las uniones son parámetros de 11.3 por el esquema. Hito `validate_joints.py`: adhesivo, puntos
+  y cordón exactos, tornillo sólido T = P exacto, placas Gmsh con detección pasante / roscado y unión atornillada
+  sólido vs viga (tornillo − contacto = F en ambos). Pendiente: exportar las uniones nuevas (.inp / .bdf),
+  soldaduras que salvan holgura (CWELD / ACM), rozamiento bajo pretensado (el punto fijo no converge: Newton
+  semisuave), cordón a lo largo de aristas detectadas automáticamente.
 
 ### 11.5 Morphing ampliado (`fem/morph.py`)
 

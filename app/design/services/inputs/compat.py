@@ -54,6 +54,7 @@ def _analysis(spec: dict):
 
 def has_connections(spec: dict) -> bool:
     return bool(spec.get('ties') or spec.get('couplings') or spec.get('connectors') or spec.get('contacts')
+                or spec.get('welds') or spec.get('adhesives')
                 or any('reference' in e for e in (spec.get('bcs') or []) + (spec.get('loads') or [])))
 
 

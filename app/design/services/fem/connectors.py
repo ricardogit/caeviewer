@@ -49,6 +49,7 @@ class ConnectorError(ValueError):
 
 def has_connections(spec: dict) -> bool:
     return bool(spec.get('ties') or spec.get('couplings') or spec.get('connectors') or spec.get('contacts')
+                or spec.get('welds') or spec.get('adhesives')
                 or any('reference' in e for e in (spec.get('bcs') or []) + (spec.get('loads') or [])))
 
 
@@ -332,7 +333,7 @@ def mortar_operator(nodes: np.ndarray, stris: np.ndarray, mtris: np.ndarray, tol
     keys = np.array(list(gi.keys()), np.int64)
     Ginv = sp.csr_matrix((np.array(list(gi.values())), (keys[:, 0], keys[:, 1])), shape=(n_nodes, n_nodes))
     # dual quantities (contact): û_s = G⁻¹ u_s, û_s = D⁻¹ M u_m when tied, D = ∫N̂_j (positive)
-    return W, sl, {'n_faces': int(full_all.sum()), 'n_partial': int((~full_all).sum()), 'max_gap_m': gap,
+    return W, sl, {'n_faces': int(full_all.sum()), 'n_partial': int((~full_all).sum()), 'max_gap_m': gap, 'full': full_all,
                    'G': G.tocsr(), 'Ginv': Ginv, 'Uhat': Uhat.tocsr(), 'D': Dg}
 
 
@@ -355,22 +356,29 @@ class ConstrainedSystem:
             if not ref or ref in self.refs:
                 raise ConnectorError(f'Acoplamiento sin nombre o repetido: «{ref}».')
             self.refs[ref] = len(self.refs)
-        self.n = self.N3 + REF_DOFS * len(self.refs)
+        # solid bolts: the mesh was cut at the pretension section (split_pretension); one shortening DOF each
+        self.sections = list(getattr(mesh, 'pretension', None) or [])
+        self.SDOF0 = self.N3 + REF_DOFS * len(self.refs)
+        self.n = self.SDOF0 + len(self.sections)
         self.ONE = self.n
         self.rows: dict[int, tuple[np.ndarray, np.ndarray]] = {}
         self.presc = {int(d): float(v) for d, v in zip(*node_presc)}
-        self.info = {'ties': [], 'couplings': [], 'connectors': [], 'dropped_by_bc': 0, 'duplicates': 0}
+        self.info = {'ties': [], 'couplings': [], 'connectors': [], 'welds': [], 'dropped_by_bc': 0, 'duplicates': 0}
         self.ref_point = np.zeros((len(self.refs), 3))
         self.ref_kind = {}
         self.pivots: list = []
         self.labels, self.n_bodies = body_labels(mesh.elements, mesh.n_nodes)
         self._parent = list(range(self.n_bodies + len(self.refs) + 1))   # last = ground
         self.GROUND = len(self._parent) - 1
+        self.cut_nodes = np.concatenate([np.concatenate([s['minus'], s['plus']]) for s in self.sections]) \
+            if self.sections else np.zeros(0, np.int64)
+        self._pretension()                            # before the ties: the section rows win on the cut nodes
 
         for i, t in enumerate(spec.get('ties') or []):
             self._tie(t, i)
         for c in couplings:
             self._coupling(c)
+        self._welds(spec.get('welds') or [])
         from app.design.services.fem import contact as ct
         self.contacts = ct.setup(self, spec.get('contacts') or [])
         for b in ref_bcs:
@@ -396,6 +404,7 @@ class ConstrainedSystem:
         self.material = material or {}
         self.locked = None                            # bolt shortenings fixed after a preload step (contact)
         Kc, self.preload = self._connectors(spec.get('connectors') or [], material)
+        Kc = Kc + self._adhesives(spec.get('adhesives') or [])
         for ld in spec.get('loads') or []:            # weight of the point masses (connector kind 'mass')
             if 'gravity' in ld:
                 for pm in self.point_masses:
@@ -498,31 +507,9 @@ class ConstrainedSystem:
     def touching_pairs(self, tol: float, what: str = 'unir'):
         """Pairs of mesh bodies whose boundaries are within ``tol``: [(slave, master, slave tris, master tris)];
         the slave is the side with more contact nodes."""
-        mesh = self.mesh
         if self.n_bodies < 2:
             raise ConnectorError(f'La malla tiene un solo cuerpo; no hay nada que {what}.')
-        bf = tb.boundary_faces(mesh.elements)
-        fb = self.labels[bf[:, 0]]
-        near: dict[tuple, np.ndarray] = {}
-        for b in range(self.n_bodies):
-            own, oi = bf[fb == b], np.flatnonzero(fb != b)
-            if not len(own) or not len(oi):
-                continue
-            nb = np.unique(own[:, :3])
-            tri, _, _, dist = project(mesh.nodes, bf[oi], mesh.nodes[nb])
-            close = dist <= tol
-            ob = fb[oi][tri]
-            for o in np.unique(ob[close]):
-                near[(b, int(o))] = nb[close & (ob == o)]
-        out = []
-        for a, b in sorted({tuple(sorted(k)) for k in near}):
-            na, nb = len(near.get((a, b), ())), len(near.get((b, a), ()))
-            slave, master = (a, b) if na > nb or (na == nb and a > b) else (b, a)
-            sf = bf[fb == slave]
-            st = sf[np.isin(sf[:, :3], near[(slave, master)]).all(1)]
-            if len(st):
-                out.append((slave, master, st, bf[fb == master]))
-        return out
+        return touching_pairs(self.mesh, self.labels, self.n_bodies, tol, getattr(self, 'cut_nodes', None))
 
     def _auto_tie(self, t: dict, label: str):
         tol = float(t['tolerance']) if t.get('tolerance') else AUTO_TIE_TOL * median_edge(
@@ -533,9 +520,168 @@ class ConstrainedSystem:
             raise ConnectorError(f'«{label}»: la malla tiene un solo cuerpo; no hay nada que unir.')
         if not pairs:
             raise ConnectorError(f'«{label}»: no se encontraron cuerpos en contacto (tolerancia {tol * 1e3:.3g} mm).')
+        pairs = self.select_pairs(t, pairs, label, tol)
         for slave, master, st, mt in pairs:
             self.info['ties'].append(self._tie_faces(st, mt, tol, f'{label} ({slave + 1}↔{master + 1})',
                                                      (slave, master)))
+
+    def body_of(self, faces, label: str = '') -> int:
+        """Mesh body (connected component) holding the face set(s) ``faces``."""
+        tris = _face_tris(self.mesh, faces)
+        b = np.unique(self.labels[np.asarray(tris)[:, :3].ravel()])
+        if len(b) != 1:
+            raise ConnectorError(f'«{label}»: las caras {faces} pertenecen a {len(b)} cuerpos; usa una cara de cada '
+                                 'cuerpo para identificar la pareja.')
+        return int(b[0])
+
+    def select_pairs(self, c: dict, pairs: list, label: str, tol: float) -> list:
+        """``pairs`` of the spec entry [[faces of body a, faces of body b], …] (a face set name or a list) keep only
+        those body pairs of the automatic search (UI review of the assembly contacts); absent → all."""
+        if not c.get('pairs'):
+            return pairs
+        want = {frozenset((self.body_of(a, label), self.body_of(b, label))) for a, b in c['pairs']}
+        out = [p for p in pairs if frozenset(p[:2]) in want]
+        found = {frozenset(p[:2]) for p in pairs}
+        miss = [sorted(int(x) + 1 for x in w) for w in want if w not in found]
+        if miss:
+            raise ConnectorError(f'«{label}»: los cuerpos {", ".join("↔".join(map(str, m)) for m in miss)} no están '
+                                 f'en contacto (distancia {tol * 1e3:.3g} mm).')
+        return out
+
+    # ── solid bolt pretension section ──
+    def _pretension(self):
+        """Cut k (split_pretension): u⁺ = u⁻ − s n for every duplicated node pair, s = the bolt shortening DOF
+        (prescribed 0 → the bolt is continuous; the preload solve prescribes 1 → unit shortening)."""
+        for k, sec in enumerate(self.sections):
+            sd = self.SDOF0 + k
+            sec['sdof'] = sd
+            self.presc[sd] = 0.0
+            n = np.asarray(sec['axis'], float)
+            for jm, jp in zip(sec['minus'], sec['plus']):
+                for c in range(3):
+                    self._add(3 * int(jp) + c, [3 * int(jm) + c, sd], [1.0, -n[c]])
+            for b in np.unique(self.labels[sec['plus']]):
+                self._join(int(b), int(self.labels[sec['minus'][0]]))
+
+    # ── spot / seam welds: dual-mortar tie of the nugget / the seam strip ──
+    def _welds(self, welds: list):
+        mesh = self.mesh
+        for i, w in enumerate(welds):
+            kind = w.get('kind', 'spot')
+            label = w.get('label') or f'soldadura {i + 1}'
+            if kind not in ('spot', 'seam'):
+                raise ConnectorError(f'«{label}»: tipo de soldadura «{kind}» (spot | seam).')
+            if not w.get('a') or not w.get('b'):
+                raise ConnectorError(f'«{label}»: la soldadura necesita las caras de las dos piezas (A y B).')
+            A, B = _face_tris(mesh, w['a']), _face_tris(mesh, w['b'])
+            tol = float(w['tolerance']) if w.get('tolerance') else TIE_TOL * median_edge(mesh.nodes, B)
+            Xc = mesh.nodes[A[:, :3]]
+            cen = Xc.mean(1)
+            nrm = np.cross(Xc[:, 1] - Xc[:, 0], Xc[:, 2] - Xc[:, 0]) * \
+                tb.outward_sign(mesh.nodes, mesh.elements, A)[:, None]
+            area = 0.5 * np.linalg.norm(nrm, axis=1)
+            pts = np.asarray(w.get('points') or [], float).reshape(-1, 3)
+            if kind == 'spot':
+                d = float(w.get('diameter') or 0)
+                if d <= 0 or not len(pts):
+                    raise ConnectorError(f'«{label}»: el punto de soldadura necesita su posición y el diámetro de '
+                                         'la pepita > 0.')
+                tri, r, s, _ = project(mesh.nodes, A, pts)
+                for k, p in enumerate(pts):
+                    t = int(tri[k])
+                    foot = (1 - r[k] - s[k]) * Xc[t, 0] + r[k] * Xc[t, 1] + s[k] * Xc[t, 2]
+                    if np.linalg.norm(foot - p) > d / 2 + tol:
+                        raise ConnectorError(f'«{label}»: el punto {k + 1} ({", ".join(f"{v * 1e3:.4g}" for v in p)} '
+                                             f'mm) está a {np.linalg.norm(foot - p) * 1e3:.3g} mm de las caras de A.')
+                    sel = np.linalg.norm(cen - foot, axis=1) <= d / 2
+                    sel[t] = True
+                    name = f'{label} #{k + 1}' if len(pts) > 1 else label
+                    rec = self._tie_faces(A[sel], B, tol, name)
+                    nug = np.pi * d ** 2 / 4
+                    rec.update(kind='spot', group=label, point_m=foot.tolist(), diameter_m=d, nugget_area_m2=nug,
+                               patch_area_m2=float(area[sel].sum()), normal=_unit(nrm[sel].sum(0)).tolist())
+                    if not 0.25 <= rec['patch_area_m2'] / nug <= 4:
+                        rec['warning'] = (f'la pepita (Ø {d * 1e3:.3g} mm) une {rec["patch_area_m2"] * 1e6:.3g} mm² '
+                                          f'de cara en vez de {nug * 1e6:.3g} mm²: ajusta la malla a la pepita')
+                    self.info['welds'].append(rec)
+            else:
+                wd = float(w.get('width') or 0)
+                if wd <= 0 or len(pts) < 2:
+                    raise ConnectorError(f'«{label}»: el cordón necesita al menos dos puntos de su recorrido y un '
+                                         'ancho > 0.')
+                dist, _ = _polyline_distance(cen, pts)
+                sel = dist <= wd / 2
+                if not sel.any():
+                    raise ConnectorError(f'«{label}»: ninguna cara de A está a menos de {wd / 2 * 1e3:.3g} mm del '
+                                         'recorrido del cordón.')
+                rec = self._tie_faces(A[sel], B, tol, label)
+                L = float(np.linalg.norm(np.diff(pts, axis=0), axis=1).sum())
+                rec.update(kind='seam', group=label, points_m=pts.tolist(), width_m=wd, length_m=L,
+                           seam_area_m2=L * wd, patch_area_m2=float(area[sel].sum()),
+                           normal=_unit(nrm[sel].sum(0)).tolist())
+                self.info['welds'].append(rec)
+
+    # ── adhesive layer: normal / tangential stiffness per area between two faces ──
+    def _adhesives(self, ads: list) -> sp.csr_matrix:
+        """Energy ½ Σ_k a_k jₖᵀ C_k jₖ, jump jₖ = u_k − (W u)_k at the slave nodes (W = the tie's dual-mortar
+        projection: exact for linear fields on non-matching meshes), C = kn n nᵀ + kt (I − n nᵀ), kn = E/t,
+        kt = G/t. Tractions are reported per slave node (positive normal stress = the layer is pulled apart)."""
+        mesh, n = self.mesh, self.n
+        self.adh = []
+        K = sp.csr_matrix((n, n))
+        for i, a in enumerate(ads):
+            label = a.get('label') or f'adhesivo {i + 1}'
+            if not a.get('a') or not a.get('b'):
+                raise ConnectorError(f'«{label}»: el adhesivo necesita las caras de las dos piezas (A y B).')
+            t = float(a.get('thickness') or 0)
+            E = float(a.get('E') or 0)
+            nu = float(a.get('nu') if a.get('nu') is not None else 0.35)
+            kn = float(a.get('kn') or (E / t if t > 0 else 0))
+            kt = float(a.get('kt') or (E / (2 * (1 + nu)) / t if t > 0 else 0))
+            if kn <= 0 or kt <= 0:
+                raise ConnectorError(f'«{label}»: el adhesivo necesita espesor > 0 y módulo E > 0 (o rigideces kn, '
+                                     'kt > 0).')
+            A, B = _face_tris(mesh, a['a']), _face_tris(mesh, a['b'])
+            tol = float(a['tolerance']) if a.get('tolerance') else max(1.5 * t, TIE_TOL * median_edge(mesh.nodes, B))
+            W, _, inf = mortar_operator(mesh.nodes, A, B, tol)
+            if W is None:
+                raise ConnectorError(f'«{label}»: ninguna cara de A está a menos de {tol * 1e3:.3g} mm de las caras '
+                                     'de B; revisa la selección o el espesor.')
+            used = A[inf['full']]
+            nodes, w = face_weights(mesh.nodes, used)
+            Xc = mesh.nodes[used[:, :3]]
+            fn = np.cross(Xc[:, 1] - Xc[:, 0], Xc[:, 2] - Xc[:, 0]) * \
+                tb.outward_sign(mesh.nodes, mesh.elements, used)[:, None]
+            acc = np.zeros((mesh.n_nodes, 3))
+            for k in range(used.shape[1]):
+                np.add.at(acc, used[:, k], fn)
+            nv = acc[nodes] / np.linalg.norm(acc[nodes], axis=1, keepdims=True)
+            m = len(nodes)
+            Wc = W[nodes].tocoo()
+            rows = [3 * np.arange(m) + c for c in range(3)] + [3 * Wc.row + c for c in range(3)]
+            cols = [3 * nodes + c for c in range(3)] + [3 * Wc.col + c for c in range(3)]
+            vals = [np.ones(m)] * 3 + [-Wc.data] * 3
+            Bm = sp.csr_matrix((np.concatenate(vals), (np.concatenate(rows), np.concatenate(cols))), shape=(3 * m, n))
+            nn = nv[:, :, None] * nv[:, None, :]
+            Cl = kn * nn + kt * (np.eye(3) - nn)                      # (m, 3, 3) per unit area
+            # consistent surface mass ∫N_k N_l dA ⊗ C̄_kl (lumped areas are not the consistent load of a uniform
+            # traction on T6: +0.3 % on a butt joint and a non-uniform layer stress)
+            from app.design.services.fem.thermal import convection_batch
+            Me, _ = convection_batch(mesh.nodes, used, 1.0)
+            loc = np.searchsorted(nodes, used)                         # (f, n) positions in `nodes`
+            ka = np.repeat(loc, used.shape[1], axis=1).ravel()
+            kb = np.tile(loc, (1, used.shape[1])).ravel()
+            blk = Me.reshape(-1)[:, None, None] * 0.5 * (Cl[ka] + Cl[kb])          # (f·n·n, 3, 3)
+            ii = (3 * ka[:, None, None] + np.arange(3)[None, :, None]) + 0 * np.arange(3)[None, None, :]
+            jj = (3 * kb[:, None, None] + np.arange(3)[None, None, :]) + 0 * np.arange(3)[None, :, None]
+            Cb = sp.csr_matrix((blk.ravel(), (ii.ravel(), jj.ravel())), shape=(3 * m, 3 * m))
+            K = K + (Bm.T @ Cb @ Bm).tocsr()
+            for ba in np.unique(self.labels[nodes]):
+                self._join(int(ba), int(self.labels[np.asarray(B)[0, 0]]))
+            self.adh.append({'label': label, 'B': Bm, 'n': nv, 'w': w, 'C': Cl, 'Cb': Cb, 'kn': kn, 'kt': kt, 'nodes': nodes,
+                             'thickness_m': t, 'E': E, 'nu': nu, 'n_faces': inf['n_faces'],
+                             'n_faces_outside': inf['n_partial'], 'max_gap_m': inf['max_gap_m']})
+        return K
 
     # ── couplings ──
     def _coupling(self, c: dict):
@@ -546,6 +692,18 @@ class ConstrainedSystem:
         if kind not in ('rigid', 'distributing'):
             raise ConnectorError(f'Acoplamiento «{c.get("label") or ref}»: tipo «{kind}» (rigid | distributing).')
         tris = _face_tris(mesh, c['face_set'])
+        if c.get('radius'):                       # washer / head: only the faces within the radius of the point
+            if c.get('point') is None:
+                raise ConnectorError(f'Acoplamiento «{c.get("label") or ref}»: el radio de arandela necesita el '
+                                     'punto de referencia.')
+            dc = np.linalg.norm(mesh.nodes[np.asarray(tris)[:, :3]] - np.asarray(c['point'], float), axis=2)
+            sel = dc.max(1) <= float(c['radius'])
+            if not sel.any():
+                sel = dc.min(1) <= float(c['radius'])
+            if not sel.any():
+                raise ConnectorError(f'Acoplamiento «{c.get("label") or ref}»: ninguna cara está a menos de '
+                                     f'{float(c["radius"]) * 1e3:.3g} mm del punto.')
+            tris = np.asarray(tris)[sel]
         nodes, w = face_weights(mesh.nodes, tris)
         X = mesh.nodes[nodes]
         xr = np.asarray(c['point'], float) if c.get('point') is not None else (w[:, None] * X).sum(0) / w.sum()
@@ -604,9 +762,25 @@ class ConstrainedSystem:
         rows, cols, vals = [], [], []
         preload = []
         self.point_masses = []
+        n_solid = 0
         for i, c in enumerate(conns):
             label = c.get('label') or f'conector {i + 1}'
             kind = c.get('kind')
+            if kind == 'solid_bolt':                  # meshed bolt: the section was cut by split_pretension
+                if n_solid >= len(self.sections):
+                    raise ConnectorError(f'«{label}»: la malla no tiene la sección de pretensado del tornillo.')
+                sec = self.sections[n_solid]
+                n_solid += 1
+                rec = {'label': label, 'kind': 'solid_bolt', 'section': sec, 'sdof': sec['sdof'],
+                       'axis': list(sec['axis']), 'area_m2': sec['area_m2'], 'diameter_m': sec['diameter_m'],
+                       'k_ref': float(material.get('E') or material.get('E1') or 2e11) * sec['area_m2']
+                       / max(sec['length_m'], 1e-12), 'dofs': np.zeros(0, np.int64), 'K': np.zeros((0, 0))}
+                P = float(c.get('preload') or 0)
+                if P:
+                    rec['preload_N'] = P
+                    preload.append(len(self.info['connectors']))
+                self.info['connectors'].append(rec)
+                continue
             a = self._ref(c.get('a'), f'unión «{label}»')
             b = self._ref(c['b'], f'unión «{label}»') if c.get('b') is not None else None
             da = self.N3 + 6 * a + np.arange(6)
@@ -653,7 +827,7 @@ class ConstrainedSystem:
                        'dofs': da, 'K': np.zeros((6, 6))}
                 self.point_masses.append(rec)
             else:
-                raise ConnectorError(f'«{label}»: tipo de unión «{kind}» desconocido (spring | bolt | mass).')
+                raise ConnectorError(f'«{label}»: tipo de unión «{kind}» desconocido (spring | bolt | solid_bolt | mass).')
             self.info['connectors'].append(rec)
             ii, jj = np.meshgrid(rec['dofs'], rec['dofs'], indexing='ij')
             rows.append(ii.ravel())
@@ -740,13 +914,30 @@ class ConstrainedSystem:
         self.g = S[:, self.fixed] @ fv
         self.Kq = (self.T.T @ self.K_ext @ self.T).tocsr()
         self.rhs = [self.T.T @ (self.F_ext - self.K_ext @ self.g)]
-        for j in self.preload:                       # unit shortening of bolt j: ±EA/L along its axis
+        for j in self.preload:                       # unit shortening of bolt j
             c = self.info['connectors'][j]
-            f = np.zeros(self.n)
+            if c['kind'] == 'solid_bolt':            # prescribed s = 1 on the section DOF
+                self.rhs.append(-(self.T.T @ (self.K_ext @ self._gcol(c['sdof']))))
+            else:                                    # beam: ±EA/L along its axis
+                self.rhs.append(self.T.T @ self._unit_force(c))
+
+    def _gcol(self, d: int) -> np.ndarray:
+        """Displacements produced by a unit value of the prescribed primary DOF ``d`` (the column of S)."""
+        return np.asarray(self.S[:self.n, d].todense()).ravel()
+
+    def _unit_force(self, c: dict) -> np.ndarray:
+        f = np.zeros(self.n)
+        if c['kind'] == 'bolt':
             e = np.asarray(c['axis']) * c['EA_L']
             f[c['dofs'][:3]] += e
             f[c['dofs'][6:9]] -= e
-            self.rhs.append(self.T.T @ f)
+        return f
+
+    def _bolt_force(self, ci: dict, U: np.ndarray, Rp: np.ndarray, own: bool) -> float:
+        """Axial force of bolt ``ci`` in the state U (Rp = Sᵀ(K U − f)); ``own``: U is ci's own unit shortening."""
+        if ci['kind'] == 'solid_bolt':                # generalized reaction of the section DOF = the tension
+            return float(Rp[ci['sdof']])
+        return ci['EA_L'] * (float(np.dot(U[ci['dofs'][6:9]] - U[ci['dofs'][:3]], ci['axis'])) + (1.0 if own else 0.0))
 
     def near_nullspace(self) -> np.ndarray:
         """Rigid-body modes in the reduced unknowns (constraints are consistent with rigid motion)."""
@@ -771,16 +962,17 @@ class ConstrainedSystem:
         u = self.T @ q_list[0] + self.g
         bolts = [self.info['connectors'][j] for j in self.preload]
         if bolts:
-            U = [self.T @ q for q in q_list[1:]]
+            U = [self.T @ q + (self._gcol(c['sdof']) if c['kind'] == 'solid_bolt' else 0.0)
+                 for q, c in zip(q_list[1:], bolts)]
             if self.locked is not None:              # length locked after the preload step
                 delta = np.asarray(self.locked, float)
             else:
-                C = np.array([[c['EA_L'] * (float(np.dot(Uj[c['dofs'][6:9]] - Uj[c['dofs'][:3]], c['axis']))
-                                            + (1.0 if i == j else 0.0))
-                               for j, Uj in enumerate(U)] for i, c in enumerate(bolts)])
+                Rps = [self.S[:self.n].T @ (self.K_ext @ Uj - self._unit_force(cj)) for Uj, cj in zip(U, bolts)]
+                C = np.array([[self._bolt_force(c, Uj, Rpj, i == j) for j, (Uj, Rpj) in enumerate(zip(U, Rps))]
+                              for i, c in enumerate(bolts)])
                 # C_ii / (EA/L) = k_clamped / (k_bolt + k_clamped): ~0 when the bolt clamps nothing (the parts just
                 # follow its shortening: no contact / tie between them) → the preload has no reaction
-                frac = np.diag(C) / np.array([c['EA_L'] for c in bolts])
+                frac = np.diag(C) / np.array([c['EA_L'] if c['kind'] == 'bolt' else c['k_ref'] for c in bolts])
                 if (frac < 1e-7).any() or not np.isfinite(C).all():
                     bad = bolts[int(np.argmin(frac))]
                     raise ConnectorError(f'«{bad["label"]}»: el pretensado no aprieta ninguna pieza (las caras de '
@@ -792,10 +984,8 @@ class ConstrainedSystem:
             for c, dj in zip(bolts, delta):
                 c['shortening_m'] = float(dj)
         F = self.F_ext.copy()
-        for j, c in enumerate(bolts):
-            e = np.asarray(c['axis']) * c['EA_L'] * c['shortening_m']
-            F[c['dofs'][:3]] += e
-            F[c['dofs'][6:9]] -= e
+        for c in bolts:
+            F += self._unit_force(c) * c['shortening_m']
         R = self.K_ext @ u - F                        # residual: zero at free DOFs, reactions where constrained
         self.u_ext, self.R = u, R
         Rp = self.S[:self.n].T @ R                    # constraint forces carried to the primary DOFs
@@ -805,7 +995,7 @@ class ConstrainedSystem:
     def _report(self, u, R, Rp) -> dict:
         N3 = self.N3
         node_fixed = self.fixed[self.fixed < N3]
-        ref_fixed = self.fixed[(self.fixed >= N3) & (self.fixed < self.n)]
+        ref_fixed = self.fixed[(self.fixed >= N3) & (self.fixed < self.SDOF0)]
         ref_r = {int(d): float(Rp[d]) for d in ref_fixed}
         if self.pivots:                               # distributing refs with prescribed DOFs: R_b = Σ λ_d ∇c_d
             Rb = self.S_before[:self.n].T @ R
@@ -820,9 +1010,12 @@ class ConstrainedSystem:
         for c in self.info['connectors']:
             du = u[c['dofs']]
             f = c['K'] @ du                           # forces the connector applies to... minus = on the structure
-            rec = {k: v for k, v in c.items() if k not in ('dofs', 'K', 'local', 'T')}
+            rec = {k: v for k, v in c.items() if k not in ('dofs', 'K', 'local', 'T', 'section')}
             if c['kind'] == 'mass':
                 conns.append(rec)
+                continue
+            if c['kind'] == 'solid_bolt':
+                conns.append(self._solid_report(rec, c, R, Rp))
                 continue
             if c['kind'] == 'spring':
                 if c.get('b') is None:
@@ -861,22 +1054,249 @@ class ConstrainedSystem:
             if fixed_here:
                 rec['reaction'] = {'dofs': fixed_here, 'values': [ref_r[b + d] for d in fixed_here]}
             cpl.append(rec)
+        welds = [self._weld_report(w, R) for w in self.info['welds']]
+        adhesives = [self._adhesive_report(a, u) for a in self.adh]
         applied = [float(self.F_ext[:N3][c::3].sum() + sum(self.F_ext[N3 + 6 * r + c] for r in range(len(self.refs))))
                    for c in range(3)]
         # size of the load path for the equilibrium check (a pure remote moment applies no net force)
         lc = float(np.linalg.norm(np.ptp(self.mesh.nodes, axis=0))) or 1.0
-        Fr = self.F_ext[N3:].reshape(-1, 6) if self.refs else np.zeros((0, 6))
+        Fr = self.F_ext[N3:self.SDOF0].reshape(-1, 6) if self.refs else np.zeros((0, 6))
         scale = max([max(float(np.abs(self.F_ext[:N3][c::3]).sum()) for c in range(3)),
                      float(np.abs(Fr[:, :3]).sum()), float(np.abs(Fr[:, 3:]).sum()) / lc,
                      0.5 * max(float(np.abs(Rp[node_fixed[node_fixed % 3 == c]]).sum()) for c in range(3))]
                     + [abs(k.get('axial_force_N', 0.0)) + k.get('shear_force_N', 0.0)
-                       + float(np.abs(k.get('force_N', [0.0])).max()) for k in conns])
+                       + float(np.abs(k.get('force_N', [0.0])).max()) for k in conns]
+                    + [float(np.linalg.norm(k['force_N'])) for k in welds + adhesives])
         return {'reaction_N': reaction.tolist(), 'applied_N': applied, 'scale_N': scale,
-                'connections': {'ties': ties, 'couplings': cpl, 'connectors': conns,
+                'fields': self._joint_fields(),
+                'connections': {'ties': ties, 'couplings': cpl, 'connectors': conns, 'welds': welds,
+                                'adhesives': adhesives,
                                 'ref_loads': self.ref_load_info, 'n_bodies': int(self.n_bodies),
                                 'n_constraints': int(self.dep.sum()), 'n_reduced_dofs': int(len(self.free)),
                                 'dropped_by_bc': self.info['dropped_by_bc'],
                                 'duplicates': self.info['duplicates']}}
+
+    def _weld_report(self, w: dict, R: np.ndarray) -> dict:
+        """Force the weld transmits to side A (+ normal = A pulled away from B), shear; seam: line load profile."""
+        sn = w['slave_nodes']
+        Rn = R[(3 * sn[:, None] + np.arange(3))]               # (k, 3) constraint force on each slave node
+        F = Rn.sum(0)
+        n = np.asarray(w['normal'])
+        fn = float(F @ n)
+        rec = {k: v for k, v in w.items() if k != 'slave_nodes'} | {
+            'force_N': F.tolist(), 'normal_force_N': fn, 'shear_force_N': float(np.linalg.norm(F - fn * n))}
+        if w['kind'] == 'spot':
+            rec['shear_stress_Pa'] = rec['shear_force_N'] / w['nugget_area_m2']
+            rec['normal_stress_Pa'] = fn / w['nugget_area_m2']
+        else:
+            pts = np.asarray(w['points_m'])
+            _, sarc = _polyline_distance(self.mesh.nodes[sn], pts)
+            L = w['length_m']
+            nb = int(min(20, max(1, len(sn) // 4)))
+            edges = np.linspace(0, L, nb + 1)
+            b = np.clip(np.searchsorted(edges, sarc, side='right') - 1, 0, nb - 1)
+            Fb = np.zeros((nb, 3))
+            np.add.at(Fb, b, Rn)
+            q = np.linalg.norm(Fb, axis=1) / (L / nb)
+            rec.update(line_load_N_m=float(np.linalg.norm(F)) / L, max_line_load_N_m=float(q.max()),
+                       profile=[[float(0.5 * (edges[i] + edges[i + 1])), float(q[i])] for i in range(nb)])
+        return rec
+
+    def _adhesive_report(self, a: dict, u: np.ndarray) -> dict:
+        j = (a['B'] @ u).reshape(-1, 3)                          # jump u_A - W u_B at the slave nodes
+        t = -np.einsum('kij,kj->ki', a['C'], j)                  # traction on A [Pa]
+        n = a['n']
+        sn = np.einsum('ki,ki->k', t, n)                         # + = the layer is pulled apart
+        tau = np.linalg.norm(t - sn[:, None] * n, axis=1)
+        F = -(a['Cb'] @ j.ravel()).reshape(-1, 3).sum(0)          # consistent nodal forces on A
+        nm = _unit((a['w'][:, None] * n).sum(0))
+        a['sn'], a['tau'] = sn, tau
+        fnorm = float(F @ nm)
+        return {'label': a['label'], 'area_m2': float(a['w'].sum()), 'thickness_m': a['thickness_m'], 'E': a['E'],
+                'kn_Pa_m': a['kn'], 'kt_Pa_m': a['kt'], 'n_nodes': int(len(a['nodes'])), 'n_faces': a['n_faces'],
+                'n_faces_outside': a['n_faces_outside'], 'max_gap_m': a['max_gap_m'], 'force_N': F.tolist(),
+                'normal_force_N': fnorm, 'shear_force_N': float(np.linalg.norm(F - fnorm * nm)),
+                'max_normal_stress_Pa': float(sn.max()), 'min_normal_stress_Pa': float(sn.min()),
+                'max_shear_stress_Pa': float(tau.max()),
+                'mean_shear_stress_Pa': float((a['w'] * tau).sum() / a['w'].sum())}
+
+    def _solid_report(self, rec: dict, c: dict, R: np.ndarray, Rp: np.ndarray) -> dict:
+        """Section forces of a meshed bolt from the constraint forces on the + side of the cut."""
+        sec = c['section']
+        n = np.asarray(sec['axis'])
+        Rn = R[(3 * sec['plus'][:, None] + np.arange(3))]
+        X = self.mesh.nodes[sec['plus']]
+        F = Rn.sum(0)
+        T = float(Rp[c['sdof']])
+        M = np.cross(X - np.asarray(sec['point']), Rn).sum(0)
+        mb = float(np.linalg.norm(M - (M @ n) * n))
+        d = sec['diameter_m']
+        rec.update(axial_force_N=T, shear_force_N=float(np.linalg.norm(F - (F @ n) * n)), torque_Nm=float(M @ n),
+                   bending_moment_Nm=mb, axial_stress_Pa=T / sec['area_m2'],
+                   max_stress_Pa=abs(T) / sec['area_m2'] + mb / (np.pi * d ** 3 / 32),
+                   point_m=list(sec['point']), length_m=sec['length_m'], n_section_nodes=int(len(sec['plus'])))
+        return rec
+
+    def _joint_fields(self) -> dict:
+        """Nodal adhesive stresses [MPa] (extra result fields) when the study has an adhesive layer."""
+        if not self.adh:
+            return {}
+        sn, tau = np.zeros(self.mesh.n_nodes), np.zeros(self.mesh.n_nodes)
+        for a in self.adh:
+            sn[a['nodes']] = a['sn'] / 1e6
+            tau[a['nodes']] = a['tau'] / 1e6
+        return {'adh_sn': sn, 'adh_tau': tau}
+
+
+def touching_pairs(mesh: FEMMesh, labels: np.ndarray, n_bodies: int, tol: float, exclude_nodes=None) -> list:
+    """Pairs of mesh bodies whose boundaries are within ``tol``: [(slave, master, slave tris, master tris)] (the
+    slave is the side with more contact nodes). Faces with every corner in ``exclude_nodes`` are ignored (the two
+    faces of a pretension cut)."""
+    bf = tb.boundary_faces(mesh.elements)
+    if exclude_nodes is not None and len(exclude_nodes):
+        bf = bf[~np.isin(bf[:, :3], exclude_nodes).all(1)]
+    fb = labels[bf[:, 0]]
+    near: dict = {}
+    for b in range(n_bodies):
+        own, oi = bf[fb == b], np.flatnonzero(fb != b)
+        if not len(own) or not len(oi):
+            continue
+        nb = np.unique(own[:, :3])
+        tri, _, _, dist = project(mesh.nodes, bf[oi], mesh.nodes[nb])
+        close = dist <= tol
+        ob = fb[oi][tri]
+        for o in np.unique(ob[close]):
+            near[(b, int(o))] = nb[close & (ob == o)]
+    out = []
+    for a, b in sorted({tuple(sorted(k)) for k in near}):
+        na, nb_ = len(near.get((a, b), ())), len(near.get((b, a), ()))
+        slave, master = (a, b) if na > nb_ or (na == nb_ and a > b) else (b, a)
+        sf = bf[fb == slave]
+        st = sf[np.isin(sf[:, :3], near[(slave, master)]).all(1)]
+        if len(st):
+            out.append((slave, master, st, bf[fb == master]))
+    return out
+
+
+def _unit(v) -> np.ndarray:
+    v = np.asarray(v, float)
+    nv = float(np.linalg.norm(v))
+    return v / nv if nv > 0 else v
+
+
+def _polyline_distance(P: np.ndarray, pts: np.ndarray) -> tuple:
+    """(distance of every point P to the polyline pts, arc length of its closest point)."""
+    best, arc = np.full(len(P), np.inf), np.zeros(len(P))
+    s0 = 0.0
+    for a, b in zip(pts[:-1], pts[1:]):
+        e = b - a
+        L = float(np.linalg.norm(e))
+        t = np.clip((P - a) @ e / max(L * L, 1e-300), 0, 1)
+        d = np.linalg.norm(P - a - t[:, None] * e, axis=1)
+        better = d < best
+        best[better], arc[better] = d[better], s0 + t[better] * L
+        s0 += L
+    return best, arc
+
+
+def bolt_axis(mesh: FEMMesh, faces) -> dict:
+    """Axis of a cylindrical face set (bolt shank): direction = least-squares null direction of the face normals,
+    centre = circle fit in the normal plane, extent along the axis."""
+    tris = np.asarray(_face_tris(mesh, faces))
+    X = mesh.nodes[tris[:, :3]]
+    nr = np.cross(X[:, 1] - X[:, 0], X[:, 2] - X[:, 0])
+    a = np.linalg.norm(nr, axis=1)
+    M = np.einsum('k,ki,kj->ij', 1.0 / np.maximum(a, 1e-300), nr, nr)
+    ev, V = np.linalg.eigh(M)
+    if ev[0] > 0.05 * ev[1]:
+        raise ConnectorError(f'Las caras {faces} del vástago no son cilíndricas (no definen un eje).')
+    ax = V[:, 0]
+    ax = ax * (1 if ax[np.argmax(np.abs(ax))] > 0 else -1)
+    P = mesh.nodes[np.unique(tris)]
+    e1 = _unit(np.cross(ax, np.eye(3)[np.argmin(np.abs(ax))]))
+    e2 = np.cross(ax, e1)
+    x, y = P @ e1, P @ e2
+    sol = np.linalg.lstsq(np.c_[2 * x, 2 * y, np.ones(len(x))], x * x + y * y, rcond=None)[0]
+    r = float(np.sqrt(max(sol[2] + sol[0] ** 2 + sol[1] ** 2, 0)))
+    t = P @ ax
+    c0 = sol[0] * e1 + sol[1] * e2
+    return {'axis': ax, 'origin': c0, 't_min': float(t.min()), 't_max': float(t.max()), 'radius': r,
+            'nodes': np.unique(tris)}
+
+
+def split_pretension(mesh: FEMMesh, conns: list) -> FEMMesh:
+    """Cut every meshed bolt (connector ``solid_bolt``) at its pretension section: the elements of the bolt body on
+    the + side of the plane (point, axis) get copies of the nodes they share with the - side. The cut follows element
+    faces (a jagged surface through the shank, as Abaqus' element-based pretension surface). -> new mesh with
+    ``pretension`` [{label, minus, plus, axis, point, area_m2, diameter_m, length_m}]; face sets of + side boundary
+    faces are renumbered, other node sets keep the - nodes."""
+    bolts = [c for c in conns or [] if c.get('kind') == 'solid_bolt']
+    if not bolts:
+        return mesh
+    labels, _ = body_labels(mesh.elements, mesh.n_nodes)
+    nodes, els = mesh.nodes.copy(), mesh.elements.copy()
+    fs = {k: np.asarray(v).copy() for k, v in mesh.face_sets.items()}
+    local = tb.TET_FACES_T4 if els.shape[1] == 4 else tb.TET_FACES_T10
+    secs = []
+    for c in bolts:
+        label = c.get('label') or 'tornillo'
+        if c.get('shank'):
+            g = bolt_axis(mesh, c['shank'])
+            ax = g['axis'] if c.get('axis') is None else _unit(c['axis'])
+            body = np.unique(labels[g['nodes']])
+            if len(body) != 1:
+                raise ConnectorError(f'«{label}»: las caras del vástago pertenecen a varios cuerpos.')
+            body = int(body[0])
+            tm = 0.5 * (g['t_min'] + g['t_max'])
+            if c.get('point') is not None:
+                tm = float(np.asarray(c['point'], float) @ ax)
+            point = g['origin'] - (g['origin'] @ ax) * ax + tm * ax
+        else:
+            if c.get('point') is None or c.get('axis') is None:
+                raise ConnectorError(f'«{label}»: el tornillo sólido necesita la cara del vástago o el punto y el eje '
+                                     'de la sección de pretensado.')
+            ax, point = _unit(c['axis']), np.asarray(c['point'], float)
+            body = int(labels[np.argmin(np.linalg.norm(mesh.nodes - point, axis=1))])
+        in_body = labels[els[:, 0]] == body
+        cen = nodes[els[:, :4]].mean(1)
+        plus = in_body & ((cen - point) @ ax > 0)
+        minus = in_body & ~plus
+        if not plus.any() or not minus.any():
+            raise ConnectorError(f'«{label}»: la sección de pretensado no corta el tornillo (punto fuera del cuerpo).')
+        cut = np.intersect1d(np.unique(els[plus]), np.unique(els[minus]))
+        # section faces (shared by a + and a - element) -> area normal to the axis
+        fp = np.unique(np.sort(els[plus][:, local[:, :3]].reshape(-1, 3), axis=1), axis=0)
+        fm = np.unique(np.sort(els[minus][:, local[:, :3]].reshape(-1, 3), axis=1), axis=0)
+        u_, cnt = np.unique(np.vstack([fp, fm]), axis=0, return_counts=True)
+        shared = u_[cnt == 2]
+        Xs = nodes[shared]
+        area = float(np.abs(np.cross(Xs[:, 1] - Xs[:, 0], Xs[:, 2] - Xs[:, 0]) @ ax).sum() / 2)
+        new = np.arange(len(nodes), len(nodes) + len(cut))
+        remap = np.full(len(nodes), -1, np.int64)
+        remap[cut] = new
+        nodes = np.vstack([nodes, nodes[cut]])
+        e = els[plus]
+        hit = remap[e] >= 0
+        e[hit] = remap[e[hit]]
+        els[plus] = e
+        pkeys = {tuple(k) for k in fp.tolist()}           # boundary faces of + elements take the copies
+        for k, tri in fs.items():
+            if not len(tri):
+                continue
+            for i in np.flatnonzero(np.isin(tri[:, :3], cut).any(1)):
+                if tuple(sorted(tri[i, :3].tolist())) in pkeys:
+                    t = tri[i]
+                    m = remap[t] >= 0
+                    t[m] = remap[t[m]]
+        L = float(np.ptp(mesh.nodes[labels[:mesh.n_nodes] == body] @ ax))
+        secs.append({'label': label, 'minus': cut, 'plus': new, 'axis': [float(v) for v in ax],
+                     'point': [float(v) for v in point], 'area_m2': area,
+                     'diameter_m': float(np.sqrt(4 * area / np.pi)), 'length_m': L})
+        labels = np.concatenate([labels, labels[cut]])
+    ns = {k: v for k, v in mesh.node_sets.items() if k not in mesh.face_sets}
+    out = FEMMesh(nodes, els, node_sets=ns, face_sets=fs, canonical=True)
+    out.pretension = secs
+    return out
 
 
 def merge_meshes(parts: list[tuple[FEMMesh, str]]) -> FEMMesh:

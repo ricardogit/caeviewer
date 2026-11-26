@@ -7,8 +7,9 @@
  */
 import React from 'react';
 import {
-  Box, FormControl, FormControlLabel, InputLabel, MenuItem, Select, Switch, TextField, Typography,
+  Box, Button, FormControl, FormControlLabel, IconButton, InputLabel, MenuItem, Select, Switch, TextField, Typography,
 } from '@mui/material';
+import { Add, Close } from '@mui/icons-material';
 import FaceSelector from './FaceSelector';
 
 const tf = {
@@ -21,8 +22,13 @@ export const CONNECTOR_TYPES = [
   ['contact', 'Contacto (separación + rozamiento)'],
   ['spring', 'Muelle (6 rigideces)'],
   ['bolt', 'Tornillo (viga + pretensado)'],
+  ['solid_bolt', 'Tornillo sólido mallado (sección de pretensado)'],
+  ['spot_weld', 'Soldadura por puntos'],
+  ['seam_weld', 'Cordón de soldadura'],
+  ['adhesive', 'Adhesivo (capa elástica)'],
   ['mass', 'Masa puntual (motor, equipo)'],
 ];
+const JOINTS = ['solid_bolt', 'spot_weld', 'seam_weld', 'adhesive'];
 export const REMOTE_BCS = ['remote_displacement'];
 export const REMOTE_LOADS = ['remote_force'];
 
@@ -82,6 +88,103 @@ function PointFields({ props, setProp, prefix = '', title = 'Punto de referencia
         ))}
       </Box>
     </Box>
+  );
+}
+
+/** List of points [{x, y, z}] in mm (spot welds, seam path). */
+export function PointList({ props, setProp, k, title, min = 1 }) {
+  const pts = props[k] || [];
+  const set = (i, c, v) => setProp(k, pts.map((p, j) => (j === i ? { ...p, [c]: num(v) } : p)));
+  return (
+    <Box data-testid={`points-${k}`}>
+      <Typography sx={{ color: '#888', fontSize: 11, mb: 0.5 }}>{title}</Typography>
+      {pts.map((p, i) => (
+        <Box key={i} sx={{ display: 'flex', gap: 0.5, mb: 0.5, alignItems: 'center' }}>
+          {['x', 'y', 'z'].map((c) => (
+            <TextField key={c} {...tf} type="number" sx={{ flex: 1 }} label={`${c}${i + 1}`} value={p[c] ?? ''}
+              inputProps={{ ...tf.inputProps, 'aria-label': `${k} ${i + 1} ${c}` }}
+              onChange={(e) => set(i, c, e.target.value)} />
+          ))}
+          <IconButton size="small" aria-label={`quitar punto ${i + 1}`} disabled={pts.length <= min}
+            onClick={() => setProp(k, pts.filter((_, j) => j !== i))}><Close sx={{ fontSize: 14 }} /></IconButton>
+        </Box>
+      ))}
+      <Button size="small" startIcon={<Add />} onClick={() => setProp(k, [...pts, { x: null, y: null, z: null }])}>
+        Punto
+      </Button>
+    </Box>
+  );
+}
+
+function JointFields({ kind, props, setProp, cad }) {
+  if (kind === 'solid_bolt') {
+    return (
+      <>
+        <Side props={props} setProp={setProp} cad={cad} idsKey="entity_ids" setKey="face_set"
+          title="Vástago (cara cilíndrica del tornillo mallado)" placeholder="S16" />
+        <PointFields props={props} setProp={setProp}
+          title="Posición de la sección de pretensado [mm] (vacío = mitad del vástago)" />
+        <Box sx={{ display: 'flex', gap: 0.5, alignItems: 'center' }}>
+          <NumField props={props} setProp={setProp} k="preload" label="Pretensado" />
+          <Select size="small" value={props.preload_unit || 'kN'} sx={{ color: '#fff', fontSize: 12, minWidth: 72 }}
+            onChange={(e) => setProp('preload_unit', e.target.value)}>
+            {['N', 'kN'].map((u) => <MenuItem key={u} value={u}>{u}</MenuItem>)}
+          </Select>
+        </Box>
+        <Typography sx={{ color: '#777', fontSize: 11 }}>
+          El tornillo es un sólido de la malla (cabeza, vástago, tuerca). Se corta por un plano normal al eje y las dos
+          mitades se acortan hasta que la fuerza en la sección es el pretensado; después la longitud queda bloqueada
+          y actúan las cargas. Une cabeza y tuerca a las piezas con un tie o un contacto.
+        </Typography>
+      </>
+    );
+  }
+  return (
+    <>
+      <Side props={props} setProp={setProp} cad={cad} idsKey="entity_ids" setKey="face_set"
+        title="Pieza A (sus caras siguen a B)" placeholder="B_z0" />
+      <Side props={props} setProp={setProp} cad={cad} idsKey="entity_ids_b" setKey="face_set_b" title="Pieza B"
+        placeholder="A_z1" />
+      {kind === 'spot_weld' && (
+        <>
+          <Box sx={{ display: 'flex', gap: 0.5 }}>
+            <NumField props={props} setProp={setProp} k="diameter_mm" label="Diámetro de pepita [mm]" />
+            <NumField props={props} setProp={setProp} k="tolerance_mm" label="Tolerancia [mm] (vacío = auto)" />
+          </Box>
+          <PointList props={props} setProp={setProp} k="weld_points" title="Puntos de soldadura [mm]" />
+          <Typography sx={{ color: '#777', fontSize: 11 }}>
+            Cada punto une las caras de A que caen dentro de la pepita (Ø) con B mediante un tie mortar. Resultado:
+            fuerza normal (+ = arranque) y cortante por punto. Las caras deben tocarse (sólidos apilados).
+          </Typography>
+        </>
+      )}
+      {kind === 'seam_weld' && (
+        <>
+          <Box sx={{ display: 'flex', gap: 0.5 }}>
+            <NumField props={props} setProp={setProp} k="width_mm" label="Ancho del cordón [mm]" />
+            <NumField props={props} setProp={setProp} k="tolerance_mm" label="Tolerancia [mm] (vacío = auto)" />
+          </Box>
+          <PointList props={props} setProp={setProp} k="path_points" title="Recorrido del cordón [mm] (≥ 2 puntos)" min={2} />
+          <Typography sx={{ color: '#777', fontSize: 11 }}>
+            Une la franja de A a menos de medio ancho del recorrido. Resultado: fuerza total y carga por unidad de
+            longitud a lo largo del cordón.
+          </Typography>
+        </>
+      )}
+      {kind === 'adhesive' && (
+        <>
+          <Box sx={{ display: 'flex', gap: 0.5 }}>
+            <NumField props={props} setProp={setProp} k="thickness_mm" label="Espesor [mm]" />
+            <NumField props={props} setProp={setProp} k="E_GPa" label="E [GPa]" />
+            <NumField props={props} setProp={setProp} k="nu" label="ν" def={0.35} />
+          </Box>
+          <Typography sx={{ color: '#777', fontSize: 11 }}>
+            Capa delgada de rigidez normal E/t y tangencial G/t entre las caras (pueden tocarse o estar separadas el
+            espesor). Resultados: tensión de pelado y cortante en la capa (campos adh_sn, adh_tau).
+          </Typography>
+        </>
+      )}
+    </>
   );
 }
 
@@ -168,6 +271,15 @@ export default function ConnectorFields({ props, setProp, cad }) {
               <MenuItem value="faces">Elegir caras maestra y esclava</MenuItem>
             </Select>
           </FormControl>
+          {mode === 'auto' && props.pairs?.length > 0 && (
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }} data-testid="connector-pairs">
+              <Typography sx={{ color: '#90caf9', fontSize: 11 }}>
+                Solo {props.pairs.length} pareja{props.pairs.length > 1 ? 's' : ''} de cuerpos elegida
+                {props.pairs.length > 1 ? 's' : ''} en la revisión del ensamblaje
+              </Typography>
+              <Button size="small" onClick={() => setProp('pairs', null)}>Todas</Button>
+            </Box>
+          )}
           {mode === 'faces' && (
             <>
               <Side props={props} setProp={setProp} cad={cad} idsKey="entity_ids" setKey="face_set" title="Maestra"
@@ -204,7 +316,9 @@ export default function ConnectorFields({ props, setProp, cad }) {
         </>
       )}
 
-      {kind !== 'tie' && kind !== 'contact' && (
+      {JOINTS.includes(kind) && <JointFields kind={kind} props={props} setProp={setProp} cad={cad} />}
+
+      {kind !== 'tie' && kind !== 'contact' && !JOINTS.includes(kind) && (
         <>
           <Side props={props} setProp={setProp} cad={cad} idsKey="entity_ids" setKey="face_set"
             title={kind === 'bolt' ? 'Lado A (cabeza)' : kind === 'mass' ? 'Caras de anclaje' : 'Lado A'} />
@@ -272,6 +386,15 @@ export default function ConnectorFields({ props, setProp, cad }) {
             <NumField props={props} setProp={setProp} k="E_GPa" label="E [GPa] (vacío = material)" />
           </Box>
           <Box sx={{ display: 'flex', gap: 0.5, alignItems: 'center' }}>
+            <NumField props={props} setProp={setProp} k="washer_d_mm" label="Arandela Ø [mm] (vacío = caras enteras)" />
+            <Select size="small" value={props.washer_side || 'both'} sx={{ color: '#fff', fontSize: 12, minWidth: 110 }}
+              onChange={(e) => setProp('washer_side', e.target.value)} inputProps={{ 'aria-label': 'arandela en' }}>
+              <MenuItem value="both">A y B</MenuItem>
+              <MenuItem value="a">Solo A</MenuItem>
+              <MenuItem value="b">Solo B</MenuItem>
+            </Select>
+          </Box>
+          <Box sx={{ display: 'flex', gap: 0.5, alignItems: 'center' }}>
             <NumField props={props} setProp={setProp} k="preload" label="Pretensado" />
             <Select size="small" value={props.preload_unit || 'kN'} sx={{ color: '#fff', fontSize: 12, minWidth: 72 }}
               onChange={(e) => setProp('preload_unit', e.target.value)}>
@@ -280,7 +403,8 @@ export default function ConnectorFields({ props, setProp, cad }) {
           </Box>
           <Typography sx={{ color: '#777', fontSize: 11 }}>
             Viga de Timoshenko de sección circular entre cabeza y tuerca. El pretensado es la fuerza axial del
-            tornillo con la unión montada (las cargas exteriores la cambian según la rigidez de la unión).
+            tornillo con la unión montada (las cargas exteriores la cambian según la rigidez de la unión). Con
+            arandela, el acoplamiento solo toma las caras a menos de su radio del punto (asiento de cabeza / tuerca).
           </Typography>
         </>
       )}

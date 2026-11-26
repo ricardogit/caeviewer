@@ -45,8 +45,16 @@ function connectionRows(c) {
   }
   (c.couplings || []).forEach(p => rows.push([`Punto ${p.label}`, `u [${vec(p.displacement_m, 1e3)}] mm · `
     + `θ [${vec(p.rotation_rad, 180 / Math.PI)}]°${p.reaction ? ` · reacción [${vec(p.reaction.values)}]` : ''}`]));
-  (c.connectors || []).forEach(k => rows.push(k.kind === 'bolt'
-    ? [`Tornillo ${k.label}`, `N ${f(k.axial_force_N, 5)} N${k.preload_N ? ` (pretensado ${f(k.preload_N, 5)})` : ''} · `
+  (c.welds || []).forEach(w => rows.push(w.kind === 'spot'
+    ? [`Punto de soldadura ${w.label}`, `N ${f(w.normal_force_N, 4)} N · V ${f(w.shear_force_N, 4)} N · `
+      + `τ ${f(w.shear_stress_Pa / 1e6)} MPa · σ ${f(w.normal_stress_Pa / 1e6)} MPa (pepita Ø ${f(w.diameter_m * 1e3)} mm)`]
+    : [`Cordón ${w.label}`, `F [${vec(w.force_N)}] N · ${f(w.line_load_N_m / 1e3)} N/mm medio · `
+      + `${f(w.max_line_load_N_m / 1e3)} N/mm máx. · L ${f(w.length_m * 1e3)} mm`]));
+  (c.adhesives || []).forEach(a => rows.push([`Adhesivo ${a.label}`, `área ${f(a.area_m2 * 1e6)} mm² · `
+    + `F [${vec(a.force_N)}] N · σn ${f(a.min_normal_stress_Pa / 1e6)}…${f(a.max_normal_stress_Pa / 1e6)} MPa · `
+    + `τ máx. ${f(a.max_shear_stress_Pa / 1e6)} MPa (media ${f(a.mean_shear_stress_Pa / 1e6)})`]));
+  (c.connectors || []).forEach(k => rows.push(k.kind === 'bolt' || k.kind === 'solid_bolt'
+    ? [`Tornillo${k.kind === 'solid_bolt' ? ' sólido' : ''} ${k.label}`, `N ${f(k.axial_force_N, 5)} N${k.preload_N ? ` (pretensado ${f(k.preload_N, 5)})` : ''} · `
       + `V ${f(k.shear_force_N)} N · M ${f(k.bending_moment_Nm)} N·m · σ máx. ${f(k.max_stress_Pa / 1e6)} MPa`]
     : [`Muelle ${k.label}`, `F [${vec(k.force_N)}] N${(k.moment_Nm || []).some(Boolean) ? ` · M [${vec(k.moment_Nm)}] N·m` : ''}`]));
   return rows;

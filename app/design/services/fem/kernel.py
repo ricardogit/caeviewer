@@ -226,6 +226,8 @@ class FEMKernel:
                 socketio, run_id, 3, m, t_start))
         else:
             mesh_meta = {}
+        if any(c.get('kind') == 'solid_bolt' for c in solver_spec.get('connectors') or []):
+            mesh = cn.split_pretension(mesh, solver_spec['connectors'])   # FASE 11.4: pretension sections
 
         absorbed = set(mesh_meta.get('absorbed_faces') or [])
         if absorbed:   # CAD faces merged into a mesh compound by the repair loop carry no triangles
@@ -463,9 +465,15 @@ class FEMKernel:
         if conn is not None:
             s['connections'] = conn['connections']
             s['n_solves'] = solve_info.get('n_solves', 1)
+        joint_fields = (conn or {}).get('fields') or {}
+        if joint_fields:                 # FASE 11.4: adhesive layer stresses
+            results['extra_fields'] = {**(results.get('extra_fields') or {}), **joint_fields}
+            s['extra_fields'] = (s.get('extra_fields') or []) + [
+                {'key': 'adh_sn', 'label': 'Adhesivo: tensión normal (+ pelado)', 'unit': 'MPa'},
+                {'key': 'adh_tau', 'label': 'Adhesivo: tensión cortante', 'unit': 'MPa'}]
         if contact_fields is not None:
-            results['extra_fields'] = contact_fields
-            s['extra_fields'] = [{'key': 'cpress', 'label': 'Presión de contacto', 'unit': 'MPa'},
+            results['extra_fields'] = {**(results.get('extra_fields') or {}), **contact_fields}
+            s['extra_fields'] = (s.get('extra_fields') or []) + [{'key': 'cpress', 'label': 'Presión de contacto', 'unit': 'MPa'},
                                  {'key': 'cstatus', 'label': 'Estado de contacto (1 desliza, 2 adherido)', 'unit': ''}]
             cs = conn['connections'].get('contact_solution') or {}
             if not cs.get('converged', True):
