@@ -78,6 +78,14 @@ def check_spec(spec: dict) -> None:
         raise ExportError('El material no tiene E y ν.')
     if spec.get('time'):
         raise ExportError('Los estudios transitorios no se exportan.')
+    an = (spec.get('analysis') or {}).get('type')
+    if an in ('harmonic', 'transient'):
+        raise ExportError('Solo se exportan estudios estáticos y modales (el armónico / transitorio todavía no).')
+    if an == 'modal':
+        if spec.get('contacts'):
+            raise ExportError('El análisis modal no admite contacto.')
+        if not float(mat.get('rho') or 0) > 0:
+            raise ExportError('El análisis modal necesita la densidad ρ > 0.')
     for i, bc in enumerate(spec.get('bcs') or []):
         extra = set(bc) & FOREIGN_KEYS
         if extra or not ({'face_set', 'node_set', 'reference'} & set(bc)):
@@ -305,7 +313,7 @@ def _assembly_inner(mesh, spec, cn):
         rloads.append((r, np.concatenate([np.asarray(ld.get('force') or [0, 0, 0], float),
                                           np.asarray(ld.get('moment') or [0, 0, 0], float)])))
     mat = spec.get('material') or {}
-    springs, bolts = [], []
+    springs, bolts, masses = [], [], []
     for i, c in enumerate(spec.get('connectors') or []):
         label = c.get('label') or f'conector {i + 1}'
         a = ref_index(c.get('a'), f'La unión «{label}»')
@@ -315,6 +323,11 @@ def _assembly_inner(mesh, spec, cn):
             if k6.shape != (6,) or (k6 < 0).any() or not k6.any():
                 raise ExportError(f'«{label}»: el muelle necesita 6 rigideces ≥ 0.')
             springs.append({'label': label, 'a': a, 'b': b, 'k': k6})
+        elif c.get('kind') == 'mass':
+            masses.append({'label': label, 'a': a, 'm': float(c.get('mass') or 0),
+                           'I': [float(x) for x in (c.get('inertia') or [0, 0, 0])]})
+            if masses[-1]['m'] <= 0:
+                raise ExportError(f'«{label}»: la masa puntual necesita masa > 0.')
         elif c.get('kind') == 'bolt':
             d = float(c.get('diameter') or 0)
             E = float(c.get('E') or mat.get('E') or 0)
@@ -334,10 +347,10 @@ def _assembly_inner(mesh, spec, cn):
                           'kGA': cn.SHEAR_K * E / (2 * (1 + nu)) * A, 'L': L, 'e1': e1, 'e2': e2,
                           'preload': float(c.get('preload') or 0.0)})
         else:
-            raise ExportError(f'«{label}»: tipo de unión «{c.get("kind")}» desconocido (spring | bolt).')
+            raise ExportError(f'«{label}»: tipo de unión «{c.get("kind")}» desconocido (spring | bolt | mass).')
     steps = int((spec.get('contact_settings') or {}).get('load_steps') or 1)
     return {'ties': ties, 'contacts': contacts, 'couplings': cps, 'refs': refs, 'ref_bcs': presc_ref,
-            'ref_loads': rloads, 'springs': springs, 'bolts': bolts, 'load_steps': max(1, steps)}
+            'ref_loads': rloads, 'springs': springs, 'bolts': bolts, 'masses': masses, 'load_steps': max(1, steps)}
 
 
 # ── Abaqus / CalculiX ────────────────────────────────────────────────────────
@@ -354,9 +367,12 @@ def write_inp(mesh, spec: dict, title: str = '') -> str:
     etype = 'C3D10' if mesh.elements.shape[1] == 10 else 'C3D4'
     N, NE = mesh.n_nodes, len(mesh.elements)
     contact = bool(A and A['contacts'])
+    modal = spec.get('analysis') or {} if (spec.get('analysis') or {}).get('type') == 'modal' else None
+    kind_txt = (f'Modal ({modal.get("n_modes", 10)} modes).' if modal else
+                'Static with contact.' if contact else 'Linear static.')
     L = ['*HEADING', (title or 'CAE Viewer study')[:80],
          f'** Exported by CAE Viewer {datetime.now(timezone.utc):%Y-%m-%d %H:%M} UTC. Units: m, N, Pa, kg/m3.',
-         f'** {N} nodes, {NE} {etype} elements. ' + ('Static with contact.' if contact else 'Linear static.')]
+         f'** {N} nodes, {NE} {etype} elements. ' + kind_txt]
     L += [f'** {n}' for n in notes]
     L += [f'** CalculiX: {n}' for n in _calculix_limits(A)]
     L.append('*NODE, NSET=NALL')
@@ -386,8 +402,20 @@ def write_inp(mesh, spec: dict, title: str = '') -> str:
         L += ['*DENSITY', _fnum(rho)]
     L += ['*SOLID SECTION, ELSET=EALL, MATERIAL=MAT1']
     L += model
+    masses = A['masses'] if A else []
+    for k, pm in enumerate(masses):                     # point masses on the reference nodes
+        L += [f'** point mass {pm["label"]}', f'*ELEMENT, TYPE=MASS, ELSET=PMASS{k + 1}',
+              f'{NE + 900001 + k}, {N + 1 + pm["a"]}', f'*MASS, ELSET=PMASS{k + 1}', _fnum(pm['m'])]
+        if any(pm['I']):
+            L += [f'*ELEMENT, TYPE=ROTARYI, ELSET=PROT{k + 1}', f'{NE + 950001 + k}, {N + 1 + pm["a"]}',
+                  f'*ROTARY INERTIA, ELSET=PROT{k + 1}', ', '.join(_fnum(x) for x in pm['I']) + ', 0., 0., 0.']
     L.append('')
     ref_bcs = sorted(A['ref_bcs'].items()) if A else []
+    if modal:                                           # *FREQUENCY: supports at zero, no loads, no preload
+        L += ['*STEP, NAME=MODES', '*FREQUENCY', str(int(modal.get('n_modes') or 10))]
+        L += [ln for ln in boundary_lines(groups, ref_bcs, N)]
+        L += ['*NODE FILE', 'U', '*END STEP', '']
+        return '\n'.join(L)
 
     def boundary(zero: bool):
         out = []
@@ -428,9 +456,18 @@ def write_inp(mesh, spec: dict, title: str = '') -> str:
         for label, g in grav:
             gm = float(np.linalg.norm(g))
             if gm > 0:
-                L.append(f'EALL, GRAV, {_fnum(gm)}, ' + ', '.join(_fnum(c / gm) for c in g))
+                for es in ['EALL'] + [f'PMASS{k + 1}' for k in range(len(masses))]:
+                    L.append(f'{es}, GRAV, {_fnum(gm)}, ' + ', '.join(_fnum(c / gm) for c in g))
     L += ['*NODE FILE', 'U, RF', '*EL FILE', 'S, E', '*END STEP', '']
     return '\n'.join(L)
+
+
+def boundary_lines(groups, ref_bcs, N):
+    """*BOUNDARY with every support at zero (modal step)."""
+    if not (groups or ref_bcs):
+        return []
+    return (['*BOUNDARY'] + [f'BC{i + 1}_{"XYZ"[d]}, {d + 1}, {d + 1}' for i, d, v, _ in groups]
+            + [f'{N + 1 + r}, {d + 1}, {d + 1}' for (r, d), v in ref_bcs])
 
 
 def _inp_assembly(mesh, A, L):
@@ -533,6 +570,9 @@ def _calculix_limits(A) -> list[str]:
                    'loads on its reference node are fine.')
     if A['ties'] or A['contacts']:
         out.append('node-to-surface tie / penalty contact: within ~1e-4 / ~2e-3 of the kernel dual mortar.')
+    if any(any(pm['I']) for pm in A.get('masses') or []):
+        out.append('has no ROTARYI element (*ROTARY INERTIA of the point masses is fatal): delete those cards '
+                   'or use Abaqus / the .bdf (CONM2).')
     return out
 
 
@@ -619,20 +659,27 @@ def write_bdf(mesh, spec: dict, title: str = '') -> str:
     grav = [(lb, g) for lb, g in grav if np.linalg.norm(g) > 0]
     load_sid = 2 if (has_static and grav) else (100 if has_static else 101)
     ref_bcs = sorted(A['ref_bcs'].items()) if A else []
+    modal = spec.get('analysis') or {} if (spec.get('analysis') or {}).get('type') == 'modal' else None
+    if modal:                                           # SOL 103: no loads, no preload
+        has_static, grav, ref_F = False, [], []
     L = [f'$ Exported by CAE Viewer {datetime.now(timezone.utc):%Y-%m-%d %H:%M} UTC. Units: m, N, Pa, kg/m3.',
-         f'$ {N} nodes, {len(mesh.elements)} CTETRA({mesh.elements.shape[1]}). Linear static (SOL 101)'
-         + (', glued / linear contact (BGSET / BCSET), bolt preload (BOLTLD).' if A else '.')]
+         f'$ {N} nodes, {len(mesh.elements)} CTETRA({mesh.elements.shape[1]}). '
+         + (f'Normal modes (SOL 103, {modal.get("n_modes", 10)} modes)' if modal else 'Linear static (SOL 101)')
+         + (', glued / linear contact (BGSET / BCSET), bolt preload (BOLTLD).' if A and not modal else '.')]
     L += [f'$ {n}' for n in notes]
-    L += ['SOL 101', 'CEND', f'TITLE = {(title or "CAE Viewer study")[:64]}', 'ECHO = NONE', 'SUBCASE 1']
+    L += ['SOL 103' if modal else 'SOL 101', 'CEND', f'TITLE = {(title or "CAE Viewer study")[:64]}', 'ECHO = NONE',
+          'SUBCASE 1']
     if groups or ref_bcs:
         L.append('  SPC = 1')
+    if modal:
+        L.append('  METHOD = 10')
     if has_static or grav:
         L.append(f'  LOAD = {load_sid}')
     if A and A['ties']:
         L.append('  BGSET = 1')
     if A and A['contacts']:
         L.append('  BCSET = 1')
-    if A and any(b['preload'] for b in A['bolts']):
+    if A and not modal and any(b['preload'] for b in A['bolts']):
         L.append('  BOLTLD = 1')
     L += ['  DISPLACEMENT = ALL', '  STRESS = ALL', '  SPCFORCES = ALL', 'BEGIN BULK', 'PARAM,POST,-1']
     for k, (x, y, z) in enumerate(mesh.nodes):
@@ -650,6 +697,13 @@ def write_bdf(mesh, spec: dict, title: str = '') -> str:
                 L += _large('SPC', [1, int(n) + 1, d + 1, v])
     if A:
         L += _bdf_assembly(mesh, A, groups)
+        for k, pm in enumerate(A['masses']):
+            L.append(f'$ point mass {pm["label"]}')
+            I1, I2, I3 = pm['I']
+            L += _large('CONM2', [len(mesh.elements) + 900001 + k, N + 1 + pm['a'], 0, pm['m'], 0.0, 0.0, 0.0,
+                                  None, I1, 0.0, I2, 0.0, 0.0, I3])
+    if modal:
+        L += _large('EIGRL', [10, None, None, int(modal.get('n_modes') or 10)])
     for (r, d), v in ref_bcs:
         L += _large('SPC', [1, N + 1 + r, d + 1, v])
     for n in np.flatnonzero(np.any(F != 0, axis=1)):

@@ -17,6 +17,7 @@ import { colormap, COLORBAR_CSS } from '../../utils/colormap';
 import { autoScale, fieldMeta, availableFields, fieldValues, fmt, normalizer, range } from './resultsField';
 import { fieldThreshold, isConcentration, logNormalizer } from './swOverlays';
 import { ProbeCharts, SWOverlay, SWToolbar } from './SWTools';
+import { DynamicBar, DynamicCharts, ModeAnimator, dynamicRows } from './DynamicTools';
 import useDesignStore from '../../stores/designStore';
 
 /** Summary rows of an assembly (fem/connectors.py, fem/contact.py): ties, contacts, reference points, springs and
@@ -71,9 +72,12 @@ function FitOnce({ box, keyId }) {
 export function SummaryRows({ header }) {
   const s = header?.summary || {};
   const hasU = (header?.fields || ['u']).includes('u');
+  const modal = header?.dynamic?.kind === 'modes';
   const rows = [
+    ...dynamicRows(s),
     ...(hasU ? [
-      ['Despl. máx.', header?.max_u_mm != null ? `${fmt(header.max_u_mm)} mm` : '—'],
+      ['Despl. máx.', header?.max_u_mm != null
+        ? `${fmt(header.max_u_mm)} mm${modal ? ' (forma normalizada)' : ''}` : '—'],
       ['σvM máx. (nodal)', header?.max_vm_mpa != null ? `${fmt(header.max_vm_mpa)} MPa` : '—'],
     ] : []),
     ...(s.plasticity ? [
@@ -302,7 +306,8 @@ export function SummaryRows({ header }) {
         : header?.material?.c33
           ? ['c11ᴱ / c33ᴱ', `${fmt(header.material.c11 / 1e9)} / ${fmt(header.material.c33 / 1e9)} GPa`]
           : ['E', header?.material?.E ? `${fmt(header.material.E / 1e9)} GPa` : '—'],
-      ['Equilibrio', s.equilibrium_error != null ? `${fmt(100 * s.equilibrium_error)} %` : '—'],
+      ...(s.analysis && s.analysis !== 'static' ? [] : [
+        ['Equilibrio', s.equilibrium_error != null ? `${fmt(100 * s.equilibrium_error)} %` : '—']]),
     ] : (s.fluid || s.magnetic || s.transport || s.darcy || s.shallow_water) ? [] : [['k', header?.material?.k
       ? `${Array.isArray(header.material.k) ? header.material.k.map(fmt).join(' / ') : fmt(header.material.k)} W/m·K`
       : '—']]),
@@ -359,6 +364,9 @@ export default function ResultsViewer() {
   const [logScale, setLogScale] = useState(true);
   const [showProbes, setShowProbes] = useState(false);
   const [levels, setLevels] = useState({});      // iso-line level per field (default: the species threshold)
+  const dyn = pack?.header?.dynamic || null;     // FASE 11.1: modes / frequencies / output times
+  const [animate, setAnimate] = useState(false);
+  const [showDynCharts, setShowDynCharts] = useState(false);
   const canLog = isSW && isConcentration(field);
   const useLog = canLog && logScale;
   const level = field in levels ? levels[field] : (isSW ? fieldThreshold(pack?.header?.summary, field) : null);
@@ -380,9 +388,11 @@ export default function ResultsViewer() {
   const series = (pack?.header?.extra_fields || []).find((m) => `x_${m.key}` === field && m.series);
   const norm = useMemo(() => {
     if (!values) return null;
-    const r = series ? [series.min_all, series.max_all] : range(values);
+    // frequency / time steps share one colour range for σvM (modes: each its own, amplitudes are arbitrary)
+    const dynAll = dyn && dyn.kind !== 'modes' && field === 'vm' ? [0, dyn.max_vm_all_mpa] : null;
+    const r = series ? [series.min_all, series.max_all] : dynAll || range(values);
     return useLog ? logNormalizer(r) : normalizer(field, r);
-  }, [values, field, series, useLog]);
+  }, [values, field, series, useLog, dyn]);
 
   useEffect(() => {
     if (!geometry || !values) return;
@@ -397,7 +407,7 @@ export default function ResultsViewer() {
     geometry.attributes.position.needsUpdate = true;
     geometry.attributes.color.needsUpdate = true;
     geometry.computeVertexNormals();
-  }, [geometry, values, norm, k, pack]);
+  }, [geometry, values, norm, k, pack, animate]);   // animate: back to the static deformed shape when it stops
 
   if (!runId) {
     return (
@@ -423,6 +433,7 @@ export default function ResultsViewer() {
           </mesh>
         )}
         {isSW && pack && <SWOverlay pack={pack} field={field} values={values} arrows={arrows} level={level} />}
+        <ModeAnimator geometry={geometry} pack={pack} k={k} active={animate && dyn?.kind === 'modes'} />
         <FitOnce box={box} keyId={runId} />
         <GizmoHelper alignment="bottom-left" margin={[56, 56]}>
           <GizmoViewport axisColors={['#ff4060', '#80ff40', '#4080ff']} labelColor="white" />
@@ -466,12 +477,15 @@ export default function ResultsViewer() {
               </Box>
             </Tooltip>}
             {pack.header?.times?.length > 1 && <TimeBar header={pack.header} />}
+            {dyn && <DynamicBar dyn={dyn} animate={animate} setAnimate={setAnimate} showCharts={showDynCharts}
+              setShowCharts={setShowDynCharts} />}
             {isSW && <SWToolbar runId={runId} pack={pack} field={field} step={pack.header?.step} arrows={arrows}
               setArrows={setArrows} log={logScale} setLog={setLogScale} canLog={canLog} level={level}
               setLevel={(v) => setLevels((m) => ({ ...m, [field]: v }))} showProbes={showProbes}
               setShowProbes={setShowProbes} />}
           </Box>
           {isSW && showProbes && <ProbeCharts summary={pack.header.summary} />}
+          {dyn && showDynCharts && <DynamicCharts summary={pack.header.summary} />}
           <Box sx={{ position: 'absolute', bottom: 12, right: 12, bgcolor: '#1a1a1add', p: 1, borderRadius: 1,
             border: '1px solid #333', minWidth: 220 }}>
             <Typography sx={{ color: '#90caf9', fontSize: 11, mb: 0.5 }}>

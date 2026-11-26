@@ -343,7 +343,9 @@ class ConstrainedSystem:
     reports tie / coupling / connector forces and the global equilibrium."""
 
     def __init__(self, mesh: FEMMesh, spec: dict, K: sp.spmatrix, F: np.ndarray,
-                 node_presc: tuple[np.ndarray, np.ndarray], ref_bcs: list, ref_loads: list, material: dict):
+                 node_presc: tuple[np.ndarray, np.ndarray], ref_bcs: list, ref_loads: list, material: dict,
+                 dynamic: bool = False):
+        """``dynamic``: modal / harmonic / transient (FASE 11.1) — free bodies are allowed (rigid-body modes)."""
         self.mesh = mesh
         self.N3 = 3 * mesh.n_nodes
         couplings = list(spec.get('couplings') or [])
@@ -394,6 +396,10 @@ class ConstrainedSystem:
         self.material = material or {}
         self.locked = None                            # bolt shortenings fixed after a preload step (contact)
         Kc, self.preload = self._connectors(spec.get('connectors') or [], material)
+        for ld in spec.get('loads') or []:            # weight of the point masses (connector kind 'mass')
+            if 'gravity' in ld:
+                for pm in self.point_masses:
+                    self.F_ext[pm['dofs'][:3]] += pm['mass_kg'] * np.asarray(ld['gravity'], float)
         self.K_ext = sp.block_diag((K, sp.csr_matrix((self.n - self.N3, self.n - self.N3)))).tocsr() + Kc
         self.Kc = Kc
         node_fixed = np.asarray(node_presc[0], np.int64)
@@ -401,7 +407,8 @@ class ConstrainedSystem:
             self._join(int(b), self.GROUND)
         if self.contacts:
             ct.join_frictional(self, self.contacts)
-        self._check_support()
+        if not dynamic:
+            self._check_support()
         self._base = (dict(self.rows), dict(self.presc), self.F_ext.copy(), dict(self.info))
         self.assemble()
 
@@ -596,6 +603,7 @@ class ConstrainedSystem:
         n = self.n
         rows, cols, vals = [], [], []
         preload = []
+        self.point_masses = []
         for i, c in enumerate(conns):
             label = c.get('label') or f'conector {i + 1}'
             kind = c.get('kind')
@@ -634,8 +642,18 @@ class ConstrainedSystem:
                 if P:
                     rec['preload_N'] = P
                     preload.append(len(self.info['connectors']))
+            elif kind == 'mass':                      # point mass + rotary inertia on a reference (no stiffness)
+                if b is not None:
+                    raise ConnectorError(f'«{label}»: la masa puntual va en un solo punto de referencia.')
+                m = float(c.get('mass') or 0)
+                J = np.asarray(c.get('inertia') or [0, 0, 0], float)
+                if m <= 0 or J.shape != (3,) or (J < 0).any():
+                    raise ConnectorError(f'«{label}»: la masa puntual necesita masa > 0 kg e inercias ≥ 0 kg·m².')
+                rec = {'label': label, 'kind': 'mass', 'a': c['a'], 'mass_kg': m, 'inertia_kgm2': J.tolist(),
+                       'dofs': da, 'K': np.zeros((6, 6))}
+                self.point_masses.append(rec)
             else:
-                raise ConnectorError(f'«{label}»: tipo de unión «{kind}» desconocido (spring | bolt).')
+                raise ConnectorError(f'«{label}»: tipo de unión «{kind}» desconocido (spring | bolt | mass).')
             self.info['connectors'].append(rec)
             ii, jj = np.meshgrid(rec['dofs'], rec['dofs'], indexing='ij')
             rows.append(ii.ravel())
@@ -803,6 +821,9 @@ class ConstrainedSystem:
             du = u[c['dofs']]
             f = c['K'] @ du                           # forces the connector applies to... minus = on the structure
             rec = {k: v for k, v in c.items() if k not in ('dofs', 'K', 'local', 'T')}
+            if c['kind'] == 'mass':
+                conns.append(rec)
+                continue
             if c['kind'] == 'spring':
                 if c.get('b') is None:
                     reaction -= f[:3]                 # ground spring: support force on the structure is −k u

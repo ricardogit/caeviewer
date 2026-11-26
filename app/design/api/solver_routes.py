@@ -101,6 +101,10 @@ def prepare_spec(graph_id: str, data: dict, adjust=None, full_kernel: bool = Fal
     if not full_kernel and has_connections(data):
         return None, (jsonify({'error': 'Esta herramienta aún no admite uniones (tie, acoplamientos, muelles, '
                                         'tornillos): usa Simular.', 'kind': 'connections_unsupported'}), 422)
+    if not full_kernel and (data.get('analysis') or {}).get('type') in ('modal', 'harmonic', 'transient'):
+        return None, (jsonify({'error': 'Esta herramienta trabaja sobre el estudio estático: el análisis dinámico '
+                                        '(modal / armónico / transitorio) solo se ejecuta con Simular.',
+                               'kind': 'dynamic_unsupported'}), 422)
     if isotropic_only and (data.get('material') or {}).get('type', 'linear_elastic_isotropic') not in (
             'linear_elastic_isotropic', 'thermoelastic'):
         return None, (jsonify({'error': 'Esta herramienta (ROM / incertidumbre) parametriza E y ν: solo admite '
@@ -809,6 +813,11 @@ def test_cantilever():
 
 # ── FASE 9: unified workspace ────────────────────────────────────────────────
 
+ANALYSIS_LABELS = {'modal': 'análisis modal (frecuencias y modos propios)',
+                   'harmonic': 'respuesta armónica (barrido en frecuencia)',
+                   'transient': 'dinámica transitoria (Newmark / HHT)'}
+
+
 @bp.route('/<string:run_id>/surface', methods=['GET'])
 def run_surface(run_id):
     """Binary surface pack of a finished run for the Results viewer (binpack layout):
@@ -840,8 +849,19 @@ def run_surface(run_id):
             return jsonify({'error': 'El run no tiene superficie ni campos guardados.'}), 404
         X = f['nodes'][:]
         tris = np.asarray(f['surface_triangles'][:], np.int64)
-        U = f['fields/displacement/step_0'][:] if has_u else np.zeros((len(X), 3))
-        vm = f['fields/von_mises_nodal/step_0'][:] if 'fields/von_mises_nodal/step_0' in f else np.zeros(len(X))
+        dyn = None
+        ustep = 0
+        if has_u and 'dyn_kind' in f['fields/displacement'].attrs:   # FASE 11.1: modes / frequencies / times
+            ga = f['fields/displacement'].attrs
+            vals = [float(v) for v in ga['dyn_values']]
+            ustep = request.args.get('step', type=int)
+            ustep = int(ga['default_step']) if ustep is None else max(0, min(ustep, len(vals) - 1))
+            dyn = {'kind': str(ga['dyn_kind']), 'values': vals, 'labels': json.loads(ga['dyn_labels']),
+                   'step': ustep, 'default_step': int(ga['default_step']),
+                   'max_u_all_mm': float(ga['max_u_all']) * 1000.0, 'max_vm_all_mpa': float(ga['max_vm_all']) / 1e6}
+        U = f[f'fields/displacement/step_{ustep}'][:] if has_u else np.zeros((len(X), 3))
+        vm = (f[f'fields/von_mises_nodal/step_{ustep}'][:] if f'fields/von_mises_nodal/step_{ustep}' in f
+              else np.zeros(len(X)))
         T = f['fields/temperature/step_0'][:] if has_t else None
         Q = f['fields/heat_flux_nodal/step_0'][:] if 'fields/heat_flux_nodal/step_0' in f else None
         EP = f['fields/equivalent_plastic_strain/step_0'][:] if 'fields/equivalent_plastic_strain/step_0' in f else None
@@ -888,6 +908,8 @@ def run_surface(run_id):
     arrays = [('xyz', xyz), ('tris', t), ('u', u), ('vm', v)]
     if times is not None:
         header['times'], header['step'] = times, step_used
+    if dyn is not None:
+        header['dynamic'] = dyn
     header['extra_fields'] = []
     for meta, data in extras:                    # generic nodal scalars (piezo φ, fluid velocity, magnetic B …)
         vals = np.asarray(data, float)[used].astype(np.float32)
@@ -997,6 +1019,11 @@ def preflight(graph_id):
                                     'mezcla vertical; volúmenes finitos)')
         if mtype in NONLINEAR_MATERIALS:
             out['nonlinear'] = True
+        an = (spec.get('analysis') or {}).get('type')
+        if an in ANALYSIS_LABELS:                                 # FASE 11.1
+            out['physics_label'] = out['physics_label'].replace('(elástico lineal)', '').strip() + ' · ' + \
+                ANALYSIS_LABELS[an]
+            out['analysis'] = an
         out['tier_declared'] = int(spec.get('tier', g.tier if g.tier is not None else 1))
         out['mesh_source'] = spec.get('mesh_source')
         size = estimate_problem_size(spec)

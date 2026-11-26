@@ -836,6 +836,43 @@ positive pushes inward), `gravity` (uses material rho). Solid elements have tran
   Caveats: one explicit time step for all modes (no mode splitting: Δt set by the external gravity wave, cost ∝ L ×
   2-D cost — 286 cells × 6 layers × 3 h = 93 s), σ layers only (no z levels), Mellor–Yamada not implemented, no surface
   heat flux / evaporation, outfall in one cell and one layer (no near-field plume model).
+- **Structural dynamics** (FASE 11.1, `fem/dynamics.py` + `fem/dyn_run.py`): spec `analysis` {type modal | harmonic |
+  transient} (absent / static → the static kernel, hashes unchanged), linear elastic iso / ortho, structural only,
+  dispatched in `_solve` after assembling K. Consistent mass with the 14-point degree-5 rule (exact for T10;
+  `rule='gauss4'` = CalculiX's C3D10 mass, only for the hito). `Reduced`: supports (zero only: base excitation not
+  done) or `ConstrainedSystem(dynamic=True)` (free bodies allowed → rigid modes; contact → error; bolt preload
+  ignored with a warning): Kq = TᵀKT, Mq = TᵀMT, reference points carry only **point masses** (connector `{kind:
+  'mass', a, mass, inertia [Ixx Iyy Izz]}`, also weighed by gravity loads in statics). **Modal**: dense eigh ≤ 1500
+  reduced DOF, eigsh shift-invert with splu ≤ 150K (σ = −1e-11 × median Kd/Md, deterministic v0), LOBPCG + AMG
+  above; λ < 1e-12 × scale = rigid (rigid λ come out at ~1e-17 × scale); modes mass-normalised, participation
+  Γ = φᵀMr (translations + rotations about the centre of mass), effective-mass fractions + cumulative, `mac()`.
+  Stored shapes normalised to max |u| = 1 mm (sign: largest component positive), σvM per mode (relative).
+  **Harmonic**: modal superposition (c_i = 2ζω_i or α + βλ_i) + static residual of the truncated modes (exact at
+  ω → 0; warning when the highest mode < 1.5 f_end) or direct complex LU per frequency (Rayleigh, or hysteretic
+  K(1 + 2iζ) for a modal ζ); fields = real shape at the peak phase at ≤ `n_output` frequencies (peaks + evenly
+  spaced), probes FRF (amplitude / phase per component). **Transient**: Newmark (β ¼, γ ½) / HHT-α from rest,
+  λ(t) step | ramp | half_sine | sine | table, effective matrix factorised once (AMG-PCG per step above 150K), modal
+  ζ → Rayleigh through f1 (first elastic mode) and 4 f1; probes, max |u| and kinetic / strain energy curves, ≤ 60
+  snapshots + the step of max |u|, static solve → dynamic amplification. Result `dynamic` {kind modes | frequency |
+  time, values, labels, default_step, displacement[], von_mises[]} → HDF5 `fields/displacement/step_k` (+
+  von_mises_nodal) with attrs dyn_kind / dyn_values / dyn_labels / default_step / max_u_all / max_vm_all →
+  `/surface?step=k` header `dynamic`. Summary `modal` | `harmonic` | `transient`, `analysis`. Graph: node type
+  **ANALYSIS** (`analysis_type`, n_modes, shift_hz; f_start / f_end / n_freq / spacing / method; t_end + time_unit
+  s|ms, n_steps, scheme, hht_alpha, load_time + t1 / f_load / load_table; damping_kind modal (`zeta` %) | rayleigh
+  (alpha, beta); probes [{x, y, z} mm]; n_output; two dynamic nodes → 422), CONNECTOR `connector_type: 'mass'`
+  (`mass_kg`, Ixx..); validation accepts a modal study without loads / BCs; preflight label; ROM / topology /
+  uncertainty / adaptive → 422 `dynamic_unsupported`. Export: modal → *FREQUENCY / SOL 103 + EIGRL, point masses
+  *MASS (+ *ROTARY INERTIA, which CalculiX rejects → header note) / CONM2; harmonic / transient → ExportError. UI
+  `DesignGraph/AnalysisFields.jsx`, `ConnectorFields` (mass), `Results/DynamicTools.jsx` (mode selector + animation
+  `ModeAnimator`, frequency / time slider, participation table, FRF / history charts, summary rows). Hito `python
+  validate_dynamics.py [--server …] [--no-ccx]` (~20 s): cantilever T10 bending +0.36 % vs a 1-D Timoshenko
+  reference (3-D clamp, as the static −0.64 %), axial +0.19 %, torsion +0.22 % (6×6 section; 2×2 is 2 % stiff),
+  free-free 6 rigid modes, Σ effective mass 1 − 1e-14, first elastic +0.02 %, mass-spring √(k/m) 1.7e-7; FRF
+  modal / direct vs exact 1.6e-6, beam 20 modes + residual = direct 3.5e-7, ω → 0 = static 1.5e-10; Newmark order
+  2.00, step DAF 2.00004, HHT damps, damped beam settles on the static value; CalculiX *FREQUENCY = kernel with the
+  4-point mass ≤ 2.2e-7 (exact mass: 1.3–1.9e-4 at mode 8 = CalculiX's under-integration); server: ANALYSIS node →
+  queue → 6 modes in the pack. Tests `tests/test_dynamics.py`, `AnalysisFields.test.jsx`. Not done: pre-stressed
+  modal, base excitation / spectrum / PSD, MAC between runs, modal correlation (FASE 8), modal ROM.
 - **Performance caveat (Windows, OpenBLAS numpy):** batched tiny `np.linalg.solve` in `tet_batch._jac` is ~60× slower
   with OpenBLAS threading on a loaded machine (0.54 s vs 0.009 s per 8000 elements); `OPENBLAS_NUM_THREADS=1` for the
   worker / scripts (backend suite 82 s → 45 s). Not changed in code.

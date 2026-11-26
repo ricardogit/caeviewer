@@ -1,6 +1,6 @@
 /**
  * Assemblies (fem/connectors.py, fem/contact.py): CONNECTOR nodes (tie between solids, contact with separation and
- * Coulomb friction, spring, bolt) and the remote BC / LOAD fields
+ * Coulomb friction, spring, bolt, point mass) and the remote BC / LOAD fields
  * (reference point coupled to faces). Every side is a set of CAD faces (`entity_ids`, side B `entity_ids_b`, tie
  * slave `slave_entity_ids`) or, on the parametric beam / inline meshes, face-set names (`face_set`, `face_set_b`,
  * `slave_face_set`). Couplings: rigid (RBE2) or distributing (RBE3); reference point in mm, empty = face centroid.
@@ -21,6 +21,7 @@ export const CONNECTOR_TYPES = [
   ['contact', 'Contacto (separación + rozamiento)'],
   ['spring', 'Muelle (6 rigideces)'],
   ['bolt', 'Tornillo (viga + pretensado)'],
+  ['mass', 'Masa puntual (motor, equipo)'],
 ];
 export const REMOTE_BCS = ['remote_displacement'];
 export const REMOTE_LOADS = ['remote_force'];
@@ -143,7 +144,7 @@ export function RemoteLoadFields({ props, setProp, cad }) {
   );
 }
 
-/** CONNECTOR node: tie, spring or bolt. */
+/** CONNECTOR node: tie, contact, spring, bolt or point mass. */
 export default function ConnectorFields({ props, setProp, cad }) {
   const kind = props.connector_type || 'tie';
   const mode = props.tie_mode || 'auto';
@@ -206,20 +207,21 @@ export default function ConnectorFields({ props, setProp, cad }) {
       {kind !== 'tie' && kind !== 'contact' && (
         <>
           <Side props={props} setProp={setProp} cad={cad} idsKey="entity_ids" setKey="face_set"
-            title={kind === 'bolt' ? 'Lado A (cabeza)' : 'Lado A'} />
+            title={kind === 'bolt' ? 'Lado A (cabeza)' : kind === 'mass' ? 'Caras de anclaje' : 'Lado A'} />
           {kind === 'spring' && (
             <FormControlLabel sx={{ color: '#ccc', '& .MuiTypography-root': { fontSize: 12 } }}
               control={<Switch size="small" checked={!!props.to_ground}
                 onChange={(e) => setProp('to_ground', e.target.checked || null)} />}
               label="A tierra (lado B fijo)" />
           )}
-          {!(kind === 'spring' && props.to_ground) && (
+          {!(kind === 'spring' && props.to_ground) && kind !== 'mass' && (
             <Side props={props} setProp={setProp} cad={cad} idsKey="entity_ids_b" setKey="face_set_b"
               title={kind === 'bolt' ? 'Lado B (tuerca)' : 'Lado B'} />
           )}
           <CouplingSelect props={props} setProp={setProp} def="rigid" />
-          <PointFields props={props} setProp={setProp} title="Punto A [mm] (vacío = centroide)" />
-          {!(kind === 'spring' && props.to_ground) && (
+          <PointFields props={props} setProp={setProp}
+            title={kind === 'mass' ? 'Centro de gravedad [mm] (vacío = centroide de las caras)' : 'Punto A [mm] (vacío = centroide)'} />
+          {!(kind === 'spring' && props.to_ground) && kind !== 'mass' && (
             <PointFields props={props} setProp={setProp} prefix="b_" title="Punto B [mm] (vacío = centroide)" />
           )}
         </>
@@ -241,6 +243,24 @@ export default function ConnectorFields({ props, setProp, cad }) {
           </Box>
           <Typography sx={{ color: '#777', fontSize: 11 }}>
             Rigideces en ejes globales entre los dos puntos (o del punto A a tierra). Vacío = 0 (libre).
+          </Typography>
+        </>
+      )}
+
+      {kind === 'mass' && (
+        <>
+          <Box sx={{ display: 'flex', gap: 0.5 }}>
+            <NumField props={props} setProp={setProp} k="mass_kg" label="Masa [kg]" />
+          </Box>
+          <Box sx={{ display: 'flex', gap: 0.5 }}>
+            {['Ixx', 'Iyy', 'Izz'].map((k) => (
+              <NumField key={k} props={props} setProp={setProp} k={k} label={`${k} [kg·m²]`} />
+            ))}
+          </Box>
+          <Typography sx={{ color: '#777', fontSize: 11 }}>
+            Masa concentrada en el punto (centro de gravedad del equipo) unida a las caras por el acoplamiento:
+            entra en la dinámica (modal, armónico, transitorio) y en el peso con gravedad. Inercias en ejes
+            globales respecto al punto; vacío = 0.
           </Typography>
         </>
       )}

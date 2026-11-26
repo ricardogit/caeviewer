@@ -13,6 +13,7 @@ FASE 2 full implementation:
   10. Emit WebSocket events
 """
 from __future__ import annotations
+import json
 import logging
 import os
 import time
@@ -20,6 +21,7 @@ import time
 import numpy as np
 
 from app.design.services.fem import connectors as cn
+from app.design.services.fem import dyn_run
 from app.design.services.fem import tet_batch as tb
 from app.design.services.fem import thermal as th
 from app.design.services.fem.assembler import (assemble_K, assemble_F, apply_bcs, dirichlet,
@@ -281,6 +283,11 @@ class FEMKernel:
         material = build_material(mat_spec)
         D = material.get_D_matrix()
         is_linear = material.is_linear()
+        dynamic = dyn_run.analysis_type(solver_spec)          # FASE 11.1: modal / harmonic / transient
+        if dynamic and (T is not None or physics != {'structural'}):
+            raise ValueError('El análisis dinámico es estructural: quita las condiciones térmicas / de otra física.')
+        if dynamic and mat_spec.get('type', 'linear_elastic_isotropic') not in cn.LINEAR_TYPES:
+            raise ValueError('El análisis dinámico necesita un material elástico lineal (isótropo u ortótropo).')
         if isinstance(material, ElastoplasticVonMises):          # FASE 2.5: J2 plasticity, Newton-Raphson
             return self._solve_plastic(mesh, mesh_meta, material, mat_spec, solver_spec, all_bcs, all_loads,
                                        T, thermal, tier, socketio, run_id, t_start)
@@ -335,6 +342,10 @@ class FEMKernel:
             load_info.append({'index': len(load_info), 'label': 'dilatación térmica',
                               'kind': 'thermal_strain', 'alpha': np.asarray(alpha).tolist(), 'T_ref': T_ref})
         t_asm = time.perf_counter() - t_asm
+        if dynamic:
+            return dyn_run.run(self, mesh, mesh_meta, D, mat_spec, solver_spec, K, F, bcs, ref_bcs, ref_loads,
+                               load_info, tier, lambda pct, msg: self._emit(socketio, run_id, pct, msg, t_start),
+                               t_start)
         self._emit(socketio, run_id, 30, 'assembly complete, applying BCs', t_start)
 
         # 5-6. BCs + solve
@@ -1727,10 +1738,23 @@ class FEMKernel:
             f.create_dataset('elements', data=np.array(result['elements']))
 
             fields = f.create_group('fields')
+            dyn = result.get('dynamic')
+            if dyn:        # FASE 11.1: one displacement / von Mises per mode, frequency or output time
+                for i, (u, v) in enumerate(zip(dyn['displacement'], dyn['von_mises'])):
+                    fields.create_dataset(f'displacement/step_{i}', data=np.asarray(u, dtype=np.float64))
+                    fields.create_dataset(f'von_mises_nodal/step_{i}', data=np.asarray(v, dtype=np.float64))
+                g = fields['displacement']
+                g.attrs['dyn_kind'] = dyn['kind']
+                g.attrs['dyn_values'] = np.asarray(dyn['values'], float)
+                g.attrs['dyn_labels'] = json.dumps(dyn['labels'])
+                g.attrs['default_step'] = int(dyn['default_step'])
+                g.attrs['max_u_all'] = float(max(np.linalg.norm(np.asarray(u), axis=1).max()
+                                                 for u in dyn['displacement']))
+                g.attrs['max_vm_all'] = float(max(np.max(v) for v in dyn['von_mises']))
             for name in ('displacement', 'displacement_magnitude', 'von_mises_nodal',
                          'von_mises_elemental', 'temperature', 'heat_flux_nodal',
                          'equivalent_plastic_strain', 'equivalent_plastic_strain_elemental'):
-                if result.get(name) is not None:
+                if result.get(name) is not None and f'{name}/step_0' not in fields:
                     fields.create_dataset(f'{name}/step_0', data=np.array(result[name]))
 
             series = result.get('time_series') or {}

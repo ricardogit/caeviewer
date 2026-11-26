@@ -15,6 +15,7 @@ import FaceSelector, { useStudyGeometryId } from './FaceSelector';
 import CadGeometryFields from './CadGeometryFields';
 import MorphFields from './MorphFields';
 import ConnectorFields, { RemoteBCFields, RemoteLoadFields } from './ConnectorFields';
+import AnalysisFields from './AnalysisFields';
 import PlasticityFields from './PlasticityFields';
 import OrthotropicFields from './OrthotropicFields';
 import HyperelasticFields from './HyperelasticFields';
@@ -764,6 +765,8 @@ export default function NodePanel({ node, graphId, onClose }) {
         {nodeType === 'CONNECTOR' && (
           <ConnectorFields props={props} setProp={setProp} cad={!!studyGeometryId} />
         )}
+
+        {nodeType === 'ANALYSIS' && <AnalysisFields props={props} setProp={setProp} />}
 
         {nodeType === 'RESULT' && (
           <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.75, mt: 1 }}>

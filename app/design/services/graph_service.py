@@ -16,7 +16,8 @@ except ImportError:
     logger.warning("networkx not installed — run: pip install networkx")
 
 VALID_NODE_TYPES = {'CONCEPT', 'GEOMETRY', 'MATERIAL', 'BC', 'LOAD', 'RESULT', 'OPTIMIZATION', 'SPECIES',
-                    'CONNECTOR'}       # CONNECTOR: tie / spring / bolt between faces (assemblies, fem/connectors.py)
+                    'CONNECTOR',       # CONNECTOR: tie / spring / bolt between faces (assemblies, fem/connectors.py)
+                    'ANALYSIS'}        # ANALYSIS: static | modal | harmonic | transient (fem/dynamics.py, FASE 11.1)
 VALID_EDGE_TYPES = {
     # Semantic edges (Phase 2-3) — stronger meaning than Phase 1
     'CONSTRAINS_MATERIAL',      # MATERIAL → GEOMETRY: material assignment
@@ -240,7 +241,7 @@ class DesignGraphService:
     # ── Validation ─────────────────────────────────────────────────────────────
 
     def validate_completeness(self, graph_id) -> list:
-        from app.design.models.graph import DesignEdge
+        from app.design.models.graph import DesignEdge, DesignNode
 
         errors = []
         domain = self.get_physics_domain(graph_id)
@@ -266,7 +267,9 @@ class DesignGraphService:
             errors.append({'severity': 'error', 'node_id': None,
                            'message': 'Falta nodo MATERIAL. Agrega al menos un material.'})
 
-        if not domain['load_nodes'] and not domain['bc_nodes']:
+        modal = any((n.properties or {}).get('analysis_type') == 'modal'      # free-free modes need neither
+                    for n in DesignNode.query.filter_by(graph_id=graph_id, node_type='ANALYSIS'))
+        if not domain['load_nodes'] and not domain['bc_nodes'] and not modal:
             errors.append({'severity': 'error', 'node_id': None,
                            'message': 'Faltan nodos LOAD o BC. Agrega al menos una carga o condición de frontera.'})
 

@@ -1391,6 +1391,13 @@ malla, el límite por espesor, el ROM POD, la topología, Monte Carlo, la simili
   igual que en estática; ROM (FASE 5) modal = base reducida natural; FASE 8: correlación con ensayo modal (MAC,
   frecuencias medidas) y recalibración de E / ρ / rigidez de uniones.
 - UI: lista de modos, animación de la forma modal, gráfica de FRF.
+- **Estado (2026-11-25)**: hecho modal (masa consistente exacta, shift-invert / LOBPCG, masas efectivas, modos
+  rígidos, MAC), armónica (modal + residuo estático y directa, ζ modal / Rayleigh, FRF en puntos), transitorio
+  (Newmark / HHT-α, escalón / rampa / pulso / seno / tabla), masas puntuales (CONNECTOR `mass`), nodo ANALYSIS,
+  exportación modal (*FREQUENCY / SOL 103), visor (modos, animación, FRF, historias); hito `validate_dynamics.py`
+  (CalculiX *FREQUENCY = kernel con su regla de masa de 4 puntos). Pendiente: modal pretensado (rigidez geométrica),
+  excitación de base / espectro sísmico / PSD, MAC entre runs en el historial, correlación modal FASE 8, ROM modal,
+  armónico / transitorio en la exportación.
 
 ### 11.2 Postproceso orientado a decisión
 
@@ -1481,6 +1488,23 @@ malla, el límite por espesor, el ROM POD, la topología, Monte Carlo, la simili
   lectura de `.frd` a campos del visor, entrada en `solver_catalog`; contraste automático kernel ↔ CalculiX en los
   hitos. Después Code_Aster / Nastran (si hay licencia del usuario).
 
+### 11.15 Validación unificada de entradas (añadida 2026-11-25)
+
+Todo dato que introduce el usuario (formularios de nodos, importadores CSV / Excel / geodatos, API, parámetros de
+herramientas) pasa por un único mecanismo, para que ningún flujo reciba datos que no puede tratar:
+- **Esquema declarativo por tipo de nodo** (backend, servido por API al frontend): tipo, unidad, rango, obligatorio,
+  dependencias entre campos («α solo con térmica», «ζ ∈ [0, 1)», «f final > f inicial»), mensajes en español. El
+  formulario valida al teclear con las mismas reglas; `graph_to_solver_spec` deja de repetirlas a mano.
+- **Matriz de compatibilidad de flujos** física × material × análisis × herramienta (Simular, adaptativo, topología,
+  ROM, incertidumbre, exportación, CalculiX): el preflight la evalúa en cada cambio del grafo, la franja de estado
+  dice qué herramientas quedan disponibles y por qué, y los botones se desactivan antes de lanzar (hoy son 422 /
+  errores del worker dispersos en `prepare_spec`, `check_supported`, `check_spec`, el kernel).
+- **Guardia de entrada** en cada endpoint y en la cola (mismo esquema + matriz): nada llega al worker sin pasar por
+  ella, venga de la UI, de un script o de una versión antigua del grafo; migración que marca los grafos existentes
+  con datos ya inválidos.
+- Hito: recorrer el esquema generando valores fuera de rango / combinaciones incompatibles para cada nodo y
+  herramienta → todos rechazados en la UI y en la API con el mismo mensaje, ninguno llega al kernel.
+
 ### 11.12 Fuera de alcance
 
 Choque explícito, zona afectada térmicamente en soldaduras, chapas soldadas a medida, conversión ICE → EV,
@@ -1490,13 +1514,14 @@ entra, como extensión de la FASE 2 térmica, si se aborda la batería).
 ### 11.13 Orden de implementación
 
 1. 11.1 modal (+ masas efectivas, MAC) → armónica → transitorio lineal.
-2. 11.2 postproceso: puntos calientes, comparación sincronizada, informe HTML 3D, tablero.
-3. 11.11 CalculiX ejecutable (contraste de todas las fases estructurales).
-4. 11.3 DOE + optimización sobre ROM / runs, óptimo como versión.
-5. 11.4 uniones ampliadas y tornillos automáticos; 11.5 morphing ampliado.
-6. 11.6 gemelo digital (escaneo → desviación → as-built).
-7. 11.7 slivers y plantillas de tamaño; láminas y superficie media.
-8. 11.8 sustitutos con aprendizaje; 11.9 superelementos y pórticos; 11.10 plantillas de estudio y SDK.
+2. 11.15 validación unificada de entradas (esquema por nodo + matriz de compatibilidad + guardia de entrada).
+3. 11.2 postproceso: puntos calientes, comparación sincronizada, informe HTML 3D, tablero.
+4. 11.11 CalculiX ejecutable (contraste de todas las fases estructurales).
+5. 11.3 DOE + optimización sobre ROM / runs, óptimo como versión.
+6. 11.4 uniones ampliadas y tornillos automáticos; 11.5 morphing ampliado.
+7. 11.6 gemelo digital (escaneo → desviación → as-built).
+8. 11.7 slivers y plantillas de tamaño; láminas y superficie media.
+9. 11.8 sustitutos con aprendizaje; 11.9 superelementos y pórticos; 11.10 plantillas de estudio y SDK.
 
 ### 11.14 Hitos
 

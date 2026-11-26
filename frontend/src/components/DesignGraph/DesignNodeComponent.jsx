@@ -7,8 +7,9 @@ import { Handle, Position } from 'reactflow';
 import { Box, Typography, Chip } from '@mui/material';
 import {
   Lightbulb, ViewInAr, Science, Lock, ArrowDownward,
-  CheckCircle, AutoAwesome, Opacity, Link,
+  CheckCircle, AutoAwesome, Opacity, Link, GraphicEq,
 } from '@mui/icons-material';
+import { ANALYSIS_SHORT } from './AnalysisFields';
 
 const NODE_CONFIG = {
   CONCEPT:      { color: '#3f51b5', bg: '#1a237e22', Icon: Lightbulb,     label: 'Concepto' },
@@ -20,6 +21,7 @@ const NODE_CONFIG = {
   OPTIMIZATION: { color: '#9c27b0', bg: '#4a148c22', Icon: AutoAwesome,   label: 'Optimización' },
   SPECIES:      { color: '#8bc34a', bg: '#33691e22', Icon: Opacity,       label: 'Especie' },
   CONNECTOR:    { color: '#ff7043', bg: '#bf360c22', Icon: Link,          label: 'Unión' },
+  ANALYSIS:     { color: '#26a69a', bg: '#004d4022', Icon: GraphicEq,     label: 'Análisis' },
 };
 
 function DesignNodeComponent({ data, selected }) {
@@ -152,12 +154,23 @@ function DesignNodeComponent({ data, selected }) {
         )}
         {data.node_type === 'CONNECTOR' && (
           <Typography variant="caption" sx={{ color: '#bbb', fontSize: 9, mt: 0.3, display: 'block' }}>
-            {{ spring: 'muelle', bolt: 'tornillo' }[data.properties?.connector_type]
+            {{ spring: 'muelle', bolt: 'tornillo', contact: 'contacto', mass: 'masa puntual' }[
+              data.properties?.connector_type]
               || (data.properties?.tie_mode === 'faces' ? 'tie (caras elegidas)' : 'tie automático')}
             {data.properties?.connector_type === 'bolt' && data.properties?.diameter_mm
               ? ` · M${data.properties.diameter_mm}` : ''}
             {data.properties?.connector_type === 'bolt' && data.properties?.preload
               ? ` · ${data.properties.preload} ${data.properties.preload_unit || 'kN'}` : ''}
+          </Typography>
+        )}
+        {data.node_type === 'ANALYSIS' && (
+          <Typography variant="caption" sx={{ color: '#bbb', fontSize: 9, mt: 0.3, display: 'block' }}>
+            {ANALYSIS_SHORT[data.properties?.analysis_type] || 'estático'}
+            {data.properties?.analysis_type === 'modal' ? ` · ${data.properties?.n_modes || 10} modos` : ''}
+            {data.properties?.analysis_type === 'harmonic' && data.properties?.f_end
+              ? ` · ${data.properties?.f_start || 0}–${data.properties.f_end} Hz` : ''}
+            {data.properties?.analysis_type === 'transient' && data.properties?.t_end
+              ? ` · ${data.properties.t_end} ${data.properties?.time_unit || 's'}` : ''}
           </Typography>
         )}
         {data.node_type === 'RESULT' && data.properties?.linked_run_id && (

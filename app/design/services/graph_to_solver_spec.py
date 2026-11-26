@@ -223,6 +223,7 @@ def graph_to_solver_spec(graph_id: str) -> dict:
         _connector_node(ctx, cnode, spec)
     if ctx['couplings']:
         spec['couplings'] = ctx['couplings']
+    _analysis(spec, [n for n in nodes if n.node_type == 'ANALYSIS'])    # FASE 11.1: modal / harmonic / transient
 
     _set_physics(spec, material_nodes[0] if material_nodes else None)
     _finalize_physics(spec)
@@ -1303,7 +1304,7 @@ def _bc_node_to_entry(ctx: dict, node: DesignNode, geometry_id: str = None) -> d
 
 # ── Ties and connectors (assemblies): fem/connectors.py ─────────────────────
 
-CONNECTOR_TYPES = ('tie', 'contact', 'spring', 'bolt')
+CONNECTOR_TYPES = ('tie', 'contact', 'spring', 'bolt', 'mass')
 COUPLING_KINDS = ('rigid', 'distributing')
 STIFFNESS_UNITS = {'N/mm': 1e3, 'N/m': 1.0, 'kN/mm': 1e6}
 
@@ -1368,7 +1369,8 @@ def _connector_node(ctx: dict, node, spec: dict) -> None:
     props = node.properties or {}
     kind = props.get('connector_type') or 'tie'
     if kind not in CONNECTOR_TYPES:
-        raise GraphSpecError(f'"{node.label}": tipo de unión «{kind}» desconocido (tie | contact | spring | bolt).')
+        raise GraphSpecError(f'"{node.label}": tipo de unión «{kind}» desconocido '
+                             '(tie | contact | spring | bolt | mass).')
     if kind == 'contact':
         _contact_node(ctx, node, spec)
         return
@@ -1387,6 +1389,13 @@ def _connector_node(ctx: dict, node, spec: dict) -> None:
         return
     coupling = props.get('coupling') or 'rigid'
     a = _add_coupling(ctx, node, _side_faces(ctx, node, 'entity_ids', 'face_set', 'lado A'), coupling, ' (A)')
+    if kind == 'mass':                                  # point mass + rotary inertia on the faces (dynamics, gravity)
+        c = {'label': node.label, 'kind': 'mass', 'a': a,
+             'mass': _num(props, 'mass_kg', node.label, 'la masa', positive=True),
+             'inertia': [_num(props, k, node.label, 'las inercias', default=0.0, nonneg=True)
+                         for k in ('Ixx', 'Iyy', 'Izz')]}
+        spec.setdefault('connectors', []).append(c)
+        return
     b = None
     if not (kind == 'spring' and props.get('to_ground')):
         b = _add_coupling(ctx, node, _side_faces(ctx, node, 'entity_ids_b', 'face_set_b', 'lado B'), coupling,
@@ -1434,6 +1443,81 @@ def _contact_node(ctx: dict, node, spec: dict) -> None:
         n = int(_num(props, 'load_steps', node.label, 'los pasos de carga', positive=True))
         st = spec.setdefault('contact_settings', {})
         st['load_steps'] = max(n, st.get('load_steps', 1))
+
+
+ANALYSIS_TYPES = ('static', 'modal', 'harmonic', 'transient')
+TIME_UNITS_S = {'s': 1.0, 'ms': 1e-3}
+
+
+def _analysis(spec: dict, nodes: list) -> None:
+    """ANALYSIS node (FASE 11.1) → spec ``analysis`` (fem/dynamics.py). Static (or no node) adds nothing: the hash of
+    static studies is unchanged. Damping: ``damping_kind`` modal (``zeta`` %) | rayleigh (``alpha`` 1/s, ``beta`` s);
+    probes [[x, y, z] mm]; transient times in ``time_unit`` s | ms."""
+    active = [n for n in nodes if ((n.properties or {}).get('analysis_type') or 'static') != 'static']
+    if not active:
+        return
+    if len(active) > 1:
+        raise GraphSpecError('El estudio tiene más de un nodo de análisis dinámico: deja solo uno.')
+    node = active[0]
+    p = node.properties or {}
+    lbl = node.label
+    kind = p.get('analysis_type')
+    if kind not in ANALYSIS_TYPES:
+        raise GraphSpecError(f'"{lbl}": tipo de análisis «{kind}» desconocido (static | modal | harmonic | transient).')
+    if kind == 'modal':
+        a = {'type': 'modal', 'n_modes': int(_num(p, 'n_modes', lbl, 'el número de modos', default=10, positive=True))}
+        if p.get('shift_hz') not in (None, '', 0):
+            a['shift_hz'] = _num(p, 'shift_hz', lbl, 'la frecuencia de desplazamiento', positive=True)
+        spec['analysis'] = a
+        return
+    a = {'type': kind}
+    if (p.get('damping_kind') or 'modal') == 'rayleigh':
+        a['damping'] = {'alpha': _num(p, 'alpha', lbl, 'α de Rayleigh', default=0.0, nonneg=True),
+                        'beta': _num(p, 'beta', lbl, 'β de Rayleigh', default=0.0, nonneg=True)}
+    else:
+        a['damping'] = {'zeta': _num(p, 'zeta', lbl, 'el amortiguamiento ζ', default=2.0, nonneg=True) / 100.0}
+    probes = [[q.get('x'), q.get('y'), q.get('z')] if isinstance(q, dict) else q for q in (p.get('probes') or [])]
+    probes = [q for q in probes if q and len(q) >= 3 and all(v not in (None, '') for v in q[:3])]
+    if probes:
+        try:
+            a['probes'] = [[float(v) / 1000.0 for v in q[:3]] for q in probes]
+        except (TypeError, ValueError):
+            raise GraphSpecError(f'"{lbl}": los puntos de medida necesitan x, y, z en mm.')
+    if p.get('n_output') not in (None, ''):
+        a['n_output'] = int(_num(p, 'n_output', lbl, 'el número de resultados guardados', positive=True))
+    if kind == 'harmonic':
+        a.update({'f_start': _num(p, 'f_start', lbl, 'la frecuencia inicial', default=0.0, nonneg=True),
+                  'f_end': _num(p, 'f_end', lbl, 'la frecuencia final', positive=True),
+                  'n_freq': int(_num(p, 'n_freq', lbl, 'el número de frecuencias', default=100, positive=True)),
+                  'spacing': 'log' if p.get('spacing') == 'log' else 'linear',
+                  'method': 'direct' if p.get('method') == 'direct' else 'modal'})
+        if a['method'] == 'modal':
+            a['n_modes'] = int(_num(p, 'n_modes', lbl, 'el número de modos', default=30, positive=True))
+        spec['analysis'] = a
+        return
+    ts = TIME_UNITS_S.get(p.get('time_unit') or 's')
+    if ts is None:
+        raise GraphSpecError(f'"{lbl}": unidad de tiempo «{p.get("time_unit")}» no reconocida (s | ms).')
+    a.update({'t_end': _num(p, 't_end', lbl, 'el tiempo final', positive=True) * ts,
+              'n_steps': int(_num(p, 'n_steps', lbl, 'el número de pasos', default=200, positive=True)),
+              'scheme': 'hht' if p.get('scheme') == 'hht' else 'newmark'})
+    if a['scheme'] == 'hht' and p.get('hht_alpha') not in (None, ''):
+        a['hht_alpha'] = _num(p, 'hht_alpha', lbl, 'α de HHT')
+    lt = p.get('load_time') or 'step'
+    load_time = {'type': lt}
+    if lt in ('ramp', 'half_sine'):
+        load_time['t1'] = _num(p, 't1', lbl, 'la duración de la rampa / pulso', positive=True) * ts
+    elif lt == 'sine':
+        load_time['f'] = _num(p, 'f_load', lbl, 'la frecuencia de la carga', positive=True)
+    elif lt == 'table':
+        try:
+            load_time['points'] = [[float(t) * ts, float(v)] for t, v in (p.get('load_table') or [])]
+        except (TypeError, ValueError):
+            raise GraphSpecError(f'"{lbl}": la tabla de carga necesita pares (t, factor).')
+    elif lt != 'step':
+        raise GraphSpecError(f'"{lbl}": función temporal «{lt}» desconocida (step | ramp | half_sine | sine | table).')
+    a['load_time'] = load_time
+    spec['analysis'] = a
 
 
 RANS_MODELS = {'rans_k_epsilon': 'k_epsilon', 'rans_k_omega_sst': 'k_omega_sst'}   # graph flow_model → spec model
