@@ -1121,7 +1121,64 @@ def _face_names(ctx: dict, ids: list, what: str) -> list:
     return [f"F_{r['index']}" for r in res.values()]
 
 
-MORPH_KINDS = ('translate', 'normal')
+MORPH_KINDS = ('translate', 'normal', 'ffd', 'curve')
+MORPH_CONSTRAINTS = ('hole', 'flat', 'straight', 'rigid')
+
+
+def _xyz_mm(q) -> list | None:
+    v = [q.get('x'), q.get('y'), q.get('z')] if isinstance(q, dict) else list(q or [])[:3]
+    if len(v) < 3 or any(c in (None, '') for c in v):
+        return None
+    return [float(c) / 1000.0 for c in v]
+
+
+def _ffd_handle(m: dict, what: str) -> dict:
+    """FFD parameter: box ``box_x0..box_z1`` mm (all six or none = the mesh box), ``ffd_degree``, control point moves
+    ``ffd_points`` [{i, j, k, dx, dy, dz}] (displacement per mm of the parameter)."""
+    keys = [f'box_{c}{e}' for e in '01' for c in 'xyz']
+    given = [m.get(k) not in (None, '') for k in keys]
+    h = {'degree': int(m.get('ffd_degree') or 2), 'moves': []}
+    if all(given):
+        lo = [float(m[k]) / 1000.0 for k in keys[:3]]
+        hi = [float(m[k]) / 1000.0 for k in keys[3:]]
+        if not all(b > a for a, b in zip(lo, hi)):
+            raise GraphSpecError(f'{what}: la caja de control necesita x0 < x1, y0 < y1, z0 < z1.')
+        h['box'] = [lo, hi]
+    elif any(given):
+        raise GraphSpecError(f'{what}: indica las seis coordenadas de la caja de control o ninguna (caja = pieza).')
+    for q in m.get('ffd_points') or []:
+        idx = [q.get(c) for c in 'ijk']
+        d = [float(q.get(c) or 0) for c in ('dx', 'dy', 'dz')]
+        if any(v in (None, '') for v in idx) or not any(d):
+            continue
+        h['moves'].append({'index': [int(v) for v in idx], 'direction': d})
+    if not h['moves']:
+        raise GraphSpecError(f'{what}: mueve al menos un punto de control de la caja (i, j, k y su dirección).')
+    return h
+
+
+def _morph_extras(spec: dict, ctx: dict, props: dict) -> None:
+    """Feature constraints ``morph_constraints`` [{label, kind hole|flat|straight|rigid, entity_ids | face_set}] and
+    ``morph_keep_clearances`` (+ ``morph_clearance_tol_mm``) → spec['morph'] (FASE 11.5)."""
+    cons = []
+    for k, c in enumerate(props.get('morph_constraints') or []):
+        what = f'Restricción del morphing "{c.get("label") or k + 1}"'
+        kind = c.get('kind')
+        if kind not in MORPH_CONSTRAINTS:
+            raise GraphSpecError(f'{what}: tipo "{kind}" desconocido ({" | ".join(MORPH_CONSTRAINTS)}).')
+        if c.get('entity_ids'):
+            faces = _face_names(ctx, c['entity_ids'], what)
+        elif c.get('face_set'):
+            faces = c['face_set'] if isinstance(c['face_set'], list) else [c['face_set']]
+        else:
+            raise GraphSpecError(f'{what}: selecciona sus caras.')
+        cons.append({'label': c.get('label') or f'r{k + 1}', 'kind': kind, 'face_set': sorted(faces)})
+    if cons:
+        spec['morph']['constraints'] = cons
+    if props.get('morph_keep_clearances'):
+        spec['morph']['keep_clearances'] = True
+        if props.get('morph_clearance_tol_mm') not in (None, ''):
+            spec['morph']['clearance_tol'] = float(props['morph_clearance_tol_mm']) * 1e-3
 
 
 def _morph(spec: dict, ctx: dict, geom_node: DesignNode) -> None:
@@ -1136,11 +1193,17 @@ def _morph(spec: dict, ctx: dict, geom_node: DesignNode) -> None:
         if m.get('enabled') is False:
             continue
         amount = float(m['amount_mm']) * 1e-3 if m.get('amount_mm') not in (None, '') else 0.0
-        if amount == 0 and not (m.get('entity_ids') or m.get('face_set')):
-            continue
         kind = m.get('kind', 'normal')
         if kind not in MORPH_KINDS:
-            raise GraphSpecError(f'{what}: tipo "{kind}" desconocido (translate | normal).')
+            raise GraphSpecError(f'{what}: tipo "{kind}" desconocido ({" | ".join(MORPH_KINDS)}).')
+        if kind == 'ffd':
+            if amount == 0 and not m.get('ffd_points'):
+                continue
+            handles.append({'label': m.get('label') or f'p{k + 1}', 'kind': 'ffd', 'amount': amount,
+                            **_ffd_handle(m, what)})
+            continue
+        if amount == 0 and not (m.get('entity_ids') or m.get('face_set')):
+            continue
         if m.get('entity_ids'):
             faces = _face_names(ctx, m['entity_ids'], what)
         elif m.get('face_set'):
@@ -1149,6 +1212,14 @@ def _morph(spec: dict, ctx: dict, geom_node: DesignNode) -> None:
             raise GraphSpecError(f'{what}: selecciona las caras que se mueven.')
         h = {'label': m.get('label') or f'p{k + 1}', 'kind': kind, 'face_set': sorted(faces),
              'amount': amount}
+        if kind == 'curve':
+            pts = [p for p in (_xyz_mm(q) for q in m.get('curve_points') or []) if p is not None]
+            if len(pts) < 2 or not m.get('radius_mm'):
+                raise GraphSpecError(f'{what}: la curva necesita al menos dos puntos y un radio de influencia.')
+            h.update(points=pts, radius=float(m['radius_mm']) * 1e-3)
+            d = [float(m.get(c) or 0) for c in ('dx', 'dy', 'dz')]
+            if any(d):
+                h['direction'] = d
         if kind == 'translate':
             d = [float(m.get(c) or 0) for c in ('dx', 'dy', 'dz')]
             if not any(d):
@@ -1164,6 +1235,7 @@ def _morph(spec: dict, ctx: dict, geom_node: DesignNode) -> None:
         spec['morph']['anchors'] = sorted(_face_names(ctx, props['morph_anchor_ids'], 'Caras fijas del morphing'))
     elif props.get('morph_anchors'):
         spec['morph']['anchors'] = sorted(props['morph_anchors'])
+    _morph_extras(spec, ctx, props)
 
 
 def _faces(ctx: dict, node: DesignNode) -> list | None:

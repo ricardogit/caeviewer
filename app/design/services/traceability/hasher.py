@@ -31,7 +31,7 @@ logger = logging.getLogger(__name__)
 
 # Bump when a change in the FEM code changes numerical results for the same inputs
 # (element formulation, quadrature, load integration, solver strategy...).
-FEM_KERNEL_VERSION = 5          # 5: contact nodes close sliding (not stuck); 4: SIMP caps reused-AMG CG
+FEM_KERNEL_VERSION = 6          # 6: joint points follow the morph; 5: contact nodes close sliding (not stuck); 4: SIMP caps reused-AMG CG
 
 # Top-level spec keys that do not change the numerical result.
 NON_PHYSICAL_KEYS = {

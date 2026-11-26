@@ -1476,6 +1476,21 @@ malla, el límite por espesor, el ROM POD, la topología, Monte Carlo, la simili
 - **Restricciones de rasgo**: conservar diámetros de agujero, rectitud, planitud, holguras entre piezas;
   las uniones (puntos de referencia, tornillos, soldaduras) siguen al morph.
 - Morphing de ensamblajes con preservación de holguras de apilado; escritura de vuelta a CAD (pendiente).
+- **Estado (2026-11-26)**: hecho. Parámetros `ffd` (caja de control de Bernstein, grado ≤ 6, puntos de control
+  desplazados; grado 1 = aplicación afín exacta; caja parcial → solo puntos interiores) y `curve` (nervio / pliegue a
+  lo largo de una polilínea sobre unas caras, perfil (1 − ρ²)³). Restricciones de rasgo agujero (giro rígido
+  transversal al eje + movimiento axial libre: el radio se conserva), planitud, rectitud (afín) y forma rígida,
+  proyecciones por mínimos cuadrados ponderados por área y alternadas cuando comparten aristas, extendidas al
+  interior con un segundo RBF; todo lineal en las amplitudes (el ROM geométrico y la exploración siguen valiendo).
+  Ensamblajes (`keep_clearances`): las piezas apoyadas siguen rígidamente a la que se mueve (apilado), las ancladas
+  se deforman con su cara de contacto, el resto queda; sin la opción, caras coincidentes con anclajes de otro cuerpo
+  dan un error claro. Las uniones (punto de referencia de acoplamientos, puntos de soldadura, sección del tornillo
+  sólido) siguen al morph (`FEM_KERNEL_VERSION` 6). El run informa de la desviación medida de cada restricción. Hito
+  `validate_morph_features.py`: FFD afín exacto, viga estirada por FFD = malla directa −1.4e-5, nervio orden 4 en
+  volumen, agujero conservado 2.6e-10 m y σ máx. −1.1 % vs referencia (agujero elíptico −10.8 %), pila de tres
+  bloques con holguras exactas y flexibilidad p·Σt/E 9e-10, ROM con FFD + restricción 5e-6. Pendiente: escritura de
+  vuelta a CAD, conservación exacta (no linealizada) con giros grandes, curvas tomadas de aristas CAD, morph en
+  topología level set.
 
 ### 11.6 Gemelo digital de fabricación (`app/design/services/twin/`)
 

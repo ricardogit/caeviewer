@@ -25,6 +25,22 @@ import { ProbeCharts, SWOverlay, SWToolbar } from './SWTools';
 import { DynamicBar, DynamicCharts, ModeAnimator, dynamicRows } from './DynamicTools';
 import useDesignStore from '../../stores/designStore';
 
+const MORPH_CONSTRAINT = { hole: 'Agujero', flat: 'Planitud', straight: 'Rectitud', rigid: 'Forma rígida',
+  clearance: 'Holguras' };
+
+/** One summary row per morph constraint with the deviation measured on the morphed mesh (FASE 11.5). */
+export function morphConstraintRow(c) {
+  const um = (v) => `${fmt(v * 1e6)} µm`;
+  const name = `${MORPH_CONSTRAINT[c.kind] || c.kind} ${c.kind === 'clearance' ? '' : c.label}`.trim();
+  if (c.kind === 'hole') {
+    return [name, `Ø ${fmt(2e3 * c.radius_m)} → ${fmt(2e3 * c.radius_after_m)} mm, cambio de radio máx. ${um(c.max_radius_change_m)}`];
+  }
+  if (c.kind === 'flat') return [name, `desviación del plano ${um(c.flatness_m)} (antes ${um(c.flatness_before_m)})`];
+  if (c.kind === 'straight') return [name, `residuo afín ${um(c.affine_residual_m)}`];
+  if (c.kind === 'rigid') return [name, `residuo rígido ${um(c.rigid_residual_m)}`];
+  return [name, `cambio de holgura máx. ${um(c.max_gap_change_m)}`];
+}
+
 /** Summary rows of an assembly (fem/connectors.py, fem/contact.py): ties, contacts, reference points, springs and
  * bolts. */
 function connectionRows(c) {
@@ -311,6 +327,9 @@ export function SummaryRows({ header }) {
       ['Morphing', `${s.mesh.morph.amounts_m.map(a => `${fmt(a * 1e3)} mm`).join(' · ')} → volumen `
         + `${s.mesh.morph.volume_change >= 0 ? '+' : ''}${fmt(100 * s.mesh.morph.volume_change)} %, `
         + `elemento más deformado ×${fmt(s.mesh.morph.min_volume_ratio)}`],
+      ...(s.mesh.morph.constraints || []).map(morphConstraintRow),
+      ...(s.mesh.morph.followed_points ? [['Uniones que siguen al morph',
+        `${s.mesh.morph.followed_points} punto${s.mesh.morph.followed_points > 1 ? 's' : ''}`]] : []),
     ] : []),
     ...(s.connections ? connectionRows(s.connections) : []),
     ...(hasU ? [

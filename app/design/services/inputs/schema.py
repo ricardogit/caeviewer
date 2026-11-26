@@ -171,7 +171,10 @@ GEOMETRY = {
                'length_mm': pos('Longitud', 'mm'), 'width_mm': pos('Ancho', 'mm'), 'height_mm': pos('Alto', 'mm'),
                'n_div': integer('Divisiones', ge=1, le=2000), 'element_order': enum('Orden de elemento', [1, 2, '1', '2']),
                'mesh_size_mm': pos('Tamaño de elemento', 'mm'), 'tier': integer('Tier', ge=0, le=3),
-               'morphs': {'type': 'list', 'label': 'Parámetros geométricos'}},
+               'morphs': {'type': 'list', 'label': 'Parámetros geométricos'},
+               'morph_constraints': {'type': 'list', 'label': 'Restricciones del morphing'},
+               'morph_keep_clearances': boolean('Conservar holguras del ensamblaje'),
+               'morph_clearance_tol_mm': pos('Distancia de contacto para las holguras', 'mm')},
 }
 
 # ── BC ───────────────────────────────────────────────────────────────────────

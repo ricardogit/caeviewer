@@ -226,6 +226,11 @@ class FEMKernel:
                 socketio, run_id, 3, m, t_start))
         else:
             mesh_meta = {}
+        if getattr(mesh, 'morph_base_nodes', None) is not None and mesh_meta.get('morph'):   # FASE 11.5
+            from app.design.services.fem.morph import follow_points
+            solver_spec, n_follow = follow_points(solver_spec, mesh.morph_base_nodes, mesh.elements,
+                                                  mesh.nodes - mesh.morph_base_nodes)
+            mesh_meta['morph']['followed_points'] = n_follow
         if any(c.get('kind') == 'solid_bolt' for c in solver_spec.get('connectors') or []):
             mesh = cn.split_pretension(mesh, solver_spec['connectors'])   # FASE 11.4: pretension sections
 

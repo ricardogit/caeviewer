@@ -342,6 +342,51 @@ keeps the elements around the hole), volume 1e-6; geometric ROM (E, L, h) valida
 (árbol, 29K nodes, cylinder face ±0.5 mm): 2.5 s. Tests `tests/test_morph.py`. Not done: morphing in level-set
 topology, sliding of free curved faces (they deform with the RBF), CAD write-back of the morphed shape.
 
+**Extended morphing (FASE 11.5, `fem/morph.py`):** two more handle kinds and constraints, all **linear in the
+amounts** (ROM / exploration keep working: unit fields superpose).
+- `ffd` = free-form deformation (Bernstein volume): `box` [[lo], [hi]] m (None = mesh box + 0.1 %), `degree` l |
+  [l, m, n] ≤ 6, `moves` [{index [i, j, k], direction}] per unit amount; no RBF. Nodes outside the box stay, so with a
+  partial box only interior control points may move (else MorphError). Degree 1 reproduces affine maps exactly.
+- `curve` = feature curve: the nodes of `face_set` within `radius` of the polyline `points` move along `direction`
+  (none = face normal) by w(s)·(1 − ρ²)³ (`weights` per point); the rest of those faces stay; RBF for the interior.
+- `constraints` [{kind hole | flat | straight | rigid, face_set, label}] (`feature`, `project_feature`): after the
+  first-pass field the feature nodes take the closest motion that keeps the feature **to first order** — rigid =
+  best small rigid motion; hole = rigid motion across the axis (axis = null direction of Σnnᵀ) + any motion along it
+  (radius kept, the hole may lengthen); flat = normal component affine; straight = best affine map — as **area-weighted**
+  least squares (node sums picked up a spurious tilt from the non-uniform sampling: hole radius 1e-5 → 5e-13
+  relative); constraints sharing nodes are cycled (alternating projections, ≤ `MAX_SWEEPS`, `feature_sweeps` /
+  `feature_conflict` in the report). The correction is spread by a second RBF (`_constrained`; zero on the handle, the
+  anchors and the faces touching no feature). Priority handle > anchors > bodies > contact faces > features. A face
+  that is both a handle and a constraint → error.
+- `keep_clearances` (+ `clearance_tol`, default the auto-tie tolerance): assemblies — auto anchors only on the moved
+  bodies; breadth-first over touching bodies, a body resting on a moved one follows its contact motion **rigidly**
+  (stack-up), a body with an anchor face deforms with its contact face following, unreached bodies stay. Without it, a
+  moved face coincident with another body's anchored face → MorphError (that RBF system was singular: inverted elements
+  ×1e14 before).
+- `apply` reports `constraints` = measured deviations on the morphed mesh (`measure_features`: hole radius change per
+  node with the axis refitted, flatness, affine / rigid residual, max gap change). Joints follow the morph
+  (`follow_points`, kernel after `_build_mesh`): coupling `point`, weld `points`, solid-bolt `point` get the mesh
+  displacement at their location (`post.compare.locate`, clipped barycentric); summary `mesh.morph.followed_points`.
+  `FEM_KERNEL_VERSION` 6 (studies with explicit joint points and a morph change).
+- Graph GEOMETRY: morph kinds `ffd` (`box_x0..box_z1` mm — all six or none, `ffd_degree`, `ffd_points` [{i, j, k, dx,
+  dy, dz}]), `curve` (`curve_points` [{x, y, z}] mm, `radius_mm`, dx/dy/dz optional, faces); `morph_constraints`
+  [{label, kind, entity_ids | face_set}], `morph_keep_clearances`, `morph_clearance_tol_mm` (schema; the tolerance is
+  not an exploration parameter). UI `MorphFields.jsx` (`FFDFields`, `MorphConstraints`), Results rows «Agujero /
+  Planitud / Rectitud / Forma rígida / Holguras / Uniones que siguen al morph» (`morphConstraintRow`). Tests
+  `tests/test_morph_features.py`, `MorphFields.test.jsx`.
+- Hito `python validate_morph_features.py [--server …] [--server-only] [--keep]` (~7 min, ROM 4 min): FFD degree 1 =
+  affine 2e-17, beam 500 → 600 mm by FFD = translate 3e-10 = direct mesh −1.4e-5, local bump zero outside its box and
+  linear; bead profile exact at the face nodes, volume under the face vs ∫ profile −1.9e-4 / −1.1e-5 / −6.3e-7 (8 / 16
+  / 32 elements across the band: order 4); plate with a hole stretched 25 %: radius change 2.6e-10 m with the
+  constraint (ellipse without), peak σvM −1.12 % vs a 2.5 mm reference (direct 4 mm mesh −1.16 %, elliptic hole −10.8
+  %); flat + straight on faces sharing an edge 1e-17 (26 sweeps), rigid tip under an FFD bend 5e-18; three tied blocks,
+  bottom one +2 mm: the others follow rigidly (gap change 1e-17), stack compliance p·Σt/E +8.8e-10, a spot weld
+  between the upper blocks follows (z 20 → 22 mm) and carries p·A; remote force with an offset reference on a
+  stretched beam = direct mesh −1.0e-5; geometric ROM with an FFD parameter + hole constraint: error u 5e-6. Server:
+  graph beam with an FFD parameter + rigid-tip constraint through the queue = local, unknown constraint → 422.
+  Not done: CAD write-back, constraints in level-set topology, exact (non-linearised) feature preservation for large
+  rotations, curves detected from CAD edges.
+
 **Export to other solvers (`fem/export_deck.py`):** `GET /api/design/solver/<run_id>/export?format=inp|bdf` → Abaqus /
 CalculiX deck or Nastran SOL 101 bulk data of a linear static isotropic structural run (other physics / materials /
 time / non-exportable keys → 422 `ExportError`; adaptive runs → 422). The mesh is rebuilt from `solver_config`
