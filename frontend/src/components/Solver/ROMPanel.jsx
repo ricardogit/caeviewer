@@ -9,11 +9,13 @@ import {
 import { Build, Bolt } from '@mui/icons-material';
 import useROMStore from '../../stores/romStore';
 import ROMExplorer from './ROMExplorer';
+import { useWorkflow } from '../Workspace/WorkflowGate';
 
 const label = { color: '#bbb', fontSize: 12 };
 const inputSx = { inputProps: { style: { color: '#fff', fontSize: 12 } }, InputLabelProps: { style: { color: '#888' } } };
 
 export default function ROMPanel({ graphId }) {
+  const wf = useWorkflow('rom');                 // FASE 11.15: launch only compatible studies
   const {
     candidates, space, buildSettings, building, buildError, roms, activeROM, loadingROM,
     loadCandidates, toggleParam, setRange, setBuildSetting, build, listROMs, openExplorer,
@@ -62,7 +64,7 @@ export default function ROMPanel({ graphId }) {
         <TextField size="small" type="number" label="Puntos de validación" value={buildSettings.n_test} disabled={!!building}
           onChange={(e) => setBuildSetting('n_test', parseInt(e.target.value, 10) || 0)} {...inputSx} />
       </Box>
-      <Button variant="contained" startIcon={<Build />} disabled={!graphId || !!building || nVar === 0}
+      <Button variant="contained" startIcon={<Build />} disabled={!graphId || !!building || nVar === 0 || !wf.ok}
         onClick={() => build(graphId)} sx={{ bgcolor: '#e65100', '&:hover': { bgcolor: '#ef6c00' } }}>
         Construir ROM ({nVar} parámetro{nVar === 1 ? '' : 's'})
       </Button>

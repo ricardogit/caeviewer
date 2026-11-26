@@ -176,9 +176,10 @@ const useDesignStore = create(
         }
       },
 
+      // → {ok: true} | {ok: false, error, fields} (FASE 11.15: 422 input_schema lists the offending fields)
       updateNode: async (nodeId, updates) => {
         const graphId = get().activeGraphId;
-        if (!graphId) return;
+        if (!graphId) return { ok: false, error: 'Sin estudio activo' };
         try {
           await axios.put(`${BASE}/${graphId}/nodes/${nodeId}`, updates);
           set(s => ({
@@ -191,8 +192,12 @@ const useDesignStore = create(
               ),
             },
           }));
+          return { ok: true };
         } catch (e) {
-          set({ error: e.response?.data?.error || e.message });
+          const d = e.response?.data || {};
+          if (d.kind === 'input_schema') return { ok: false, error: d.error, fields: d.fields || [] };
+          set({ error: d.error || e.message });
+          return { ok: false, error: d.error || e.message };
         }
       },
 

@@ -1132,6 +1132,47 @@ The study (DesignGraph) is the context of the whole UI; tools are modes around i
   (tip deflection −0.64 % vs Timoshenko, closed surface) → SPA bundle; deletes its study. ~3 s.
   Tests: `components/Workspace/Workspace.test.jsx`.
 
+## Unified Input Validation (FASE 11.15)
+
+`app/design/services/inputs/`: one mechanism for everything the user enters, so no workflow receives data it
+cannot handle. **Three layers:**
+- `schema.py` — declarative rules per node type (`SCHEMA`: MATERIAL / BC / LOAD / CONNECTOR / ANALYSIS by their
+  discriminator `model_type` / `bc_type` / `load_type` / `connector_type` / `analysis_type`, plus GEOMETRY, SPECIES,
+  OPTIMIZATION): type number | integer | enum | bool | vec3 | list, bounds gt/ge/lt/le, enum values, `required`,
+  cross rules (f_end > f_start, t_unload < t_end, α_T ≤ α_L…). `validate(type, props, mode)`: mode `save` (types,
+  ranges, cross rules) or `complete` (+ required: a node can be saved half filled). Absent = missing / None / '';
+  numbers may be numeric strings, parsed strictly (`_NUM_RE`: no '1_000', 'inf', '1,5'). **A rule never rejects what
+  `graph_to_solver_spec` + the kernel solve correctly** (0 false positives on every saved node; keys without a rule are
+  free). Served at `GET /api/design/graph/input-schema` and evaluated in the browser by `frontend/src/utils/
+  inputRules.js` (same rules and messages; error order may differ: Flask sorts JSON keys). **Parity fixture** `tests/fixtures/
+  input_rules_cases.json` = schema + hand cases + `fixture.generated()` (every bad value of every field of every
+  variant, every missing required field, every broken cross rule: ~1080) with the Python errors; regenerate with
+  `python -m app.design.services.inputs.fixture` after changing the schema (`test_fixture_is_current` fails
+  otherwise); `inputRules.test.js` must give the same errors.
+- `compat.py` — workflow compatibility matrix on the solver spec: `check(spec, workflow)` → [{kind, message}] for
+  run | adaptive | topology | rom | uncertainty | export | env_scenarios; `matrix(spec)` for the preflight
+  (`workflows`). Holds the rules that lived in `prepare_spec` (same kinds: physics_ / nonlinear_ / connections_ /
+  dynamic_ / anisotropic_unsupported) plus what used to fail only in the worker: prescribed u ≠ 0 in topology / ROM /
+  uncertainty, gravity in topology, no load or support, fluid on T4, dynamic + thermal / non-linear material / ρ = 0,
+  connections with thermal / non-linear / time; export = `export_deck.check_spec`. Every rule mirrors an error the
+  tool raises later (or a silently wrong model: J2 in SIMP would optimise the elastic D).
+- `guard.py` — node POST / PUT → `node_error_response` (mode save) → 422 `input_schema` + `fields`; `prepare_spec(…,
+  workflow=)` → `study_issues` (all nodes, mode complete; 422 `input_schema` + `issues`) before building the spec, then
+  `compat.check` on the merged spec (422 with the matrix kind + `reasons`); `_create_and_enqueue` → `assert_compatible`
+  (`IncompatibleStudy`, app error handler → 422): nothing reaches the queue without the rules. Preflight issues include
+  the schema issues (`ready` false). `flask inputs audit` lists saved nodes that break the schema.
+- Frontend: `NodePanel` evaluates the schema as you type (error list + Guardar disabled; «Para simular falta: …»
+  for required fields; a server 422 keeps the edits), `designStore.updateNode` returns {ok, error, fields};
+  `Workspace/WorkflowGate.jsx` (`useWorkflow(wf)`, `WorkflowNotice`) disables Simular / h-Refinar and the launch
+  buttons of Topología / ROM / Incertidumbre with the matrix reasons (tests `InputValidation.test.jsx`).
+- Hito `python validate_inputs.py [--server …]`: every generated bad value rejected on its field (MATERIAL 692, BC 107,
+  LOAD 91, CONNECTOR 80, ANALYSIS 68…), fixture current; each matrix rule fires and the real tool (kernel, SIMP, POD
+  builder, export) fails on the same study, while the compatible beam passes all of them and the plain run still
+  solves the studies the tools refuse; server: 1025 invalid nodes → 422 with the field, none saved, topology / run /
+  adaptive refused with the matrix kind / missing μ, no job enqueued. Tests `tests/test_inputs.py`.
+- Not covered by the node schema: importers (CSV / Excel / geodata keep their own row checks), tool settings
+  (`SIMPSettings`, `ROMSettings`, … validate themselves), GEOMETRY domain / CAD selections.
+
 ## Continuous Validation (FASE 8)
 
 `app/design/services/validation/` + API `/api/design/validation` (`validation_routes.py`). Experiments live in

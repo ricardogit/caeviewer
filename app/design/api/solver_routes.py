@@ -55,14 +55,19 @@ MATERIAL_LABELS = {
 
 
 def prepare_spec(graph_id: str, data: dict, adjust=None, full_kernel: bool = False,
-                 isotropic_only: bool = False):
+                 isotropic_only: bool = False, workflow: str = None):
     """Merge the graph's solver spec under the request body, validate tier and check tier
     limits (413) before anything is enqueued. ``adjust(data)`` runs before the size check
     (e.g. topology forces linear elements). Returns (spec, None) or (None, (response, code)).
     Topology / ROM / uncertainty are linear-elastic structural only: thermal or elastoplastic
     studies get a clear 422 (``full_kernel=True`` only for the plain run).
+    FASE 11.15: the study's nodes are checked against the input schema (422 ``input_schema``) and the merged
+    spec against the workflow compatibility matrix (``inputs.compat``) before anything is enqueued.
     """
     from app.design.services.graph_to_solver_spec import graph_to_solver_spec
+    from app.design.services.inputs import guard
+    if workflow is None:
+        workflow = 'run' if full_kernel else 'rom' if isotropic_only else 'adaptive'
     # Validate tier if provided
     if 'tier' in data:
         try:
@@ -76,6 +81,9 @@ def prepare_spec(graph_id: str, data: dict, adjust=None, full_kernel: bool = Fal
     # Read spec from graph if needed (request body values have priority)
     if 'material' not in data or 'bcs' not in data or 'loads' not in data:
         from app.design.services.graph_to_solver_spec import GraphSpecError
+        bad = guard.study_error_response(graph_id)
+        if bad:
+            return None, (jsonify(bad[0]), bad[1])
         try:
             graph_spec = graph_to_solver_spec(graph_id)
         except GraphSpecError as e:
@@ -89,26 +97,9 @@ def prepare_spec(graph_id: str, data: dict, adjust=None, full_kernel: bool = Fal
                 continue        # the body chose its own mesh; don't mix in the graph's
             data.setdefault(k, v)
 
-    if not full_kernel and 'thermal' in (data.get('physics') or []):
-        return None, (jsonify({'error': 'Esta herramienta solo admite estudios estructurales; el estudio '
-                                        'tiene condiciones térmicas (usa Simular).',
-                               'kind': 'physics_unsupported', 'physics': data.get('physics')}), 422)
-    if not full_kernel and (data.get('material') or {}).get('type') in NONLINEAR_MATERIALS:
-        return None, (jsonify({'error': 'Esta herramienta solo admite material elástico lineal; el estudio '
-                                        'usa un material no lineal (usa Simular).',
-                               'kind': 'nonlinear_unsupported'}), 422)
-    from app.design.services.fem.connectors import has_connections
-    if not full_kernel and has_connections(data):
-        return None, (jsonify({'error': 'Esta herramienta aún no admite uniones (tie, acoplamientos, muelles, '
-                                        'tornillos): usa Simular.', 'kind': 'connections_unsupported'}), 422)
-    if not full_kernel and (data.get('analysis') or {}).get('type') in ('modal', 'harmonic', 'transient'):
-        return None, (jsonify({'error': 'Esta herramienta trabaja sobre el estudio estático: el análisis dinámico '
-                                        '(modal / armónico / transitorio) solo se ejecuta con Simular.',
-                               'kind': 'dynamic_unsupported'}), 422)
-    if isotropic_only and (data.get('material') or {}).get('type', 'linear_elastic_isotropic') not in (
-            'linear_elastic_isotropic', 'thermoelastic'):
-        return None, (jsonify({'error': 'Esta herramienta (ROM / incertidumbre) parametriza E y ν: solo admite '
-                                        'material elástico isótropo.', 'kind': 'anisotropic_unsupported'}), 422)
+    bad = guard.workflow_error_response(data, workflow)     # FASE 11.15 compatibility matrix
+    if bad:
+        return None, (jsonify({**bad[0], 'physics': data.get('physics')}), bad[1])
     if adjust:
         adjust(data)
         adjust = None
@@ -225,6 +216,8 @@ def _create_and_enqueue(graph, spec: dict, purpose: str = 'run', parent=None):
     from app.design.services.traceability.hasher import fingerprint, parameter_delta, provenance
     from app.jobs import enqueue
 
+    from app.design.services.inputs.guard import assert_compatible
+    assert_compatible(spec, purpose)          # FASE 11.15: last check before the queue (IncompatibleStudy → 422)
     fp = fingerprint(spec)
     if parent is None and purpose in ('run', 'topology', 'rom', 'uncertainty', 'adaptive'):
         # the previous finished run of this version, else of the earlier versions (FASE 9 tree)
@@ -1000,14 +993,16 @@ def preflight(graph_id):
         g = None
     if g is None:
         return jsonify({'error': 'Graph not found'}), 404
-    issues = DesignGraphService().validate_completeness(graph_id)
+    from app.design.services.inputs import compat, guard
+    issues = DesignGraphService().validate_completeness(graph_id) + guard.study_issues(graph_id)
     out = {'graph_id': graph_id, 'name': g.name, 'version': g.version, 'status': g.status,
            'issues': issues, 'ready': not any(i['severity'] == 'error' for i in issues),
            'physics': ['structural'], 'physics_label': 'Estructural 3D (elástico lineal)',
            'size': None, 'tier_declared': None, 'tier_needed': None, 'tier_ok': None,
-           'confidence': None, 'latest_run': None}
+           'confidence': None, 'latest_run': None, 'workflows': None}
     try:
         spec = graph_to_solver_spec(graph_id)
+        out['workflows'] = compat.matrix(spec)                     # FASE 11.15: what each tool can take
         out['physics'] = sorted(spec.get('physics') or ['structural'])
         out['physics_label'] = PHYSICS_LABELS.get(tuple(out['physics']), ' + '.join(out['physics']))
         mtype = (spec.get('material') or {}).get('type')

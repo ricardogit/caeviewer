@@ -602,11 +602,9 @@ def _launch_uncertainty(graph_id: str, body: dict, material=None):
         return jsonify({'error': 'Graph not found'}), 404
     keys = ('distributions', 'n_samples', 'confidence', 'seed', 'failure', 'method', 'rom_id')
     data = {k: v for k, v in body.items() if k not in keys}
-    data, err = prepare_spec(graph_id, data, isotropic_only=True)
+    data, err = prepare_spec(graph_id, data, isotropic_only=True, workflow='uncertainty')
     if err:
         return err
-    if not data.get('loads') or not data.get('bcs'):
-        return jsonify({'error': 'El estudio necesita al menos una restricción y una carga.', 'kind': 'graph_spec'}), 422
     available = {p['key']: p for p in describe_parameters(data)}
     dists = {}
     for k, d in (body.get('distributions') or {}).items():

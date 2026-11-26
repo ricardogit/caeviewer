@@ -74,10 +74,11 @@ def shapefile_zip_land(crs: str = 'EPSG:25829') -> bytes:
     w.close()
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, 'w') as z:
-        z.writestr('costa.shp', shp.getvalue())
-        z.writestr('costa.shx', shx.getvalue())
-        z.writestr('costa.dbf', dbf.getvalue())
-        z.writestr('costa.prj', CRS.from_user_input(crs).to_wkt(WktVersion.WKT1_ESRI))
+        # fixed timestamps: identical bytes on every call (the API deduplicates by sha256; ZIP's 2 s clock made
+        # two calls straddling a tick differ)
+        for name, data in (('costa.shp', shp.getvalue()), ('costa.shx', shx.getvalue()), ('costa.dbf', dbf.getvalue()),
+                           ('costa.prj', CRS.from_user_input(crs).to_wkt(WktVersion.WKT1_ESRI))):
+            z.writestr(zipfile.ZipInfo(name, date_time=(2020, 1, 1, 0, 0, 0)), data)
     return buf.getvalue()
 
 

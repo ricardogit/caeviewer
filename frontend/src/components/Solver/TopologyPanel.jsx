@@ -16,6 +16,7 @@ import { LineChart, Line, XAxis, YAxis, Tooltip as RTooltip, ResponsiveContainer
 
 import useTopologyStore from '../../stores/topologyStore';
 import DensityField from './DensityField';
+import { useWorkflow } from '../Workspace/WorkflowGate';
 
 const API = '/api/design/topology';
 const label = { color: '#bbb', fontSize: 12 };
@@ -100,6 +101,7 @@ function ViewerDialog({ open, onClose }) {
 }
 
 export default function TopologyPanel({ graphId }) {
+  const wf = useWorkflow('topology');                 // FASE 11.15: launch only compatible studies
   const {
     settings, setSetting, status, stage, history, maxIter, summary, meta, error,
     start, cancel, clearError, runId,
@@ -207,7 +209,7 @@ export default function TopologyPanel({ graphId }) {
       )}
 
       {!running ? (
-        <Button variant="contained" startIcon={<PlayArrow />} disabled={!graphId} onClick={() => start(graphId)}
+        <Button variant="contained" startIcon={<PlayArrow />} disabled={!graphId || !wf.ok} onClick={() => start(graphId)}
           sx={{ bgcolor: '#6a1b9a', '&:hover': { bgcolor: '#7b1fa2' } }}>
           Optimizar topología
         </Button>

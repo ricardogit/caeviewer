@@ -19,6 +19,7 @@ import ConvergenceMonitor from './ConvergenceMonitor';
 import AdaptiveMonitor from './AdaptiveMonitor';
 import SimHistory from './SimHistory';
 import TopologyPanel from './TopologyPanel';
+import { useWorkflow, workflowReason, WorkflowNotice } from '../Workspace/WorkflowGate';
 import ROMPanel from './ROMPanel';
 import UncertaintyPanel from './UncertaintyPanel';
 import ValidationPanel from '../Validation/ValidationPanel';
@@ -66,6 +67,8 @@ export default function SolverPanel({ onClose }) {
   }, [runStatus, activeGraphId, loadPreflight]);
 
   const isRunning = runStatus === 'running' || runStatus === 'queued';
+  const wfRun = useWorkflow('run');               // FASE 11.15 compatibility matrix (preflight)
+  const wfAdaptive = useWorkflow('adaptive');
 
   const handleStart = async () => {
     if (!activeGraphId) return;
@@ -150,6 +153,9 @@ export default function SolverPanel({ onClose }) {
           )}
         </ToggleButtonGroup>
 
+        {['topology', 'rom', 'uncertainty', 'env'].includes(mode) && (
+          <WorkflowNotice wf={mode === 'env' ? 'env_scenarios' : mode} />
+        )}
         {mode === 'topology' && <TopologyPanel graphId={activeGraphId} />}
         {mode === 'rom' && <ROMPanel graphId={activeGraphId} />}
         {mode === 'uncertainty' && <UncertaintyPanel graphId={activeGraphId} />}
@@ -205,27 +211,30 @@ export default function SolverPanel({ onClose }) {
               </AccordionDetails>
             </Accordion>
 
+            <WorkflowNotice wf="run" />
             <Box sx={{ display: 'flex', gap: 1 }}>
               <Button
                 variant="contained" fullWidth
                 startIcon={isRunning ? <Stop /> : <PlayArrow />}
                 onClick={isRunning ? cancelRun : handleStart}
-                disabled={!activeGraphId || runStatus === 'queued'}
+                disabled={!activeGraphId || runStatus === 'queued' || (!isRunning && !wfRun.ok)}
                 color={isRunning ? 'error' : 'primary'}
                 sx={{ fontWeight: 700, flex: 1 }}
               >
                 {isRunning ? 'Cancelar' : 'Simular'}
               </Button>
-              <Tooltip title="FASE 3: resolver, estimar el error (ZZ/SPR) y refinar donde hace falta hasta el error objetivo">
+              <Tooltip title={workflowReason(wfAdaptive) || 'FASE 3: resolver, estimar el error (ZZ/SPR) y refinar donde hace falta hasta el error objetivo'}>
+                <span style={{ flex: 1, display: 'flex' }}>
                 <Button
                   variant="outlined" fullWidth
                   startIcon={<Warning sx={{ fontSize: 16 }} />}
                   onClick={() => activeGraphId && startAdaptiveRun(activeGraphId)}
-                  disabled={!activeGraphId || isRunning || runStatus === 'queued'}
+                  disabled={!activeGraphId || isRunning || runStatus === 'queued' || !wfAdaptive.ok}
                   sx={{ fontWeight: 700, flex: 1, color: '#ff9800', borderColor: '#ff9800', fontSize: 11 }}
                 >
                   h-Refinar
                 </Button>
+                </span>
               </Tooltip>
             </Box>
             <Box sx={{ display: 'flex', gap: 1, alignItems: 'center' }}>

@@ -78,11 +78,9 @@ def build_rom(graph_id):
     except (ROMError, TypeError, ValueError) as e:
         return jsonify({'error': str(e), 'kind': 'settings'}), 422
     data = {k: v for k, v in body.items() if k not in keys and k != 'parameter_space'}
-    data, err = prepare_spec(graph_id, data, isotropic_only=True)
+    data, err = prepare_spec(graph_id, data, isotropic_only=True, workflow='rom')
     if err:
         return err
-    if not data.get('loads') or not data.get('bcs'):
-        return jsonify({'error': 'El estudio necesita al menos una restricción y una carga.', 'kind': 'graph_spec'}), 422
     available = {p['key']: p for p in describe_parameters(data)}
     space = body.get('parameter_space') or {k: p['default_range'] for k, p in available.items() if p['default_on']}
     unknown = [k for k in space if k not in available]

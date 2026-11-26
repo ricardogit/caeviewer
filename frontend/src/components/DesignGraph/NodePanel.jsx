@@ -2,11 +2,12 @@
  * NodePanel — right-side property panel for the selected design node.
  * Shows type-specific form fields and updates node via API.
  */
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   Box, Typography, TextField, Select, MenuItem, FormControl, InputLabel,
-  Divider, IconButton, Chip, Button, Slider, Tooltip,
+  Divider, IconButton, Chip, Button, Slider, Tooltip, Alert,
 } from '@mui/material';
+import { errorText, getInputSchema, loadInputSchema, validateNode } from '../../utils/inputRules';
 import { Close, Delete, LibraryBooks } from '@mui/icons-material';
 import MaterialEditor from '../Material/MaterialEditor';
 import useDesignStore, { useStudy } from '../../stores/designStore';
@@ -110,6 +111,16 @@ export default function NodePanel({ node, graphId, onClose }) {
   const nodeType = node.data.node_type;
   const color = NODE_COLORS[nodeType] || '#888';
   const studyGeometryId = useStudyGeometryId();
+  // FASE 11.15: the node input schema (types, ranges, units, required, cross rules) evaluated as you type
+  const [schema, setSchema] = useState(getInputSchema);
+  const [serverErrors, setServerErrors] = useState(null);
+  useEffect(() => {
+    if (!schema) loadInputSchema().then(s => { if (s) setSchema(s); });
+  }, [schema]);
+  const fieldErrors = useMemo(() => (schema ? validateNode(schema, nodeType, props, 'save') : []),
+    [schema, nodeType, props]);
+  const missing = useMemo(() => (schema ? validateNode(schema, nodeType, props, 'complete')
+    .filter(e => e.message === 'es obligatorio') : []), [schema, nodeType, props]);
 
   // Reset when selection changes
   useEffect(() => {
@@ -117,20 +128,26 @@ export default function NodePanel({ node, graphId, onClose }) {
     setProps(node.data.properties || {});
     setLevel(node.data.level || 0);
     setDirty(false);
+    setServerErrors(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- reset the form only when another node is selected, not on every edit
   }, [node.id]);
 
   const setProp = (key, value) => {
     setProps(p => ({ ...p, [key]: value }));
     setDirty(true);
+    setServerErrors(null);
   };
 
-  const handleSave = () => {
+  const handleSave = async () => {
     const updates = { label, level, properties: props };
     if (nodeType === 'GEOMETRY' && props.tier != null) {
       updates.tier = props.tier;
     }
-    updateNode(node.id, updates);
+    const r = await updateNode(node.id, updates);
+    if (r && r.ok === false) {
+      setServerErrors(r.fields?.length ? r.fields : [{ key: '', label: '', message: r.error }]);
+      return;                                     // keep the edits: nothing was saved
+    }
     setDirty(false);
   };
 
@@ -832,10 +849,20 @@ export default function NodePanel({ node, graphId, onClose }) {
 
       {/* Save button */}
       {(nodeType !== 'RESULT' || dirty) && (
-        <Box sx={{ p: 1.5, borderTop: '1px solid #333' }}>
+        <Box sx={{ p: 1.5, borderTop: '1px solid #333', display: 'flex', flexDirection: 'column', gap: 1 }}>
+          {(serverErrors || fieldErrors).length > 0 && (
+            <Alert severity="error" data-testid="node-input-errors" sx={{ py: 0, fontSize: 12 }}>
+              {(serverErrors || fieldErrors).map(e => <div key={e.key + e.message}>{e.label ? errorText(e) : e.message}</div>)}
+            </Alert>
+          )}
+          {!fieldErrors.length && !serverErrors && missing.length > 0 && (
+            <Alert severity="info" data-testid="node-input-missing" sx={{ py: 0, fontSize: 12 }}>
+              Para simular falta: {missing.map(e => e.label).join(', ')}
+            </Alert>
+          )}
           <Button
             variant="contained" fullWidth size="small"
-            disabled={!dirty}
+            disabled={!dirty || fieldErrors.length > 0}
             onClick={handleSave}
             sx={{ bgcolor: color, '&:hover': { bgcolor: `${color}cc` }, color: '#000', fontWeight: 700 }}
           >

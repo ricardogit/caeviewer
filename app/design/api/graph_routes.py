@@ -172,6 +172,16 @@ def diff_versions(graph_id):
         return jsonify({'error': str(e)}), 422
 
 
+# ── Input schema (FASE 11.15) ────────────────────────────────────────────────
+
+@bp.route('/input-schema', methods=['GET'])
+def input_schema():
+    """Field rules per node type (types, ranges, enums, required, cross rules) and the workflow list; the
+    frontend evaluates them with utils/inputRules.js (same semantics as inputs/schema.py)."""
+    from app.design.services.inputs import compat, schema
+    return jsonify({**schema.schema_json(), 'workflows': compat.WORKFLOWS}), 200
+
+
 # ── Nodes ─────────────────────────────────────────────────────────────────────
 
 @bp.route('/<string:graph_id>/nodes', methods=['POST'])
@@ -187,6 +197,10 @@ def add_node(graph_id):
         return jsonify({'error': f'node_type must be one of {sorted(VALID_NODE_TYPES)}'}), 400
     if not label:
         return jsonify({'error': 'label is required'}), 400
+    from app.design.services.inputs.guard import node_error_response
+    bad = node_error_response(node_type, label, data.get('properties'))
+    if bad:
+        return jsonify(bad[0]), bad[1]
 
     try:
         node = _svc.add_node(
@@ -216,6 +230,14 @@ def add_node(graph_id):
 @bp.route('/<string:graph_id>/nodes/<string:node_id>', methods=['PUT'])
 def update_node(graph_id, node_id):
     data = request.get_json(silent=True) or {}
+    if data.get('properties') is not None:                 # FASE 11.15: types / ranges before saving
+        from app.design.models.graph import DesignNode
+        from app.design.services.inputs.guard import node_error_response
+        cur = DesignNode.query.filter_by(id=node_id, graph_id=graph_id).first()
+        if cur is not None:
+            bad = node_error_response(cur.node_type, data.get('label') or cur.label, data['properties'])
+            if bad:
+                return jsonify(bad[0]), bad[1]
     try:
         node = _svc.update_node(graph_id, node_id, data)
     except ValueError as exc:

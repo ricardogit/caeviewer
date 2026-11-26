@@ -1505,6 +1505,16 @@ herramientas) pasa por un único mecanismo, para que ningún flujo reciba datos 
 - Hito: recorrer el esquema generando valores fuera de rango / combinaciones incompatibles para cada nodo y
   herramienta → todos rechazados en la UI y en la API con el mismo mensaje, ninguno llega al kernel.
 
+**Estado (2026-11-25): hecho** (`app/design/services/inputs/`, `utils/inputRules.js`, `validate_inputs.py`). Esquema
+por nodo servido en `/api/design/graph/input-schema` y evaluado al teclear (Guardar desactivado con la lista de
+errores); matriz de compatibilidad en el preflight (`workflows`) que desactiva Simular / h-Refinar / Topología / ROM /
+Incertidumbre con el motivo; guardia en el guardado de nodos, en `prepare_spec` y en `_create_and_enqueue`. Hito:
+~1080 valores inválidos generados rechazados en su campo (UI = API, fixture de paridad), cada regla de la matriz
+replica el error real de su herramienta, 1025 nodos inválidos → 422 por la API y ningún trabajo encolado. En vez de
+una migración, `flask inputs audit` y el preflight señalan los nodos guardados con datos inválidos (0 en la base
+actual). Pendiente: llevar las mismas reglas a los importadores (CSV / Excel / geodatos) y a los ajustes de
+herramienta, y que `graph_to_solver_spec` deje de repetir a mano las comprobaciones de rango que ya cubre el esquema.
+
 ### 11.12 Fuera de alcance
 
 Choque explícito, zona afectada térmicamente en soldaduras, chapas soldadas a medida, conversión ICE → EV,

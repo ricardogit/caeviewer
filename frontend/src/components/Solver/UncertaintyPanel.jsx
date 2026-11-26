@@ -14,6 +14,7 @@ import {
 } from 'recharts';
 import useUncertaintyStore from '../../stores/uncertaintyStore';
 import UncertaintyBand from './UncertaintyBand';
+import { useWorkflow } from '../Workspace/WorkflowGate';
 
 const label = { color: '#bbb', fontSize: 12 };
 const tf = { inputProps: { style: { color: '#fff', fontSize: 12 } }, InputLabelProps: { style: { color: '#888' } } };
@@ -119,6 +120,7 @@ function Results({ result, onBand }) {
 }
 
 export default function UncertaintyPanel({ graphId }) {
+  const wf = useWorkflow('uncertainty');                 // FASE 11.15: launch only compatible studies
   const {
     setup, vars, failure, settings, running, runError, runs, result,
     loadSetup, setVar, setFailure, setSetting, run, listRuns, loadResult, loadSurface,
@@ -217,7 +219,7 @@ export default function UncertaintyPanel({ graphId }) {
           Cada muestra es una simulación completa: para modelos CAD grandes construye antes un ROM (pestaña ROM).
         </Typography>
       )}
-      <Button variant="contained" startIcon={<Casino />} disabled={!graphId || !!running || nOn === 0}
+      <Button variant="contained" startIcon={<Casino />} disabled={!graphId || !!running || nOn === 0 || !wf.ok}
         onClick={() => run(graphId)} sx={{ bgcolor: '#6a1b9a', '&:hover': { bgcolor: '#7b1fa2' } }}>
         Propagar incertidumbre ({nOn} variable{nOn === 1 ? '' : 's'})
       </Button>

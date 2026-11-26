@@ -52,7 +52,7 @@ def _rom(run):
 
 def _study_spec(graph_id):
     from app.design.api.solver_routes import prepare_spec
-    spec, err = prepare_spec(graph_id, {}, full_kernel=True)
+    spec, err = prepare_spec(graph_id, {}, full_kernel=True, workflow='env_scenarios')
     if err:
         return None, err
     if (spec.get('material') or {}).get('type') != 'shallow_water':

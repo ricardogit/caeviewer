@@ -123,15 +123,9 @@ def _launch(graph_id, method):
             mp['mesh_size'] = float(body['mesh_size_mm'])
         d['mesh_params'] = mp
 
-    data, err = prepare_spec(graph_id, data, adjust=adjust)
+    data, err = prepare_spec(graph_id, data, adjust=adjust, workflow='topology')   # FASE 11.15 compat matrix
     if err:
         return err
-    if any('gravity' in ld for ld in data.get('loads', [])):
-        return jsonify({'error': 'Quita la carga de gravedad: depende de la densidad y no está soportada '
-                                 'en optimización topológica.', 'kind': 'graph_spec'}), 422
-    if not data.get('loads') or not data.get('bcs'):
-        return jsonify({'error': 'El estudio necesita al menos una restricción y una carga.',
-                        'kind': 'graph_spec'}), 422
     data['topology'] = {**settings.to_dict(), 'method': method}
     data['graph_id'] = graph_id
     _save_settings_node(graph_id, settings.to_dict(), method)
