@@ -1364,6 +1364,160 @@ Estrategia por escala:
 
 ---
 
+## FASE 11 — Ingeniería de Producto: Dinámica, Exploración de Diseño, Ensamblajes y Gemelo Digital (añadida 2026-11-25)
+
+Origen: comparación con un preprocesador CAE comercial de referencia (DEP MeshWorks: mallado, uniones, morphing,
+parametrización, MDO, ROM, IA/ML, gemelo digital, automatización y postproceso; el folleto es comercial y sus cifras
+no están verificadas). Se adoptan **capacidades**, no su arquitectura: allí son módulos que editan un modelo FE
+suelto; aquí cada capacidad es una **transformación del DesignGraph** con hash (FASE 7), hito verificable con
+solución conocida, incertidumbre (FASE 6) y validación contra ensayo (FASE 8). El kernel propio va primero; los
+solvers externos sirven para contrastar (11.11). Estado de partida: ya existen el morphing RBF y el ROM geométrico, las
+uniones (tie mortar, RBE2/RBE3, muelles, tornillos con pretensado), el contacto con rozamiento, la reparación de
+malla, el límite por espesor, el ROM POD, la topología, Monte Carlo, la similitud de estudios y la exportación
+.inp / .bdf.
+
+### 11.1 Dinámica estructural (`app/design/services/fem/dynamics.py`)
+
+- **Modal**: K φ = ω² M φ con masa consistente T4/T10 (+ masas puntuales en puntos de referencia), `eigsh` en
+  shift-invert con σ por debajo del primer modo, n modos o banda de frecuencias; modos de sólido libre (6 modos
+  rígidos detectados y separados). Con uniones: T ᵀ M T igual que T ᵀ K T (connectors.py); con pretensado o carga
+  previa, rigidez geométrica (modal pretensado) como extensión. Resultados: frecuencias, formas modales
+  normalizadas a masa, masas efectivas y factores de participación por dirección, MAC entre runs / versiones.
+- **Respuesta armónica**: superposición modal con amortiguamiento modal / Rayleigh, y directa (K − ω²M + iωC) para
+  pocos puntos; FRF en puntos de control, campos complejos (amplitud / fase) en frecuencias elegidas.
+- **Transitorio lineal**: Newmark / HHT-α (reutiliza la infraestructura temporal de FASE 10.2 y el HDF5 por pasos).
+  Más adelante: respuesta a espectro (sísmica) y vibración aleatoria (PSD).
+- Grafo: estudio con `analysis: modal | harmonic | transient`, LOAD con `frequency_range` / historia temporal, BC
+  igual que en estática; ROM (FASE 5) modal = base reducida natural; FASE 8: correlación con ensayo modal (MAC,
+  frecuencias medidas) y recalibración de E / ρ / rigidez de uniones.
+- UI: lista de modos, animación de la forma modal, gráfica de FRF.
+
+### 11.2 Postproceso orientado a decisión
+
+- **Puntos calientes**: máximos locales de σvM (o del criterio activo) agrupados por región, con valor, cara CAD,
+  margen frente a σy / σadm y convergencia local (¿mejora con el refinado adaptativo de FASE 3?).
+- **Comparación de casos**: varias versiones / runs / casos de carga lado a lado, con cámara y escala de color
+  sincronizadas, y el campo diferencia cuando la malla coincide (mismo `mesh_hash`) o interpolado si no.
+- **Tablero por versión**: masa, desplazamiento máximo, tensión, margen, frecuencias, coste → semáforo frente a
+  objetivos declarados en el grafo (nodo REQUIREMENT o propiedades del nodo RESULT).
+- **Informe HTML autónomo** con la superficie 3D incrustada (binpack + Three.js en un solo archivo), sumario, hash
+  y procedencia; completa los informes Markdown / JSON-LD de FASE 7.
+- Gráficas atributo ↔ resultado sobre el historial del estudio (alimentan 11.3 y 11.8).
+
+### 11.3 Exploración y optimización de diseño (`app/design/services/explore/`)
+
+- Parámetros = los del grafo: material, cargas, morphs `geo_<i>`, diámetro y pretensado de tornillos, rigideces
+  de unión, y espesores cuando lleguen las láminas (11.7). Un único marco de parámetros para todas las físicas.
+- **DOE**: factorial, LHS, Sobol; índices de sensibilidad (Spearman ya existe en FASE 6; Sobol con el sustituto).
+- **Optimización**: con restricciones (SLSQP / COBYLA) y multiobjetivo (NSGA-II, frente de Pareto: masa frente a
+  rigidez o tensión); evaluación sobre ROM (FASE 5) o sustituto (11.8) con **verificación final por run completo**
+  del óptimo y de los puntos del frente.
+- Trazabilidad: cada punto evaluado completo es un run con `parameter_delta`; el óptimo se guarda como **nueva
+  versión** del estudio (árbol de versiones de FASE 9). Job `explore.doe` / `explore.optimize` en la cola.
+- Nodo OPTIMIZATION (hoy topología) ampliado: `method: doe | sizing | shape | pareto`, objetivos, restricciones,
+  rangos. La topología (FASE 4) produce la forma inicial y la optimización de forma (morph) la afina.
+
+### 11.4 Ensamblajes: uniones ampliadas (`fem/connectors.py`)
+
+- **Soldadura por puntos** (viga corta o bloque entre dos RBE3, diámetro de pepita), **cordón de soldadura**
+  (cadena de puntos a lo largo de una arista común) y **adhesivo** (capa de rigidez normal / tangencial por área
+  entre dos caras), con resultados de fuerza por unión.
+- **Tornillos automáticos**: agujeros coaxiales entre sólidos detectados en `geometry_entities` (caras
+  cilíndricas, eje, radio) → propuesta de tornillos (cabeza / tuerca = caras planas anulares), editable en el grafo.
+- **Tornillo sólido con pretensado** (sección de pretensado en el vástago mallado: pendiente en FASE 2).
+- **Contacto automático de ensamblaje** completo (todas las parejas de cuerpos, ya en `touching_pairs`) con
+  revisión en UI; parámetros de unión como parámetros de 11.3.
+
+### 11.5 Morphing ampliado (`fem/morph.py`)
+
+- Deformación libre por **caja de control** (FFD, Bernstein) y por curvas de rasgo, además de normal / traslación.
+- **Restricciones de rasgo**: conservar diámetros de agujero, rectitud, planitud, holguras entre piezas;
+  las uniones (puntos de referencia, tornillos, soldaduras) siguen al morph.
+- Morphing de ensamblajes con preservación de holguras de apilado; escritura de vuelta a CAD (pendiente).
+
+### 11.6 Gemelo digital de fabricación (`app/design/services/twin/`)
+
+- Escaneo (STL / nube de puntos) → **alineación** con la pieza nominal (rasgos + ICP robusto) → **mapa de
+  desviación nominal / real** sobre las caras CAD → **morph de la malla al escaneo** (RBF hacia la nube, con
+  restricciones de 11.5) → simulación «tal como se fabricó» y comparación de resultados con la nominal.
+- **Compensación de deformación** (alabeo, recuperación elástica): forma inversa iterativa con el morph.
+- Entra como un nodo GEOMETRY derivado (escaneo hasheado por contenido) y se cruza con FASE 8 (los sensores de
+  ensayo y el escaneo son datos medidos del mismo gemelo).
+
+### 11.7 Malla de nueva generación
+
+- Eliminación de **slivers** (pendiente conocido); **plantillas de tamaño por tipo de rasgo** (redondeos,
+  agujeros, chaflanes) a partir de las caras CAD; mallado por lotes de ensamblajes completos.
+- **Láminas**: elemento MITC (triángulo de 3 / 6 nodos, 6 GDL), **superficie media** de piezas de pared delgada y
+  **espesor como parámetro** (gauge) — chapa, plásticos, fundición fina; acople lámina–sólido por RBE / tie.
+- Hexaedros: no prioritario (T10 + adaptatividad cubren la precisión); revisar si llegan casos de contacto o
+  plasticidad que lo pidan.
+
+### 11.8 Modelos sustitutos con aprendizaje (`app/design/services/learn/`)
+
+- Entrenados con el **historial de runs** del estudio y de estudios similares (embedding de FASE 8): procesos
+  gaussianos / kriging sobre resultados escalares con su incertidumbre; POD + regresión de campos (ROM **no
+  intrusivo**, válido también para física no lineal, donde el POD-Galerkin de FASE 5 no llega).
+- Generación de datos por DOE (11.3) cuando faltan; el sustituto declara su dominio de validez y error de
+  validación cruzada, y **nunca sustituye al run** sin verificación (mismo principio que el ROM).
+- Más adelante: redes sobre la malla (GNN) para campos en geometrías distintas.
+
+### 11.9 Reducción estructural y modelos conceptuales
+
+- **Superelementos**: condensación estática (Guyan) y Craig-Bampton de componentes repetidos o fijos, con
+  interfaz en puntos de referencia / caras de unión; reutilizables entre estudios (hash del componente).
+- **Modelos conceptuales sin CAD**: pórticos de vigas Timoshenko (elemento de los tornillos) con biblioteca de
+  secciones, uniones rígidas / flexibles y paso a sólido cuando el concepto madura (GEOMETRY `shape: 'frame'`).
+
+### 11.10 Automatización de procesos
+
+- **Plantillas de estudio**: subgrafo parametrizado reutilizable («viga atornillada», «soporte con modal»),
+  instanciable sobre otra geometría con mapeo de caras; ejecución en lote sobre varias geometrías / variantes.
+- SDK Python ligero sobre la API REST (crear estudio, lanzar, esperar, leer resultados) para usuarios avanzados.
+
+### 11.11 Adaptadores externos (contraste)
+
+- **CalculiX** como solver ejecutable desde la cola (worker Docker, conda-forge): mazo .inp de la exportación,
+  lectura de `.frd` a campos del visor, entrada en `solver_catalog`; contraste automático kernel ↔ CalculiX en los
+  hitos. Después Code_Aster / Nastran (si hay licencia del usuario).
+
+### 11.12 Fuera de alcance
+
+Choque explícito, zona afectada térmicamente en soldaduras, chapas soldadas a medida, conversión ICE → EV,
+electroquímica de celdas de batería. Solo como adaptador externo si aparece la necesidad (térmica transitoria sí
+entra, como extensión de la FASE 2 térmica, si se aborda la batería).
+
+### 11.13 Orden de implementación
+
+1. 11.1 modal (+ masas efectivas, MAC) → armónica → transitorio lineal.
+2. 11.2 postproceso: puntos calientes, comparación sincronizada, informe HTML 3D, tablero.
+3. 11.11 CalculiX ejecutable (contraste de todas las fases estructurales).
+4. 11.3 DOE + optimización sobre ROM / runs, óptimo como versión.
+5. 11.4 uniones ampliadas y tornillos automáticos; 11.5 morphing ampliado.
+6. 11.6 gemelo digital (escaneo → desviación → as-built).
+7. 11.7 slivers y plantillas de tamaño; láminas y superficie media.
+8. 11.8 sustitutos con aprendizaje; 11.9 superelementos y pórticos; 11.10 plantillas de estudio y SDK.
+
+### 11.14 Hitos
+
+- Modal: viga en voladizo y biapoyada vs Euler–Bernoulli / Timoshenko (primeros 5 modos < 1 % con T10), placa
+  apoyada vs Navier, sólido libre con 6 modos rígidos ~0, suma de masas efectivas → masa total; MAC = 1 en
+  reproducción; contraste con CalculiX `*FREQUENCY`.
+- Armónica: oscilador de 1 GDL y viga con amortiguamiento exactos frente a la FRF analítica; transitorio:
+  Newmark de segundo orden en una viga con carga escalón.
+- Exploración: dimensionado de una viga a masa mínima con límite de flecha = óptimo analítico; frente de Pareto de
+  un problema de referencia (ZDT1) y de una viga (masa / flecha) verificado con runs completos.
+- Uniones: soldadura por puntos / adhesivo vs solución de junta solapada; tornillos automáticos detectan todos los
+  pares coaxiales de un ensamblaje de prueba.
+- Gemelo: pieza deformada sintéticamente con un campo conocido → desviación recuperada y resultado as-built igual
+  al de la malla deformada directamente.
+- Láminas: placa de Kirchhoff, techo de Scordelis–Lo y cilindro pinzado (benchmarks MacNeal–Harder).
+- Sustitutos: error de validación cruzada declarado frente al error real en puntos nuevos.
+- Superelementos: condensación estática = solución completa a precisión de máquina; Craig-Bampton frecuencias
+  < 1 % con los modos de interfaz.
+
+---
+
 ## Secuencia de implementación y dependencias entre fases
 
 ```
@@ -1378,6 +1532,7 @@ Semana 15-18:  FASE 7  → Trazabilidad (puede ir en paralelo con cualquier fase
 Semana 17-21:  FASE 8  → Validación (requiere FASE 6 + FASE 7)
 Semana 18-24:  FASE 9  → UI final (integración continua desde FASE 1)
 Tras FASE 9:   FASE 10 → Módulo ambiental: transporte, aguas someras, turbulencia, datos geográficos (orden en §10.9)
+Tras FASE 10:  FASE 11 → Ingeniería de producto: dinámica, exploración de diseño, uniones, gemelo digital (§11.13)
 ```
 
 ---
@@ -1397,6 +1552,7 @@ Tras FASE 9:   FASE 10 → Módulo ambiental: transporte, aguas someras, turbule
 | FASE 8 | Subir datos de un ensayo de tracción simple recalibra el módulo E con error < 2% |
 | FASE 9 | Flujo completo conceptual → grafo → simulación → resultado en UI unificada |
 | FASE 10 | Ogata–Banks < 1 % con masa < 1e-6; Thiem/Theis; rotura de presa y Thacker (secado/mojado); bahía con marea y emisario de punta a punta |
+| FASE 11 | Modos de viga/placa < 1 % vs teoría y = CalculiX; óptimo de dimensionado = analítico; as-built de pieza deformada sintética recuperado; Scordelis–Lo con láminas |
 
 ---
 
@@ -1448,3 +1604,7 @@ En frontend, `SolverPanel.jsx` muestra el tier estimado antes de lanzar y bloque
 | No trazabilidad ni reproducibilidad | FASE 7 (hash SHA-256 + versionado + JSON-LD) |
 | Sin aprendizaje de ensayos experimentales | FASE 8 (validación continua + recalibración automática) |
 | Sin simulación ambiental (contaminación marina, fluvial y de acuíferos) | FASE 10 (transporte ADR + aguas someras + turbulencia + datos geográficos) |
+| Solo estática: sin vibraciones ni respuesta dinámica | FASE 11.1 (modal, armónica, transitorio lineal) |
+| Variantes evaluadas a mano, sin DOE ni optimización paramétrica | FASE 11.3 (DOE, Pareto, óptimo como versión del estudio) |
+| Ensamblajes con uniones definidas a mano; sin láminas | FASE 11.4 + 11.7 (soldaduras, adhesivo, tornillos automáticos, láminas) |
+| Simulación de la pieza nominal, no de la fabricada | FASE 11.6 (gemelo digital: escaneo → desviación → as-built) |
