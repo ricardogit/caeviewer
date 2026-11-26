@@ -1500,6 +1500,21 @@ malla, el límite por espesor, el ROM POD, la topología, Monte Carlo, la simili
 - **Compensación de deformación** (alabeo, recuperación elástica): forma inversa iterativa con el morph.
 - Entra como un nodo GEOMETRY derivado (escaneo hasheado por contenido) y se cruza con FASE 8 (los sensores de
   ensayo y el escaneo son datos medidos del mismo gemelo).
+- **Estado (2026-11-26)**: hecho. Lectores STL / PLY / nubes XYZ-CSV; alineación por puntos de referencia o
+  automática (ejes principales + ICP punto-plano robusto, recortado y con Huber; caras de referencia «datum»; en
+  piezas simétricas, el giro más pequeño entre las poses empatadas); mapa de desviación con signo por cara (media, σ,
+  p95, cobertura, tolerancia, histograma) con las etiquetas de las caras CAD; la malla del estudio se lleva al
+  escaneo con el morph de 11.5 (campo prescrito en los nodos de contorno, componentes tangenciales completadas desde
+  aristas y esquinas, restricciones de rasgo) → versión del estudio «tal como se fabricó» con el campo `dev` en
+  Resultados, o forma compensada en espejo (nominal − desviación). Compensación por simulación: punto fijo
+  X ← X − ω(X + u(X) − X_nom) con reducción del paso, también con material hiperelástico, y STL de la forma
+  compensada. Escaneo en la tabla `twin_scans` (hash por contenido), job `twin.deviation`, API `/api/design/twin`,
+  panel «Gemelo». Hito `validate_twin.py`: pose recuperada a 0,2 µm (ruido 5 µm), +0,5 mm medido +0,4995, viga
+  fabricada 1 mm más alta = malla con la forma real (+1,2e-4; nominal +12,5 %), sensores FASE 8: error 12,8 % nominal
+  → 0,35 % tal como se fabricó, compensación lineal exacta (6e-10 m) y Neo-Hookean con flecha del 12 % en 9
+  iteraciones. Pendiente: visor 3-D de la nube alineada, alineación por rasgos (ajuste de cilindros y planos),
+  escritura de vuelta a CAD de la forma compensada, modelos de proceso propios (térmico / tensiones residuales de
+  fabricación aditiva) como fuente de la deformación a compensar.
 
 ### 11.7 Malla de nueva generación
 

@@ -29,6 +29,27 @@ const MORPH_CONSTRAINT = { hole: 'Agujero', flat: 'Planitud', straight: 'Rectitu
   clearance: 'Holguras' };
 
 /** One summary row per morph constraint with the deviation measured on the morphed mesh (FASE 11.5). */
+/** FASE 11.6: rows of a run on the as-built geometry (scan) or of a shape compensation. */
+export function twinRows(s) {
+  const out = [];
+  const ab = s.mesh?.as_built;
+  if (ab) {
+    const a = ab.alignment || {};
+    out.push(['Geometría tal como se fabricó', `${ab.factor === -1 ? 'forma compensada (espejo) · ' : ''}`
+      + `${(ab.n_points || 0).toLocaleString()} puntos, p95 |d| ${fmt((ab.p95_abs_m || 0) * 1e3)} mm, `
+      + `nodos con escaneo ${Math.round(100 * (ab.node_coverage || 0))} %`]);
+    out.push(['Alineación del escaneo', `${a.method || ''}, RMS ${fmt((a.rms_m || 0) * 1e3)} mm, `
+      + `giro ${fmt(a.rotation_deg || 0)}°${(a.datum || []).length ? `, referencia ${a.datum.join(', ')}` : ''}`]);
+    if ((ab.out_of_tolerance || []).length) out.push(['Fuera de tolerancia', ab.out_of_tolerance.join(', ')]);
+  }
+  const c = s.compensation;
+  if (c) {
+    out.push(['Compensación de forma', `${c.iterations} iteraciones, residuo / |u| ${Number(c.residual_ratio).toExponential(1)}`
+      + `${c.converged ? '' : ' (sin converger)'}, corrección máx. ${fmt(c.max_offset_m * 1e3)} mm`]);
+  }
+  return out;
+}
+
 export function morphConstraintRow(c) {
   const um = (v) => `${fmt(v * 1e6)} µm`;
   const name = `${MORPH_CONSTRAINT[c.kind] || c.kind} ${c.kind === 'clearance' ? '' : c.label}`.trim();
@@ -331,6 +352,7 @@ export function SummaryRows({ header }) {
       ...(s.mesh.morph.followed_points ? [['Uniones que siguen al morph',
         `${s.mesh.morph.followed_points} punto${s.mesh.morph.followed_points > 1 ? 's' : ''}`]] : []),
     ] : []),
+    ...twinRows(s),
     ...(s.connections ? connectionRows(s.connections) : []),
     ...(hasU ? [
       header?.material?.E1

@@ -78,6 +78,8 @@ def check_spec(spec: dict) -> None:
         raise ExportError('El material no tiene E y ν.')
     if spec.get('time'):
         raise ExportError('Los estudios transitorios no se exportan.')
+    if spec.get('as_built') or spec.get('compensation'):
+        raise ExportError('La geometría tal como se fabricó / compensada (escaneo, FASE 11.6) no se exporta todavía.')
     an = (spec.get('analysis') or {}).get('type')
     if an in ('harmonic', 'transient'):
         raise ExportError('Solo se exportan estudios estáticos y modales (el armónico / transitorio todavía no).')

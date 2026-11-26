@@ -25,6 +25,7 @@ import UncertaintyPanel from './UncertaintyPanel';
 import ValidationPanel from '../Validation/ValidationPanel';
 import EnvScenarioPanel from './EnvScenarioPanel';
 import ExplorePanel from './ExplorePanel';
+import TwinPanel from './TwinPanel';
 import useResultsStore from '../../stores/resultsStore';
 
 const STATUS_COLOR = {
@@ -150,6 +151,9 @@ export default function SolverPanel({ onClose }) {
           <ToggleButton value="validation" sx={{ fontSize: 11 }}>
             Validación
           </ToggleButton>
+          <ToggleButton value="twin" sx={{ fontSize: 11 }}>
+            Gemelo
+          </ToggleButton>
           {isWater && (
             <ToggleButton value="env" sx={{ fontSize: 11 }}>
               Ambiental
@@ -165,6 +169,7 @@ export default function SolverPanel({ onClose }) {
         {mode === 'uncertainty' && <UncertaintyPanel graphId={activeGraphId} />}
         {mode === 'explore' && <ExplorePanel graphId={activeGraphId} />}
         {mode === 'validation' && <ValidationPanel graphId={activeGraphId} />}
+        {mode === 'twin' && <TwinPanel graphId={activeGraphId} />}
         {mode === 'env' && activeGraphId && <EnvScenarioPanel graphId={activeGraphId} />}
 
         {/* ── Graph mode ───────────────────────────────────────────────── */}

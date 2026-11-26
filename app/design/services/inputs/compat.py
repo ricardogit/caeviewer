@@ -19,6 +19,7 @@ WORKFLOWS = {
     'uncertainty': 'Incertidumbre',
     'export': 'Exportar a Abaqus / CalculiX / Nastran',
     'env_scenarios': 'Escenarios de vertido',
+    'compensation': 'Compensación de forma',
 }
 
 LINEAR_TYPES = ('linear_elastic_isotropic', 'linear_elastic_orthotropic')
@@ -155,6 +156,18 @@ def check(spec: dict, workflow: str) -> list[dict]:
             out.append(_r('export_unsupported', str(e)))
         except Exception:                                          # export checks are best effort here
             pass
+        return out
+    if workflow == 'compensation':          # FASE 11.6: inverse manufacturing shape (twin/compensate.py)
+        if 'structural' not in phys or mt in FIELD_MATERIALS or spec.get('mesh_source') == 'domain_2d':
+            out.append(_r('physics_unsupported', 'La compensación de forma necesita un estudio estructural (la '
+                                                 'deformación del proceso es el desplazamiento).'))
+        if an:
+            out.append(_r('dynamic_unsupported', 'La compensación de forma es para estudios estáticos (quita el '
+                                                 'análisis modal / armónico / transitorio).'))
+        if any(c.get('kind') == 'solid_bolt' for c in spec.get('connectors') or []):
+            out.append(_r('connections_unsupported', 'La compensación necesita una malla fija: el tornillo sólido '
+                                                     'divide la malla (usa un tornillo viga).'))
+        out += _needs_loads_and_supports(spec)
         return out
     if workflow == 'env_scenarios':
         if mt != 'shallow_water':

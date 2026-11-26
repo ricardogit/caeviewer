@@ -135,3 +135,11 @@ def uncertainty_mc(ctx, payload):
     """FASE 6: Monte Carlo uncertainty propagation for a SimulationRun (purpose='uncertainty')."""
     from app.design.services.material.runner import run_uncertainty
     return run_uncertainty(ctx, payload['run_id'], payload['spec'])
+
+
+@handler('twin.deviation', queue='solve')
+def twin_deviation(ctx, payload):
+    """FASE 11.6: align a scan with the nominal study mesh and measure the deviation per face (may mesh CAD)."""
+    from app.design.services.twin.service import measure_deviation
+    return measure_deviation(payload['scan_id'], payload['graph_id'], payload.get('settings') or {},
+                             progress=lambda p, m, force=False: ctx.progress(p, m, force=force))

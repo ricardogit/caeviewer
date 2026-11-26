@@ -211,6 +211,20 @@ class FEMKernel:
 
     def _solve(self, run_id, solver_spec: dict, socketio, mesh: FEMMesh | None = None) -> dict:
         """``mesh``: an already built mesh (adaptive cycles) instead of the spec's mesh source."""
+        if solver_spec.get('compensation') and mesh is None:     # FASE 11.6: inverse manufacturing shape
+            from app.design.services.twin import compensate
+            return compensate.run(self, run_id, solver_spec, socketio)
+        result = self._solve_physics(run_id, solver_spec, socketio, mesh)
+        m = result.get('mesh')
+        dev = getattr(m, 'as_built_deviation', None)
+        if dev is not None and len(dev) == m.n_nodes:        # FASE 11.6: measured deviation of the scan
+            s = result['summary']
+            result['extra_fields'] = {**(result.get('extra_fields') or {}), 'dev': np.nan_to_num(dev) * 1e3}
+            s['extra_fields'] = (s.get('extra_fields') or []) + [
+                {'key': 'dev', 'label': 'Desviación medida (escaneo − nominal)', 'unit': 'mm'}]
+        return result
+
+    def _solve_physics(self, run_id, solver_spec: dict, socketio, mesh: FEMMesh | None = None) -> dict:
         t_start = time.perf_counter()
 
         # 0. 2D water domain (FASE 10.3): shallow-water finite volumes on the Mapa-mode mesh
@@ -226,11 +240,12 @@ class FEMKernel:
                 socketio, run_id, 3, m, t_start))
         else:
             mesh_meta = {}
-        if getattr(mesh, 'morph_base_nodes', None) is not None and mesh_meta.get('morph'):   # FASE 11.5
+        moved = mesh_meta.get('as_built') or mesh_meta.get('morph')
+        if getattr(mesh, 'morph_base_nodes', None) is not None and moved:   # FASE 11.5 / 11.6
             from app.design.services.fem.morph import follow_points
             solver_spec, n_follow = follow_points(solver_spec, mesh.morph_base_nodes, mesh.elements,
                                                   mesh.nodes - mesh.morph_base_nodes)
-            mesh_meta['morph']['followed_points'] = n_follow
+            moved['followed_points'] = n_follow
         if any(c.get('kind') == 'solid_bolt' for c in solver_spec.get('connectors') or []):
             mesh = cn.split_pretension(mesh, solver_spec['connectors'])   # FASE 11.4: pretension sections
 
@@ -1616,6 +1631,16 @@ class FEMKernel:
     def _build_mesh(self, spec: dict, progress=None) -> tuple[FEMMesh, dict]:
         """Study mesh (+ meta); ``spec['morph']`` moves it with the RBF morpher (fem/morph.py), so every tool
         that builds its mesh here (run, ROM, topology, uncertainty, adaptive) sees the morphed geometry."""
+        if spec.get('as_built'):     # FASE 11.6: the (morphed) nominal mesh moved onto the scan of the real part
+            from app.design.services.twin import asbuilt
+            mesh, meta = self._build_mesh({**spec, 'as_built': None}, progress=progress)
+            base = getattr(mesh, 'morph_base_nodes', None)
+            if progress:
+                progress('Geometría tal como se fabricó: alineación con el escaneo')
+            out, rep, dev = asbuilt.build(mesh, spec['as_built'])
+            out.morph_base_nodes = mesh.nodes if base is None else base
+            out.as_built_deviation = dev
+            return out, {**meta, 'as_built': rep}
         morph = spec.get('morph')
         handles = [h for h in (morph or {}).get('handles') or [] if float(h.get('amount') or 0) != 0]
         if handles:          # parameters at 0 are kept in the spec for the ROM; they do not move anything

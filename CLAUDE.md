@@ -261,6 +261,7 @@ src/
 | `/api/design/solver` | `solver_routes.py` | Launch FEM simulations (async), stream progress, results, `/surface`, `/preflight` |
 | `/api/design/post` | `post_routes.py` | Hot spots, run comparison, dashboard, history, HTML report (FASE 11.2) |
 | `/api/design/explore` | `explore_routes.py` | DOE, sensitivities, sizing / shape / Pareto optimization, promotion (FASE 11.3) |
+| `/api/design/twin` | `twin_routes.py` | Scans, deviation, as-built / compensated versions, shape compensation (FASE 11.6) |
 | `/api/cae` | `cae_routes.py` | Mesh CRUD, field data, download |
 | `/api/cae` | `ai_routes.py` | AI analysis |
 | `/api/cae` | `mesh_from_step_routes.py` | STEP→mesh trigger |
@@ -386,6 +387,67 @@ amounts** (ROM / exploration keep working: unit fields superpose).
   graph beam with an FFD parameter + rigid-tip constraint through the queue = local, unknown constraint → 422.
   Not done: CAD write-back, constraints in level-set topology, exact (non-linearised) feature preservation for large
   rotations, curves detected from CAD edges.
+
+**Manufacturing digital twin (FASE 11.6, `app/design/services/twin/`):** scan of the real part → alignment → deviation
+→ the study «as built» / compensated.
+- `readers.py` (DB-free): STL ASCII / binary (vertices merged), PLY ASCII / binary LE / BE (+ normals, polygon
+  faces), XYZ / CSV / TXT (any separator, header lines skipped); units mm|cm|m|in|um → m; ≤ 5M points; `write_stl`.
+- `asbuilt.py` (DB-free): `Surface` = boundary triangles of the study mesh (T3 / curved T6, outward), each tagged with
+  the **smallest** face set containing it. `align`: landmarks (Kabsch, ≥ 3 pairs) or candidates identity / centroids /
+  4 proper principal-axis frames, each refined by 12 ICP steps on 4K points; among the equally good ones (symmetric
+  part) the **smallest rotation** (`ambiguous_poses` = distinct ties: a square beam found a 180° flip before); then
+  robust point-to-plane ICP (closest point on the curved face, trimmed `trim` 0.9 + Huber at 1.5 × MAD, ≤ 40K
+  points); `datum_faces` = only scan points whose closest face is a datum (without datums the fit shares an excess
+  between opposite faces: +0.26 / +0.24 mm instead of +0.5 / 0). `deviations`: signed distance along the outward
+  normal (+ = material outside), outliers > `max_distance` (default 5 % of the diagonal), points whose PCA normal (12
+  neighbours) is > 30° from their face's normal are left out (the side strip beyond an edge biased an offset face
+  −1.4 %); per face n, mean, std, min, max, RMS, p95 |d|, coverage, `ok` vs `tolerance`; histogram. `nodal_field`: per
+  boundary node and face through it, the value at the node of a Gaussian-weighted (R = 1.5 h) **linear fit** in the
+  tangent plane (a plain mean was 5 % low at face edges), n_f·u = d_f solved per node in least squares, then the
+  components a node cannot see (face interior: tangential; edge: along the edge) completed from a cubic RBF of the
+  nodes that see more (corners → edges → faces; without it a sideways-shifted end face stayed put: 400 µm error).
+  `build` → `morph.field_fields` (prescribed nodal field, no auto anchors, `nominal_faces` held, 11.5
+  `constraints`) + `morph.apply`; `factor` 1 = as built, −1 = mirror compensation. `TWIN_VERSION` is hashed.
+- Kernel: `spec['as_built']` {scan {id, path (relative to DATA_DIR), sha256, units} | points, datum_faces,
+  nominal_faces, landmarks [{scan, nominal}] m, trim, tolerance, max_distance, radius, factor, constraints} applied in
+  `_build_mesh` after the morph (every tool sees it); joints follow (`follow_points`, base = the nominal nodes);
+  summary `mesh.as_built` (alignment, faces, node_coverage, morph report); extra field `dev` [mm] (nodal measured
+  deviation, 0 where uncovered) added in `_solve` (a wrapper around `_solve_physics`). Hasher: scan → sha256 + units
+  (inline points → their bytes), label dropped. Export → ExportError.
+- **Compensation** (`compensate.py`): spec `compensation` {max_iter 8, tol 1e-3 (max residual / max |u|), relax 1}
+  → fixed point X ← X − ω(X + u(X) − X_nom) through `morph.apply` (fold checks); the step is halved from the last
+  accepted shape when the residual grows or the solve fails (≤ 6), then grows 1.5×; result = the last solve on the
+  compensated mesh, summary `compensation` {iterations, history, converged, max_offset_m, residual_ratio,
+  one_step_residual_ratio}, fields `comp` (normal offset, + = add material) / `comp_mag` [mm]. Workflow
+  `compensation` in the matrix (structural static, no field physics / dynamics / solid bolts, needs loads and
+  supports); run purpose `compensation`.
+- DB `twin_scans` (`app/design/models/twin.py`, migration `c3e5a7b9d1f2`): file content-addressed
+  `DATA_DIR/twin/files/<sha[:2]>/<sha>.<ext>`, points `twin/<id>/points.npz`, `summary.deviation` (last measurement:
+  alignment, faces with CAD labels, histogram, settings, mesh_hash) + `twin/<id>/deviation.npz` (≤ 20K aligned points
+  + d). Same sha + units + study → deduplicated. Job `twin.deviation` (queue solve: the nominal mesh may need Gmsh).
+- API `/api/design/twin` (`twin_routes.py`): `POST /scans` (multipart file, graph_id, units, name; 201 | 200 dup |
+  422), `GET /scans[?graph_id]`, `GET|DELETE /scans/<id>` (409 when a GEOMETRY uses it), `GET /scans/<id>/points`,
+  `POST /scans/<id>/deviation` (202 job), `POST /<graph>/as-built {scan_id, as_built_factor, as_built_*}` (201 = new
+  study version: `create_version` + GEOMETRY props), `POST /<graph>/compensate {max_iter, tol, relax}` (202 run),
+  `GET /run/<id>/stl` (surface of the run in mm). Graph GEOMETRY: `as_built_scan_id`, `as_built_factor` 1|-1,
+  `as_built_datum_entity_ids | _faces`, `as_built_nominal_entity_ids | _faces`, `as_built_landmarks` [{sx..nz}] mm,
+  `as_built_trim`, `as_built_tolerance_mm`, `as_built_max_distance_mm`, `as_built_radius_mm`, `as_built_constraints`
+  (`graph_to_solver_spec._as_built`; schema; excluded from the exploration parameters).
+- UI: SolverPanel → «Gemelo» (`Solver/TwinPanel.jsx`, `stores/twinStore.js`: upload, scan chips, datum / nominal
+  faces, measure, histogram + per-face table, versions «Tal como se fabricó» / «Forma compensada (espejo)»,
+  compensation run + STL); Results rows «Geometría tal como se fabricó / Alineación del escaneo / Fuera de
+  tolerancia / Compensación de forma» (`twinRows`); compensation runs are listed in Results. Tests
+  `tests/test_twin.py`, `TwinPanel.test.jsx`.
+- Hito `python validate_twin.py [--server …] [--server-only] [--keep]` (~2.5 min local): readers identical; pose
+  8° + 5°, 32 mm recovered to 0.22 µm (noise 5 µm), landmarks idem, 5 % fixture points trimmed; +0.5 mm top face
+  measured +0.4995 (σ 12 µm) with datums; as built (beam 1 mm higher) deflection +1.2e-4 vs the beam meshed at 26 mm,
+  tapered +5.7e-5 (nominal +12.5 % / +3.0 %); FASE 8 sensors: max error nominal 12.8 % → as built 0.35 %; compensation:
+  linear sag deformed = nominal 6.4e-10 m in 4 iterations, Neo-Hookean 60 mm tip (12 % of L) 9 iterations (rate
+  0.19), mirror from a scan 2.5 µm at every node; deterministic. Server: STL upload / dedupe / 422, deviation job
+  +1.0000 mm, as-built version through the queue with `dev` in the pack, delete in use → 409, compensation run = local
+  + STL, relax 3 → 422. Not done: a 3-D viewer of the raw aligned cloud (the map is the `dev` field of the as-built
+  run), feature-based alignment (cylinder / plane fits), CAD write-back of the compensated shape, compensation from a
+  process model other than the study's own loads (AM thermal / residual stress).
 
 **Export to other solvers (`fem/export_deck.py`):** `GET /api/design/solver/<run_id>/export?format=inp|bdf` → Abaqus /
 CalculiX deck or Nastran SOL 101 bulk data of a linear static isotropic structural run (other physics / materials /

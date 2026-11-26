@@ -174,7 +174,15 @@ GEOMETRY = {
                'morphs': {'type': 'list', 'label': 'Parámetros geométricos'},
                'morph_constraints': {'type': 'list', 'label': 'Restricciones del morphing'},
                'morph_keep_clearances': boolean('Conservar holguras del ensamblaje'),
-               'morph_clearance_tol_mm': pos('Distancia de contacto para las holguras', 'mm')},
+               'morph_clearance_tol_mm': pos('Distancia de contacto para las holguras', 'mm'),
+               # FASE 11.6: geometry as built (scan of the real part)
+               'as_built_factor': enum('Uso del escaneo', [1, -1, '1', '-1']),
+               'as_built_trim': num('Fracción de puntos en la alineación', ge=0.5, le=1),
+               'as_built_tolerance_mm': pos('Tolerancia de forma', 'mm'),
+               'as_built_max_distance_mm': pos('Distancia máxima (puntos atípicos)', 'mm'),
+               'as_built_radius_mm': pos('Radio de suavizado', 'mm'),
+               'as_built_landmarks': {'type': 'list', 'label': 'Puntos de referencia del escaneo'},
+               'as_built_constraints': {'type': 'list', 'label': 'Restricciones de la geometría fabricada'}},
 }
 
 # ── BC ───────────────────────────────────────────────────────────────────────

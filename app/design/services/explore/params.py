@@ -13,7 +13,8 @@ import math
 # keys that are not design parameters (tolerances, output counts, uncertainty, solver controls)
 EXCLUDED = {'tier', 'E_std', 'nu_std', 'rho_std', 'yield_std', 'n_output', 'time_steps', 'n_steps', 'load_steps',
             'inner_iterations', 'current_steps', 'steady_tol', 'max_iterations', 'n_modes', 'n_freq', 'species',
-            'element_order', 'dir_x', 'dir_y', 'dir_z', 'hht_alpha', 'order', 'cfl', 'morph_clearance_tol_mm'}
+            'element_order', 'dir_x', 'dir_y', 'dir_z', 'hht_alpha', 'order', 'cfl', 'morph_clearance_tol_mm', 'as_built_factor', 'as_built_trim', 'as_built_tolerance_mm',
+            'as_built_max_distance_mm', 'as_built_radius_mm'}
 SKIP_TYPES = {'RESULT', 'OPTIMIZATION', 'CONCEPT'}
 CATEGORY = {'MATERIAL': 'material', 'GEOMETRY': 'geometry', 'LOAD': 'load', 'BC': 'bc', 'CONNECTOR': 'connector',
             'ANALYSIS': 'analysis', 'SPECIES': 'species'}

@@ -647,6 +647,35 @@ def unit_fields(mesh, morph: dict) -> tuple[np.ndarray, dict]:
     return U, info
 
 
+def field_fields(mesh, ids: np.ndarray, values: np.ndarray, fixed=None, constraints=None,
+                 label: str = 'campo') -> tuple[np.ndarray, dict]:
+    """Unit field of a displacement prescribed node by node (FASE 11.6: the study mesh morphed to a scan): the nodes
+    ``ids`` take ``values``, the nodes ``fixed`` zero, the rest follows the cubic RBF (no auto anchors — a measured
+    part deviates everywhere); 11.5 constraints on top. → ((1, n_nodes, 3), info) for ``apply(..., U=)``."""
+    ids = np.asarray(ids, np.int64)
+    fixed = np.setdiff1d(np.asarray(fixed if fixed is not None else [], np.int64), ids)
+    corner = np.zeros(mesh.n_nodes, bool)
+    corner[np.unique(mesh.elements[:, :4])] = True
+    pres = np.concatenate([ids, fixed])
+    val = np.vstack([np.asarray(values, float).reshape(-1, 3), np.zeros((len(fixed), 3))])
+    cp = np.flatnonzero(corner[pres])
+    if len(cp) < 5:
+        raise MorphError(f'Morphing «{label}»: muy pocos nodos con valor ({len(cp)}).')
+    sel = _subsample(mesh.nodes, pres[cp], MAX_CENTERS)
+    row = {int(i): k for k, i in enumerate(pres)}
+    rbf = RBF(mesh.nodes[sel])
+    U0 = rbf.evaluate(mesh.nodes, rbf.fit(val[[row[int(i)] for i in sel]]))
+    U0[pres] = val
+    info = {'handles': [{'kind': 'field', 'label': label, 'n_centers': int(len(sel)), 'n_moved_nodes': int(len(ids)),
+                         'n_fixed_nodes': int(len(fixed))}]}
+    feats = [feature(mesh, c, k) for k, c in enumerate(constraints or [])]
+    if feats:
+        hid = np.zeros(0, np.int64)                       # measured values are data, not a parameter face
+        U0, rep = _constrained(mesh, U0, hid, fixed, feats, None, corner, label)
+        info['handles'][0].update(rep)
+    return U0[None], info
+
+
 # ── after the morph ─────────────────────────────────────────────────────────
 
 def _circle_radii(X: np.ndarray, a: np.ndarray) -> np.ndarray:

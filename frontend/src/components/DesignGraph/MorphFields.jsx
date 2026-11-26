@@ -35,7 +35,7 @@ const CONSTRAINTS = [
   ['rigid', 'Forma rígida (sólo se mueve)'],
 ];
 
-function FaceSetInput({ value, onChange, label }) {
+export function FaceSetInput({ value, onChange, label }) {
   const v = Array.isArray(value) ? value.join(', ') : value || '';
   return (
     <TextField {...tf} fullWidth label={label} value={v} placeholder="tip, z1 (fixed, tip, y0, y1, z0, z1)"

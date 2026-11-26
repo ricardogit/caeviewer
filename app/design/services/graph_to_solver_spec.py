@@ -246,6 +246,7 @@ def graph_to_solver_spec(graph_id: str, overrides: dict | None = None) -> dict:
     _finalize_physics(spec)
     if geometry_nodes:
         _morph(spec, ctx, geometry_nodes[0])
+        _as_built(spec, ctx, geometry_nodes[0].properties or {})
     return spec
 
 
@@ -1179,6 +1180,68 @@ def _morph_extras(spec: dict, ctx: dict, props: dict) -> None:
         spec['morph']['keep_clearances'] = True
         if props.get('morph_clearance_tol_mm') not in (None, ''):
             spec['morph']['clearance_tol'] = float(props['morph_clearance_tol_mm']) * 1e-3
+
+
+def _as_built_faces(ctx: dict, props: dict, key: str, what: str) -> list:
+    if props.get(f'{key}_entity_ids'):
+        return sorted(_face_names(ctx, props[f'{key}_entity_ids'], what))
+    v = props.get(f'{key}_faces')
+    return sorted(v if isinstance(v, list) else [v]) if v else []
+
+
+def _as_built(spec: dict, ctx: dict, props: dict) -> None:
+    """GEOMETRY ``as_built_scan_id`` (FASE 11.6) → spec['as_built']: the study mesh is aligned with the scan of the
+    real part and moved onto it (``as_built_factor`` 1) or mirrored (−1 = shape compensated from the measured
+    deviation). Datum faces (alignment only on them), faces kept nominal, landmarks [{sx, sy, sz, nx, ny, nz}] mm,
+    trim, tolerance / outlier distance / smoothing radius in mm, ``as_built_constraints`` like ``morph_constraints``."""
+    sid = props.get('as_built_scan_id')
+    if not sid:
+        return
+    if spec.get('mesh_source') == 'domain_2d':
+        raise GraphSpecError('La geometría tal como se fabricó (escaneo) es para mallas 3-D, no para el dominio 2-D.')
+    import uuid
+    from app.extensions import db
+    from app.design.models.twin import TwinScan
+    try:
+        scan = db.session.get(TwinScan, uuid.UUID(str(sid)))
+    except (ValueError, TypeError):
+        scan = None
+    if scan is None:
+        raise GraphSpecError('El escaneo de la geometría tal como se fabricó no existe (¿borrado?).')
+    ab = {'label': scan.name, 'scan': {'id': str(scan.id), 'path': scan.points_uri, 'sha256': scan.sha256,
+                                       'units': scan.units}}
+    factor = float(props.get('as_built_factor', 1) or 1)
+    if factor not in (1.0, -1.0):
+        raise GraphSpecError('as_built_factor: 1 (tal como se fabricó) o −1 (forma compensada).')
+    ab['factor'] = factor
+    datum = _as_built_faces(ctx, props, 'as_built_datum', 'Caras de referencia (datum) del escaneo')
+    if datum:
+        ab['datum_faces'] = datum
+    nominal = _as_built_faces(ctx, props, 'as_built_nominal', 'Caras que se dejan nominales')
+    if nominal:
+        ab['nominal_faces'] = nominal
+    lms = []
+    for k, l in enumerate(props.get('as_built_landmarks') or []):
+        s = _xyz_mm({'x': l.get('sx'), 'y': l.get('sy'), 'z': l.get('sz')})
+        n = _xyz_mm({'x': l.get('nx'), 'y': l.get('ny'), 'z': l.get('nz')})
+        if s is None or n is None:
+            raise GraphSpecError(f'Punto de referencia {k + 1} del escaneo: faltan coordenadas.')
+        lms.append({'scan': s, 'nominal': n})
+    if lms:
+        if len(lms) < 3:
+            raise GraphSpecError('La alineación por puntos de referencia necesita al menos 3 parejas.')
+        ab['landmarks'] = lms
+    for key, out in (('as_built_tolerance_mm', 'tolerance'), ('as_built_max_distance_mm', 'max_distance'),
+                     ('as_built_radius_mm', 'radius')):
+        if props.get(key) not in (None, ''):
+            ab[out] = float(props[key]) * 1e-3
+    if props.get('as_built_trim') not in (None, ''):
+        ab['trim'] = float(props['as_built_trim'])
+    if props.get('as_built_constraints'):
+        tmp = {'morph': {}}
+        _morph_extras(tmp, ctx, {'morph_constraints': props['as_built_constraints']})
+        ab['constraints'] = tmp['morph'].get('constraints') or []
+    spec['as_built'] = ab
 
 
 def _morph(spec: dict, ctx: dict, geom_node: DesignNode) -> None:

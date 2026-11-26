@@ -174,6 +174,20 @@ def canonical_inputs(spec: dict) -> dict:
             s['morph'] = {**s['morph'], 'handles': hs}
         else:
             s.pop('morph')
+    if isinstance(s.get('as_built'), dict):           # FASE 11.6: the scan by content (sha256), not by path / id
+        ab = dict(s['as_built'])
+        scan = ab.pop('scan', None) or {}
+        if ab.get('points') is not None:
+            import hashlib
+            import numpy as np
+            ab['points_sha256'] = hashlib.sha256(np.ascontiguousarray(ab.pop('points'), float).tobytes()).hexdigest()
+        elif scan:
+            ab['scan_sha256'] = scan.get('sha256')
+            ab['scan_units'] = scan.get('units')
+        ab.pop('label', None)
+        from app.design.services.twin.asbuilt import TWIN_VERSION
+        ab['twin_version'] = TWIN_VERSION                  # bump when alignment / deviation / field change
+        s['as_built'] = ab
     vel = (s.get('material') or {}).get('velocity')
     if isinstance(vel, dict) and vel.get('run_id'):    # transport on a fluid run's velocity: hash its content
         s['material']['velocity'] = _run_result_identity(vel['run_id'])
