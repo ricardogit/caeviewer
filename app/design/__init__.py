@@ -15,6 +15,7 @@ def register_design_blueprints(app):
         traceability_routes,
         env_routes,
         post_routes,
+        explore_routes,
     )
     # strict_slashes=False allows both /api/design/graph and /api/design/graph/
     app.register_blueprint(graph_routes.bp,        url_prefix='/api/design/graph', strict_slashes=False)
@@ -26,6 +27,7 @@ def register_design_blueprints(app):
     app.register_blueprint(traceability_routes.bp, url_prefix='/api/design/traceability', strict_slashes=False)
     app.register_blueprint(env_routes.bp,          url_prefix='/api/design/env', strict_slashes=False)
     app.register_blueprint(post_routes.bp,         url_prefix='/api/design/post', strict_slashes=False)
+    app.register_blueprint(explore_routes.bp,      url_prefix='/api/design/explore', strict_slashes=False)
     from flask import jsonify
     from app.design.services.inputs.guard import IncompatibleStudy
 
@@ -45,5 +47,5 @@ def register_design_blueprints(app):
             click.echo(f"  {r['graph'] or r['graph_id']} · {r['node_type']}: {r['message']}")
         click.echo(f'{len(rows)} nodo(s) con datos inválidos.')
     app.cli.add_command(group)
-    print(f"[OK] Design module v{__version__} — 9 blueprints at /api/design/*")
+    print(f"[OK] Design module v{__version__} — 10 blueprints at /api/design/*")
     return app

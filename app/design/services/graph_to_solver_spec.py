@@ -27,8 +27,22 @@ BC_TYPE_DOFS = {'fixed': [0, 1, 2], 'pinned': [0, 1, 2],
                 'roller_x': [0], 'roller_y': [1], 'roller_z': [2]}
 
 
-def graph_to_solver_spec(graph_id: str) -> dict:
+class _Overridden:
+    """A node with some properties replaced in memory (FASE 11.3 design exploration): reads like the ORM node,
+    never written back."""
+
+    def __init__(self, node, props: dict):
+        self._node = node
+        self.properties = props
+
+    def __getattr__(self, k):
+        return getattr(self._node, k)
+
+
+def graph_to_solver_spec(graph_id: str, overrides: dict | None = None) -> dict:
     """Extrae material, BC, LOAD de nodos y aristas con edge-aware scoping.
+
+    ``overrides`` = {node_id: {property: value}} applied in memory (design exploration points, FASE 11.3).
 
     Phase 2-3: Si hay aristas CONSTRAINS_MATERIAL/CONSTRAINS_BC/APPLIED_TO,
     usa esas para scope. Si no, fallback a lógica global (Phase 1).
@@ -63,6 +77,9 @@ def graph_to_solver_spec(graph_id: str) -> dict:
 
     service = DesignGraphService()
     nodes = DesignNode.query.filter_by(graph_id=graph_id).order_by(DesignNode.created_at, DesignNode.id).all()
+    if overrides:
+        ov = {str(k): v for k, v in overrides.items()}
+        nodes = [_Overridden(n, {**(n.properties or {}), **ov[str(n.id)]}) if str(n.id) in ov else n for n in nodes]
     node_map = {str(n.id): n for n in nodes}
 
     # Phase 1 fallback: collect all nodes by type

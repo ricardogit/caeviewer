@@ -22,7 +22,7 @@ class IncompatibleStudy(ValueError):
 
 
 PURPOSE_WORKFLOW = {'run': 'run', 'reproduce': 'run', 'adaptive': 'adaptive', 'topology': 'topology',
-                    'rom': 'rom', 'uncertainty': 'uncertainty'}
+                    'rom': 'rom', 'uncertainty': 'uncertainty', 'explore': 'run', 'explore_point': 'run'}
 
 
 def node_errors(node_type: str, props: dict | None, mode: str = 'save') -> list[dict]:

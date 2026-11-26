@@ -116,6 +116,20 @@ def env_calibrate(ctx, payload):
     return run_env_calibrate(ctx, payload['run_id'], payload['spec'])
 
 
+@handler('explore.doe', queue='solve')
+def explore_doe(ctx, payload):
+    """FASE 11.3: design of experiments over the study's parameters (SimulationRun purpose='explore')."""
+    from app.design.services.explore.runner import run_explore
+    return run_explore(ctx, payload['run_id'], payload['spec'])
+
+
+@handler('explore.optimize', queue='solve')
+def explore_optimize(ctx, payload):
+    """FASE 11.3: constrained / multi-objective optimization (SimulationRun purpose='explore')."""
+    from app.design.services.explore.runner import run_explore
+    return run_explore(ctx, payload['run_id'], payload['spec'])
+
+
 @handler('uncertainty.mc', queue='solve')
 def uncertainty_mc(ctx, payload):
     """FASE 6: Monte Carlo uncertainty propagation for a SimulationRun (purpose='uncertainty')."""

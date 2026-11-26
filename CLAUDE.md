@@ -259,6 +259,8 @@ src/
 | `/api/design/graph` | `graph_routes.py` | Design graph CRUD, validation, topological sort |
 | `/api/design/validation` | `validation_routes.py` | Experiments, correlation, recalibration (FASE 8) |
 | `/api/design/solver` | `solver_routes.py` | Launch FEM simulations (async), stream progress, results, `/surface`, `/preflight` |
+| `/api/design/post` | `post_routes.py` | Hot spots, run comparison, dashboard, history, HTML report (FASE 11.2) |
+| `/api/design/explore` | `explore_routes.py` | DOE, sensitivities, sizing / shape / Pareto optimization, promotion (FASE 11.3) |
 | `/api/cae` | `cae_routes.py` | Mesh CRUD, field data, download |
 | `/api/cae` | `ai_routes.py` | AI analysis |
 | `/api/cae` | `mesh_from_step_routes.py` | STEP→mesh trigger |
@@ -1176,6 +1178,64 @@ elements, surface triangles, u, nodal σvM at a step, volume, node areas); never
   flexible, v2 too heavy), history inputs, report from the API. Tests `tests/test_post.py`.
 - Not done: REQUIREMENT node, criteria other than σvM (Tresca, principal, fatigue), cost in money, hot spots on
   thermal / fluid fields.
+
+## Design Exploration and Optimization (FASE 11.3)
+
+`app/design/services/explore/` + API `/api/design/explore` (`explore_routes.py`), jobs `explore.doe` /
+`explore.optimize` (queue `solve`, `runner.run_explore`), SimulationRun `purpose='explore'` with the setup under
+`spec['explore']` {kind doe|optimize, method, parameters, evaluator, objectives, constraints, settings} (hashed).
+- **Parameters** (`params.py`) = the graph's own: every number / integer field of a node's schema variant (FASE 11.15)
+  that holds a value — material, GEOMETRY dimensions / n_div, loads, BC values, connector diameter / preload /
+  stiffness, analysis… (`EXCLUDED`: tolerances, output counts, uncertainty std) — plus GEOMETRY morph amounts
+  `morphs.<i>.amount_mm`. Id `<node_id>:<path>`; ranges checked against the schema bounds (422); default ±20 %.
+  A point → overrides {node_id: {property: value}} → **`graph_to_solver_spec(graph_id, overrides)`** (nodes wrapped
+  in memory, `_Overridden`; nothing written) → schema (mode complete) + `compat.check(spec, 'run')`: an invalid point is
+  recorded `invalid`, not solved.
+- **Evaluators** (`evaluators.py`): `full` = kernel solve per point in the worker, each distinct point a
+  SimulationRun(`purpose='explore_point'`, parent = the exploration, `parameter_delta` vs the exploration's base
+  inputs, HDF5 → openable in Results; not listed with the study's runs, not written to RESULT nodes); a point whose
+  hash already has a done run|reproduce|explore_point **reuses it** (`cached`). `rom` = a done POD ROM of the study:
+  at setup every parameter at both range ends must give the ROM's base spec with only E / ν / ρ / load magnitudes /
+  morph amounts changed (`rom_q`, `_apply_q`) and inside the ROM's training box, else 422-style error; mass from the
+  base mesh volume (morphed by the unit fields for geometric parameters). `surrogate` = RBF of a done DOE with exactly
+  the same parameters. Metrics: max_u_mm, max_vm_mpa, mass_kg (tet volume × ρ), volume_cm3, safety_factor (RESULT
+  allowable, else σy of the point's material / MATERIAL node), f1_hz, wall_time_s.
+- **DOE** (`doe.py`): factorial (levels, ≤ 2000), LHS, scrambled Sobol (seeded); sensitivities per metric: Spearman,
+  SRC + R², **Sobol S1 (Saltelli 2010) / ST (Jansen)** on the DOE surrogate (4096 × (d + 2) evaluations) with its LOO
+  error; with objectives, the best feasible point / feasible Pareto set of the DOE.
+- **Surrogate** (`surrogate.py`): cubic RBF + linear tail, responses in log space when positive, **inputs in log
+  coordinates for positive ranges** (`coords`: power laws m ∝ b·h, u ∝ b⁻¹h⁻³ become linear → reproduced exactly; on
+  the beam Pareto the LOO error went 1.25 % → 0.04 % and the verification error 7.3 % → 0.24 %), duplicates averaged,
+  LOO error closed form (Rippa) = the declared error.
+- **Optimization** (`optimize.py`, unit cube, cached F): `sizing` / `shape` = one objective, SLSQP (finite
+  differences `fd_step`, continuous parameters only) or COBYLA, from the nominal point + `n_starts` LHS starts;
+  constraints g = (limit − value)/|limit| ≥ 0; `pareto` = NSGA-II (SBX η 15, polynomial mutation η 20, constrained
+  domination, crowding; vectorised domination matrix — the double loop took minutes on ZDT1), front = feasible
+  non-dominated set of **all** evaluated points. On `rom` / `surrogate` the optimum and up to `verify_points` front
+  points are **re-run in full** (`role: verify`, predicted vs full `rel_error`; an infeasible verified optimum → warning).
+  Caps: full runs per exploration `MAX_FULL_EVALS` {0: 200, 1: 500, 2: 1000, 3: 2000} by tier (413), ROM / surrogate
+  200K evaluations. Summary written after every point (UI polls `GET /run/<id>`).
+- **Traceability / versions**: the setup is stored in the study's OPTIMIZATION node (`method` doe | sizing | shape |
+  pareto; topology keeps its own node: `topology_routes._optimization_node` skips these); `POST /run/<id>/promote
+  {point | 'optimum'}` = `create_version` + the point's values written into the copied nodes (version_of map) →
+  re-running that version reproduces the optimum's run bit for bit (same hash).
+- API: `GET /<graph>/setup` (candidates, metrics, suggested constraints from the RESULT targets, ROMs, DOEs), `POST
+  /<graph>/doe`, `POST /<graph>/optimize`, `GET /<graph>/list`, `GET /run/<id>` (+ job progress), `POST
+  /run/<id>/promote`. UI: SolverPanel → «Exploración» (`Solver/ExplorePanel.jsx`, `stores/exploreStore.js`: parameter
+  picker in display units, DOE / optimization, objectives, constraints, evaluator, scatter of any parameter / metric
+  with front, optimum and verification points, Sobol bars, promote, open a point in Results). Tests
+  `ExplorePanel.test.jsx`.
+- Hito `python validate_explore.py [--server …] [--server-only] [--keep]` (~15 s local + ~25 s server): Ishigami
+  Sobol exact (1.3e-3 at 2¹⁵) and through a 200-point surrogate (0.019); RBF linear exact, LOO vs real error same
+  order; NSGA-II ZDT1 (30 variables) distance to the true front 2.3e-3, f1 over [0, 1]; SLSQP / COBYLA h = 2^(1/3) to
+  1e-7. Server: cantilever 500 mm T10 — min mass with u ≤ 2 mm (26 full runs, SLSQP) h = 36.18 mm vs Timoshenko
+  36.30 (−0.31 %, the kernel's −0.6 % deflection error), constraint active to 1e-5, promoted version's run = the
+  optimum's bit for bit; DOE LHS 24 (b, h) → Sobol ST h 0.93 vs b 0.14 → NSGA-II on the surrogate: 513 front points
+  all on the exact front (edges b = b_min / h = h_max), 6 verified with full runs ≤ 0.24 %; ROM (E, load) → least E
+  with u ≤ 2 mm = E·u0/u_adm to 1e-6 %, verification run u = 2.00000 mm (ROM error 5e-11). Tests `tests/test_explore.py`.
+- Not done: integer parameters in SLSQP (use COBYLA / Pareto), Kriging / learned surrogates (11.8), adaptive
+  infill (EGO), parameters without a value in the node, connector parameters through the ROM, stored-point cap for
+  long cheap runs (every evaluation is kept in the summary).
 
 ## Unified Input Validation (FASE 11.15)
 

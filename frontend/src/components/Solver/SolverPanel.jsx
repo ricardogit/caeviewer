@@ -24,6 +24,7 @@ import ROMPanel from './ROMPanel';
 import UncertaintyPanel from './UncertaintyPanel';
 import ValidationPanel from '../Validation/ValidationPanel';
 import EnvScenarioPanel from './EnvScenarioPanel';
+import ExplorePanel from './ExplorePanel';
 import useResultsStore from '../../stores/resultsStore';
 
 const STATUS_COLOR = {
@@ -143,6 +144,9 @@ export default function SolverPanel({ onClose }) {
           <ToggleButton value="uncertainty" sx={{ fontSize: 11 }}>
             Incertidumbre
           </ToggleButton>
+          <ToggleButton value="explore" sx={{ fontSize: 11 }}>
+            Exploración
+          </ToggleButton>
           <ToggleButton value="validation" sx={{ fontSize: 11 }}>
             Validación
           </ToggleButton>
@@ -153,12 +157,13 @@ export default function SolverPanel({ onClose }) {
           )}
         </ToggleButtonGroup>
 
-        {['topology', 'rom', 'uncertainty', 'env'].includes(mode) && (
-          <WorkflowNotice wf={mode === 'env' ? 'env_scenarios' : mode} />
+        {['topology', 'rom', 'uncertainty', 'env', 'explore'].includes(mode) && (
+          <WorkflowNotice wf={mode === 'env' ? 'env_scenarios' : mode === 'explore' ? 'run' : mode} />
         )}
         {mode === 'topology' && <TopologyPanel graphId={activeGraphId} />}
         {mode === 'rom' && <ROMPanel graphId={activeGraphId} />}
         {mode === 'uncertainty' && <UncertaintyPanel graphId={activeGraphId} />}
+        {mode === 'explore' && <ExplorePanel graphId={activeGraphId} />}
         {mode === 'validation' && <ValidationPanel graphId={activeGraphId} />}
         {mode === 'env' && activeGraphId && <EnvScenarioPanel graphId={activeGraphId} />}
 

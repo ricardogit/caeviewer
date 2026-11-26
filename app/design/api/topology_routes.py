@@ -42,8 +42,10 @@ def status():
 
 def _optimization_node(graph_id):
     from app.design.models.graph import DesignNode
-    return (DesignNode.query.filter_by(graph_id=graph_id, node_type='OPTIMIZATION')
-            .order_by(DesignNode.created_at).first())
+    # FASE 11.3: the design-exploration node (method doe | sizing | shape | pareto) is not the topology one
+    return next((n for n in DesignNode.query.filter_by(graph_id=graph_id, node_type='OPTIMIZATION')
+                 .order_by(DesignNode.created_at)
+                 if (n.properties or {}).get('method') not in ('doe', 'sizing', 'shape', 'pareto')), None)
 
 
 def _save_settings_node(graph_id, settings: dict, method: str = 'simp'):

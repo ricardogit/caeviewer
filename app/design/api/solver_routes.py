@@ -250,7 +250,8 @@ def _create_and_enqueue(graph, spec: dict, purpose: str = 'run', parent=None):
     db.session.commit()
     # Enqueue on the 'solve' queue; a worker process (python -m app.jobs.worker --queues solve)
     # runs FEMKernel.solve_async and its socket events are forwarded to room=run_id.
-    kind = ('env.mc' if 'env_mc' in spec else 'env.scenarios' if 'env_rom' in spec
+    kind = (f"explore.{spec['explore']['kind']}" if 'explore' in spec
+            else 'env.mc' if 'env_mc' in spec else 'env.scenarios' if 'env_rom' in spec
             else 'env.calibrate' if 'env_cal' in spec
             else 'uncertainty.mc' if 'uncertainty' in spec else 'topology.simp' if 'topology' in spec
             else 'rom.build' if 'rom' in spec else 'fem.adaptive' if 'adaptive' in spec

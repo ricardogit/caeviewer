@@ -1433,6 +1433,17 @@ malla, el límite por espesor, el ROM POD, la topología, Monte Carlo, la simili
   versión** del estudio (árbol de versiones de FASE 9). Job `explore.doe` / `explore.optimize` en la cola.
 - Nodo OPTIMIZATION (hoy topología) ampliado: `method: doe | sizing | shape | pareto`, objetivos, restricciones,
   rangos. La topología (FASE 4) produce la forma inicial y la optimización de forma (morph) la afina.
+- **Estado (2026-11-26)**: hecho (`app/design/services/explore/`, API `/api/design/explore`, jobs `explore.doe` /
+  `explore.optimize`, panel «Exploración» del solver). Parámetros = todo campo numérico con valor de los nodos según el
+  esquema de 11.15 (+ morphs), aplicados en memoria (`graph_to_solver_spec(graph_id, overrides)`); cada punto válido se
+  comprueba con el esquema y la matriz de compatibilidad. DOE factorial / LHS / Sobol con Spearman, SRC e índices de
+  Sobol sobre el sustituto; dimensionado / forma con SLSQP o COBYLA; Pareto con NSGA-II. Evaluación con runs completos
+  (cada punto un run `explore_point` con `parameter_delta`, reutilizado si su hash ya existe), ROM (comprobado en los
+  extremos del rango) o sustituto RBF del DOE (entradas en coordenadas log: leyes de potencia exactas), con
+  verificación final por run completo; el óptimo pasa a nueva versión y su run reproduce el del óptimo bit a bit.
+  Hito `validate_explore.py`: Ishigami, ZDT1, canto óptimo −0.31 % vs Timoshenko, frente masa / flecha sobre los bordes
+  exactos verificado ≤ 0.24 %, E mínimo sobre el ROM exacto. Pendiente: Kriging / sustitutos aprendidos (11.8),
+  relleno adaptativo (EGO), parámetros enteros con gradiente, espesores de lámina (11.7).
 
 ### 11.4 Ensamblajes: uniones ampliadas (`fem/connectors.py`)
 
