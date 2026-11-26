@@ -760,6 +760,14 @@ class ConstrainedSystem:
                 C = np.array([[c['EA_L'] * (float(np.dot(Uj[c['dofs'][6:9]] - Uj[c['dofs'][:3]], c['axis']))
                                             + (1.0 if i == j else 0.0))
                                for j, Uj in enumerate(U)] for i, c in enumerate(bolts)])
+                # C_ii / (EA/L) = k_clamped / (k_bolt + k_clamped): ~0 when the bolt clamps nothing (the parts just
+                # follow its shortening: no contact / tie between them) → the preload has no reaction
+                frac = np.diag(C) / np.array([c['EA_L'] for c in bolts])
+                if (frac < 1e-7).any() or not np.isfinite(C).all():
+                    bad = bolts[int(np.argmin(frac))]
+                    raise ConnectorError(f'«{bad["label"]}»: el pretensado no aprieta ninguna pieza (las caras de '
+                                         'cabeza y tuerca se acercan libremente: falta contacto o tie entre las '
+                                         'piezas unidas).')
                 delta = np.linalg.solve(C, np.array([c['preload_N'] for c in bolts]))
             for dj, Uj in zip(delta, U):
                 u = u + dj * Uj

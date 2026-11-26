@@ -42,6 +42,19 @@ def test_assembly_conflicts_and_cards():
                 face_sets={k: np.asarray(v) for k, v in spec['face_sets'].items()})
     inp, bdf = wd(m, spec, 'inp'), wd(m, spec, 'bdf')
     assert inp.count('*KINEMATIC') == 2 and '*DISTRIBUTING' in inp and 'TYPE=SPRING2' in inp
+    # CalculiX 2.24 (run in Docker): ≤ 20 characters per field, one node per node-based surface line, a facial
+    # surface for *DISTRIBUTING, and the header lists what it does not reproduce
+    assert max(len(f.strip()) for ln in inp.splitlines() if not ln.startswith('*')
+               for f in ln.split(',')) <= 20
+    lines = inp.splitlines()
+    k = next(i for i, ln in enumerate(lines) if ln.startswith('*SURFACE, TYPE=NODE'))
+    assert ',' not in lines[k + 1]
+    k = lines.index('*DISTRIBUTING')
+    surf = lines[k - 1].split('SURFACE=')[1]
+    assert f'*SURFACE, TYPE=ELEMENT, NAME={surf}' in inp
+    assert '** CalculiX: elements on a *DISTRIBUTING reference node' in inp
+    from app.design.services.fem.export_deck import _fnum
+    assert len(_fnum(-1.219727444046192e-15)) <= 20 and float(_fnum(1 / 3)) == 1 / 3
     assert bdf.count('RBE2    ') == 2 and 'RBE3*' in bdf and 'CELAS2*' in bdf
     name, spec = assembly_cases()[0]                   # remote uz on a distributing reference → RBE3 UM
     m = FEMMesh(np.asarray(spec['nodes']), np.asarray(spec['elements']),

@@ -243,8 +243,8 @@ def read_inp_model(path):
     nodes, elements, etypes = {}, {}, {}
     nsets, elsets, surfs, nsurf = {}, {}, {}, {}
     mats, cur_mat = {}, None
-    md = {'kinematic': [], 'distributing': [], 'springs': [], 'beams': [], 'pretension': [], 'ties': [],
-          'contacts': [], 'steps': [], 'rho': 0.0, 'inc': 1.0}
+    md = {'kinematic': [], 'distributing': [], 'equations': [], 'springs': [], 'beams': [], 'pretension': [],
+          'ties': [], 'contacts': [], 'steps': [], 'rho': 0.0, 'inc': 1.0}
     inter, cur_inter = {}, None
     kw, o, buf = None, {}, []
     step = None
@@ -264,9 +264,23 @@ def read_inp_model(path):
             ref, sname = md.pop('_cpl')
             comps = [d for f in buf for d in range(int(f[0]) - 1, int(f[1]))]
             md['kinematic'].append((ref, [(n, comps) for n, _ in nsurf[sname]]))
-        elif kw == 'DISTRIBUTING':
+        elif kw == 'DISTRIBUTING':                     # facial surface: weights = the kernel's tributary areas
+            from app.design.services.fem.connectors import face_weights
             ref, sname = md.pop('_cpl')
-            md['distributing'].append((ref, [n for n, _ in nsurf[sname]], [w for _, w in nsurf[sname]]))
+            tris = np.array([_tri(np.array(elements[e + 1]) - 1, cr) for e, cr in surfs[sname]])
+            X = np.array([nodes.get(i + 1, [0.0] * 3) for i in range(max(nodes))])
+            ns, ws = face_weights(X, tris)
+            md['distributing'].append((ref, (ns + 1).tolist(), ws.tolist()))
+        elif kw == 'EQUATION':                         # count line, then (node, dof, coefficient) triples
+            i = 0
+            while i < len(buf):
+                n, terms = int(buf[i][0]), []
+                i += 1
+                while len(terms) < n:
+                    f = buf[i]
+                    terms += [(int(f[j]), int(f[j + 1]), float(f[j + 2])) for j in range(0, len(f), 3)]
+                    i += 1
+                md['equations'].append(terms)
         elif kw == 'SPRING':
             dofs = [int(x) for x in buf[0]]
             k = float(buf[1][0])
@@ -588,6 +602,11 @@ def solve_model(md):
                 a1, a2 = (c + 1) % 3, (c + 2) % 3      # (θ × r)_c = θ_a1 r_a2 − θ_a2 r_a1
                 rows.append({dof(n, c + 1): 1.0, dof(ref, c + 1): -1.0, dof(ref, 4 + a1): -r[a2],
                              dof(ref, 4 + a2): r[a1]})
+    for terms in md.get('equations', []):
+        row = {}
+        for n, d, a in terms:
+            row[dof(n, d)] = row.get(dof(n, d), 0.0) + a
+        rows.append(row)
     for ref, ns, ws in md['distributing']:
         xr = xyz(ref)
         Gs = []
@@ -661,7 +680,8 @@ def check_assembly_case(name, spec, tol_inp=1e-9, tol_bdf=5e-8):
                 u, extra = _round_trip(spec, mesh, md, fmt, k)
             else:
                 _, u = solve_model(md)
-                extra = (f'{len(md["kinematic"])} rígidos, {len(md["distributing"])} distribuidos, '
+                extra = (f'{len(md["kinematic"])} rígidos, '
+                         f'{len(md["distributing"]) + len(md.get("equations", [])) // 6} distribuidos, '
                          f'{len(md["springs"])} muelles, {len(md["beams"])} vigas, {len(md["steps"])} pasos')
             eu = np.abs(u - u_ref).max() / scale
             good = eu < (tol_u or tol)

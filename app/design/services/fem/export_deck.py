@@ -167,7 +167,15 @@ def _sets_lines(ids, per_line=16):
 
 
 def _fnum(v: float) -> str:
-    return repr(float(v))
+    """Shortest round-trip repr, cut to the 20-character field CalculiX reads (more → 'more than 20 characters')."""
+    s = repr(float(v))
+    if len(s) > 20 and '0.' in s[:3]:                  # 0.0033333333333333335 → .0033333333333333335 (exact)
+        s = s.replace('0.', '.', 1)
+    for digits in range(16, 10, -1):
+        if len(s) <= 20:
+            break
+        s = f'{float(v):.{digits}g}'
+    return s
 
 
 # ── assemblies: resolved like the kernel (fem/connectors.py, fem/contact.py) ─
@@ -242,7 +250,8 @@ def _assembly_inner(mesh, spec, cn):
         refs[ref] = len(refs)
         kind = c.get('kind', 'distributing')
         label = c.get('label') or ref
-        nodes, w = cn.face_weights(mesh.nodes, asm._face_tris(mesh, c['face_set']))
+        tris = asm._face_tris(mesh, c['face_set'])
+        nodes, w = cn.face_weights(mesh.nodes, tris)
         X = mesh.nodes[nodes]
         xr = np.asarray(c['point'], float) if c.get('point') is not None else (w[:, None] * X).sum(0) / w.sum()
         G = np.concatenate([np.broadcast_to(np.eye(3), (len(nodes), 3, 3)), -cn._cross(X - xr)], axis=2)
@@ -251,7 +260,8 @@ def _assembly_inner(mesh, spec, cn):
             M = np.einsum('m,mai,maj->ij', w[sel], G[sel], G[sel])
             return None if not sel.any() or np.linalg.cond(M) > 1e12 else M
 
-        rec = {'ref': ref, 'r': refs[ref], 'label': label, 'kind': kind, 'point': xr, 'nodes': nodes, 'weights': w}
+        rec = {'ref': ref, 'r': refs[ref], 'label': label, 'kind': kind, 'point': xr, 'nodes': nodes, 'weights': w,
+               'tris': np.asarray(tris)}
         if kind == 'rigid':
             busy = np.array([any(3 * int(n) + a in taken for a in range(3)) for n in nodes])
             if busy.any() and moment(~busy) is None:
@@ -348,6 +358,7 @@ def write_inp(mesh, spec: dict, title: str = '') -> str:
          f'** Exported by CAE Viewer {datetime.now(timezone.utc):%Y-%m-%d %H:%M} UTC. Units: m, N, Pa, kg/m3.',
          f'** {N} nodes, {NE} {etype} elements. ' + ('Static with contact.' if contact else 'Linear static.')]
     L += [f'** {n}' for n in notes]
+    L += [f'** CalculiX: {n}' for n in _calculix_limits(A)]
     L.append('*NODE, NSET=NALL')
     L += [f'{k + 1}, {_fnum(x)}, {_fnum(y)}, {_fnum(z)}' for k, (x, y, z) in enumerate(mesh.nodes)]
     model, pre_nodes = (_inp_assembly(mesh, A, L) if A else ([], []))
@@ -442,18 +453,18 @@ def _inp_assembly(mesh, A, L):
         rn = N + 1 + c['r']
         nm = 'CPL' + str(c['r'] + 1)
         M.append(f'** coupling {c["label"]} ({c["kind"]}) → reference node {rn}')
-        w = dict(zip(c['nodes'].tolist(), c['weights'].tolist()))
         if c['kind'] == 'rigid':
             for g, (comps, ns) in enumerate(c['groups']):
                 sn = f'{nm}_{g + 1}'
                 M.append(f'*SURFACE, TYPE=NODE, NAME={sn}')
-                M += [f'{int(n) + 1}, {_fnum(w[int(n)])}' for n in ns]
+                M += [f'{int(n) + 1}' for n in ns]
                 M += [f'*COUPLING, CONSTRAINT NAME={sn}, REF NODE={rn}, SURFACE={sn}', '*KINEMATIC']
                 M += [f'{a + 1}, {a + 1}' for a in comps]
-        else:
-            M.append(f'*SURFACE, TYPE=NODE, NAME={nm}')
-            M += [f'{int(n) + 1}, {_fnum(wi)}' for n, wi in zip(c['nodes'], c['weights'])]
+        else:                               # facial surface: CalculiX rejects node-based ones here and reads no
+            M += _surface(nm, *face_elements(mesh.elements, c['tris']))   # weights; *EQUATION rows would leave
             M += [f'*COUPLING, CONSTRAINT NAME={nm}, REF NODE={rn}, SURFACE={nm}', '*DISTRIBUTING', '1, 6']
+            # the reference without active rotations. Weights = the solver's tributary areas (kernel: lumped area,
+            # T6 split in 4): CalculiX differs by ~0.2 % in the response to a remote moment.
     for k, s in enumerate(A['springs']):
         for comp in np.flatnonzero(s['k']):
             eid += 1
@@ -499,6 +510,50 @@ def _inp_assembly(mesh, A, L):
             M += ['*FRICTION', _fnum(c['mu'])]
         M += [f'*CONTACT PAIR, INTERACTION={nm}_INT, SMALL SLIDING, TYPE=SURFACE TO SURFACE', f'{nm}_S, {nm}_M']
     return M, pre
+
+
+def _calculix_limits(A) -> list[str]:
+    """What CalculiX 2.24 does not reproduce in this deck (measured against the kernel in Docker; Abaqus syntax)."""
+    if not A:
+        return []
+    out = []
+    if A['bolts']:
+        out.append('rejects B31 with a circular section and its expanded beams do not connect to coupling reference '
+                   'nodes (bolt 3.4x too soft axially, singular in shear) - bolts need Abaqus or the .bdf.')
+    if any(s['k'][3:].any() for s in A['springs']):
+        out.append('ignores SPRING1/SPRING2 on rotations (DOF 4-6) without a warning.')
+    dist = {c['r'] for c in A['couplings'] if c['kind'] == 'distributing'}
+    if any(r in dist for r, _ in A['ref_bcs']):
+        out.append('ignores *BOUNDARY on a *DISTRIBUTING reference node (remote displacement / rotation).')
+    if any(r in dist for s in A['springs'] for r in (s['a'], s['b'])) or \
+            any(r in dist for b in A['bolts'] for r in (b['a'], b['b'])):
+        out.append('elements on a *DISTRIBUTING reference node are ignored (3 DOF springs) or singular (1 DOF).')
+    if dist:
+        out.append('*DISTRIBUTING weights are its own tributary areas (~0.2 % on a remote moment vs the kernel); '
+                   'loads on its reference node are fine.')
+    if A['ties'] or A['contacts']:
+        out.append('node-to-surface tie / penalty contact: within ~1e-4 / ~2e-3 of the kernel dual mortar.')
+    return out
+
+
+def _rbe3_pivots(c, A, presc):
+    """{reference DOF d (0-based): face column 3n + comp} for the prescribed DOFs of a distributing reference: the
+    face DOF with the largest |A[d]| not prescribed nor already used becomes the eliminated one (RBE3 UM / the first
+    term of the *EQUATION), so the reference DOF can carry the SPC / *BOUNDARY."""
+    cols = (3 * c['nodes'][:, None] + np.arange(3)).ravel()
+    out, used = {}, set()
+    for (r, d), _ in sorted(A['ref_bcs'].items()):
+        if r != c['r']:
+            continue
+        a = np.abs(c['A'][d]).copy()
+        a[[k for k, col in enumerate(cols) if int(col) in used or int(col) in presc]] = -1
+        k = int(np.argmax(a))
+        if a[k] <= 0:
+            raise ExportError(f'Acoplamiento «{c["label"]}»: un desplazamiento remoto prescrito no deja '
+                              'grados de libertad libres en sus caras.')
+        used.add(int(cols[k]))
+        out[d] = int(cols[k])
+    return out
 
 
 def _surface(name, el, fc):
@@ -657,19 +712,7 @@ def _bdf_assembly(mesh, A, groups) -> list[str]:
             f = [eid, None, rn, 123456]
             for n, w in zip(c['nodes'], c['weights']):
                 f += [float(w), 123, int(n) + 1]
-            um, used = [], set()
-            cols = (3 * c['nodes'][:, None] + np.arange(3)).ravel()
-            for (r, d), _ in sorted(A['ref_bcs'].items()):
-                if r != c['r']:
-                    continue
-                a = np.abs(c['A'][d]).copy()
-                a[[k for k, col in enumerate(cols) if int(col) in used or int(col) in presc]] = -1
-                k = int(np.argmax(a))
-                used.add(int(cols[k]))
-                um += [int(cols[k]) // 3 + 1, int(cols[k]) % 3 + 1, ]
-                if a[k] <= 0:
-                    raise ExportError(f'Acoplamiento «{c["label"]}»: un desplazamiento remoto prescrito no deja '
-                                      'grados de libertad libres en sus caras.')
+            um = [x for col in _rbe3_pivots(c, A, presc).values() for x in (col // 3 + 1, col % 3 + 1)]
             if um:                              # the prescribed reference DOFs become independent (SPC allowed)
                 f = _line_pad(f) + ['UM'] + um
             out += _large('RBE3', f)

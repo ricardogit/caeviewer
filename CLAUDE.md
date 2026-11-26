@@ -359,8 +359,10 @@ first-constraint-wins): reference points = extra nodes / GRIDs after the mesh (6
 *CLOAD / FORCE + MOMENT; tie → *TIE (POSITION TOLERANCE, ADJUST=NO, surface to surface) / BGSET + BSURFS; rigid
 coupling → *COUPLING + *KINEMATIC / RBE2 on node-based surfaces **grouped by coupled components** (a supported or
 already tied component is left out, as the kernel drops that row; Nastran forbids an SPC on a dependent DOF);
-distributing → *DISTRIBUTING / RBE3 with the kernel's tributary-area weights per node, a prescribed DOF of its
-reference → RBE3 `UM` on the face DOF with the largest coefficient; spring → SPRING1/2 / CELAS2 per component; bolt →
+distributing → *COUPLING + *DISTRIBUTING on the **element-based** surface of the face (CalculiX rejects node-based
+ones and reads no weights; `*EQUATION` rows leave the reference without active rotations: a moment gave u = 0) / RBE3
+with the kernel's tributary-area weights per node, a prescribed DOF of its reference → RBE3 `UM` on the face DOF with
+the largest coefficient; spring → SPRING1/2 / CELAS2 per component; bolt →
 CBAR + PBAR (K1 = K2 = 0.9: exact like the kernel's beam) / chain of `BOLT_SEGMENTS` 10 B31 + *TRANSVERSE SHEAR
 STIFFNESS (linear beam: bending ~1 %); preload → *PRE-TENSION SECTION, step PRELOAD (preload alone, supports at 0) +
 step LOAD (*BOUNDARY, FIXED pretension node, *CLOAD OP=NEW) / BOLT + BOLTFOR + BOLTLD; contact → *SURFACE INTERACTION
@@ -370,13 +372,22 @@ constrained nodes (`follows_shared_nodes`) is not expressible → ExportError. H
 deck (couplings, springs, beams as textbook Timoshenko segments, pretension DOF in two steps, Lagrange multipliers
 scaled by the median stiffness — unscaled they cost 1e-7) solved independently = kernel 1e-12 (.inp) / 3e-11 (.bdf);
 tie / contact decks: their surfaces (= the kernel's triangles) fed back to the kernel as explicit face sets = the run
-(1e-12…1e-15); server: graph study with a remote moment + spring to ground exported and re-solved = the run. Not run
-in Abaqus / CalculiX / Nastran here: their ties (node to surface) and contact (penalty / Lagrange) differ from the
-kernel's dual mortar within discretisation error; CalculiX may need a stick slope on *FRICTION and expands B31 into
-bricks; Abaqus pretension on a B31 chain, RBE3 UM and BGSET/BCTSET continuations follow the manuals, unverified.
+(1e-12…1e-15); server: graph study with a remote moment + spring to ground exported and re-solved = the run.
 meshio cannot read the assembly .inp (SPRING1); the CAE-mode Abaqus parser now reads flat decks without *PART (it
 found no nodes in any exported deck).
-No Abaqus / Nastran / CalculiX run here. Tests `tests/test_export_deck.py`.
+**CalculiX** (`python validate_calculix.py`, image `docker build -t caeviewer-ccx -f docker/calculix.Dockerfile .`,
+ccx 2.24 from conda-forge): the decks run and match the kernel to the .dat print precision (≤ 3e-7) for T10 / T4
+beams, rigid couplings with remote force / moment / displacement + rotation, springs to ground and between rigid
+references; rigid coupling on a partially supported face 7.8e-5; distributing (CalculiX's own tributary weights)
+1.3e-4 force / 1.8e-3 moment; tie (node to surface) 1.3e-4; contact μ 0.3 2.1e-3. Running it found: fields > 20
+characters are fatal («more than 20 characters»: `_fnum` keeps the shortest repr, drops the leading 0 of 0.xxx, then
+fewer digits), weights on node-based surfaces are fatal. **Not reproduced by CalculiX** (listed as `** CalculiX:`
+lines in the deck header, `_calculix_limits`): bolts (B31 with a circular section is rejected, *PRE-TENSION SECTION
+needs a B31; B32 runs but expanded beams do not connect to coupling reference nodes: 3.4× too soft axially, singular
+in shear, with *KINEMATIC or *RIGID BODY), SPRING1/2 on rotations (silently ignored), *BOUNDARY and elements on a
+*DISTRIBUTING reference (ignored / spooles crash); bolted decks need Abaqus or the .bdf. No Abaqus / Nastran run
+here: Abaqus pretension on a B31 chain, RBE3 UM and BGSET/BCTSET continuations follow the manuals, unverified.
+Tests `tests/test_export_deck.py`.
 
 **Assemblies: ties, couplings, springs, bolts (`fem/connectors.py`):** several solids in one mesh (CAD with more than
 one solid — `cad_mesh` meshes each on its own, non-matching interfaces, `MESHER_VERSION 7`: contact faces of two solids
@@ -398,7 +409,8 @@ centroids are far away: the auto tie missed faces, 4 % patch-test error). A node
 the other body. Rigid RBE2 u_i = u_r + θ × r_i; distributing RBE3 [u_r; θ] = M⁻¹Σw_iG_iᵀu_i (lumped area weights); a
 prescribed DOF of a dependent reference → a pivot face DOF (reaction recovered). Bolt = 12×12 Timoshenko beam (circular,
 κ 0.9); **preload** (Abaqus semantics: axial force with the joint assembled) = one extra solve per preloaded bolt
-(≤ `MAX_PRELOADED` 24) and a small C δ = P system. Union-find over bodies / references / ground → an unsupported body
+(≤ `MAX_PRELOADED` 24) and a small C δ = P system (C_ii/(EA/L) < 1e-7 = the bolt clamps nothing — no contact /
+tie between the parts — → ConnectorError; before, |u| ~ 1e12 mm without a warning). Union-find over bodies / references / ground → an unsupported body
 is an error, a non-finite solution too. Kernel: linear static structural only (iso / ortho, no thermal, no time:
 `check_supported`), `summary.connections` {ties [force_N, n_tied, max_gap_m], couplings [displacement_m, rotation_rad,
 reaction], connectors [spring force/moment; bolt axial/shear/torque/bending, stresses, shortening], n_bodies,
