@@ -8,7 +8,7 @@ import pytest
 from app.design.services.fem.export_deck import ExportError, face_elements, write_deck
 from app.design.services.fem.mesh import FEMMesh
 from test_step_files_api import app  # noqa: F401  (module-scoped scratch-DB fixture)
-from validate_export import beam, check_case
+from validate_export import assembly_cases, beam, check_assembly_case, check_case
 
 
 def test_face_elements_maps_boundary_triangles():
@@ -25,6 +25,42 @@ def test_decks_reproduce_the_kernel_problem(capsys):
                                               {'face_set': 'z1', 'pressure': 2e4}, {'gravity': [0, 0, -9.81]}]))
     assert check_case('viga T4', beam(order=1, bcs=[{'face_set': 'fixed', 'dofs': [0, 1, 2], 'values': [0, 0, 0]},
                                                     {'face_set': 'tip', 'dofs': [1], 'values': [1e-4]}]))
+
+
+@pytest.mark.parametrize('k', range(6))
+def test_assembly_decks_reproduce_the_kernel(k, capsys):
+    """Couplings, springs, bolts (preload in two steps) solved again from the decks; tie / contact surfaces fed back
+    to the kernel (validate_export.py section 2)."""
+    name, spec = assembly_cases()[k]
+    assert check_assembly_case(name, spec)
+
+
+def test_assembly_conflicts_and_cards():
+    from app.design.services.fem.export_deck import write_deck as wd
+    name, spec = assembly_cases()[1]                   # rigid coupling on a face with a partial support
+    m = FEMMesh(np.asarray(spec['nodes']), np.asarray(spec['elements']),
+                face_sets={k: np.asarray(v) for k, v in spec['face_sets'].items()})
+    inp, bdf = wd(m, spec, 'inp'), wd(m, spec, 'bdf')
+    assert inp.count('*KINEMATIC') == 2 and '*DISTRIBUTING' in inp and 'TYPE=SPRING2' in inp
+    assert bdf.count('RBE2    ') == 2 and 'RBE3*' in bdf and 'CELAS2*' in bdf
+    name, spec = assembly_cases()[0]                   # remote uz on a distributing reference → RBE3 UM
+    m = FEMMesh(np.asarray(spec['nodes']), np.asarray(spec['elements']),
+                face_sets={k: np.asarray(v) for k, v in spec['face_sets'].items()})
+    inp, bdf = wd(m, spec, 'inp'), wd(m, spec, 'bdf')
+    assert '*PRE-TENSION SECTION' in inp and '*BOUNDARY, FIXED' in inp and inp.count('*STEP') == 2
+    assert 'UM' in bdf and 'BOLTLD = 1' in bdf and 'BOLTFOR*' in bdf and 'CBAR*' in bdf
+    bad = {**spec, 'connectors': [{'kind': 'bolt', 'a': 'ha', 'b': 'nope', 'diameter': 0.008}]}
+    with pytest.raises(ExportError, match='nope'):
+        wd(m, bad, 'inp')
+
+
+def test_cae_parser_reads_flat_exported_deck(tmp_path):
+    from app.cae.services.mesh_parser import parse_mesh
+    m = FEMMesh.generate_cantilever(length=0.5, width=0.025, height=0.025, n_along_length=4, order=2)
+    p = tmp_path / 'deck.inp'
+    p.write_text(write_deck(m, beam(n=4), 'inp'), encoding='utf-8')
+    r = parse_mesh(str(p))
+    assert len(r['nodes']) == m.n_nodes and len(r['elements']['tetra10']) == len(m.elements)
 
 
 def test_unsupported_studies_are_rejected():

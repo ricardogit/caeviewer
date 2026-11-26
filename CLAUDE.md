@@ -354,6 +354,28 @@ small field with `+` continuations, LOAD combines FORCE/PLOAD4 (SID 100) and GRA
 para Abaqus / CalculiX» / «Nastran» (latest run, error shown in the menu). Hito `python validate_export.py [--server …]`:
 each deck read back by meshio + independent readers applying the formats' conventions, solved: load vector .inp
 1e-15 / .bdf ≤ 1.3e-8 (10 digits), supports identical, displacement = kernel (1e-15 direct, 7e-9 vs the kernel's PCG).
+**Assemblies** (`_assembly`: resolved like the kernel — auto pairs, default tolerances, centroid reference points,
+first-constraint-wins): reference points = extra nodes / GRIDs after the mesh (6 DOF) with remote *BOUNDARY / SPC and
+*CLOAD / FORCE + MOMENT; tie → *TIE (POSITION TOLERANCE, ADJUST=NO, surface to surface) / BGSET + BSURFS; rigid
+coupling → *COUPLING + *KINEMATIC / RBE2 on node-based surfaces **grouped by coupled components** (a supported or
+already tied component is left out, as the kernel drops that row; Nastran forbids an SPC on a dependent DOF);
+distributing → *DISTRIBUTING / RBE3 with the kernel's tributary-area weights per node, a prescribed DOF of its
+reference → RBE3 `UM` on the face DOF with the largest coefficient; spring → SPRING1/2 / CELAS2 per component; bolt →
+CBAR + PBAR (K1 = K2 = 0.9: exact like the kernel's beam) / chain of `BOLT_SEGMENTS` 10 B31 + *TRANSVERSE SHEAR
+STIFFNESS (linear beam: bending ~1 %); preload → *PRE-TENSION SECTION, step PRELOAD (preload alone, supports at 0) +
+step LOAD (*BOUNDARY, FIXED pretension node, *CLOAD OP=NEW) / BOLT + BOLTFOR + BOLTLD; contact → *SURFACE INTERACTION
+(hard, *FRICTION μ) + *CONTACT PAIR SMALL SLIDING, increments 1/load_steps / BCTSET (μ, MIND/MAXD ± search) + BSURFS,
+BCSET. Repeated BGSET/BCTSET groups start under SID1 (field 3). The rigid-coupling fallback that follows already
+constrained nodes (`follows_shared_nodes`) is not expressible → ExportError. Hito section 2: a full reader of each
+deck (couplings, springs, beams as textbook Timoshenko segments, pretension DOF in two steps, Lagrange multipliers
+scaled by the median stiffness — unscaled they cost 1e-7) solved independently = kernel 1e-12 (.inp) / 3e-11 (.bdf);
+tie / contact decks: their surfaces (= the kernel's triangles) fed back to the kernel as explicit face sets = the run
+(1e-12…1e-15); server: graph study with a remote moment + spring to ground exported and re-solved = the run. Not run
+in Abaqus / CalculiX / Nastran here: their ties (node to surface) and contact (penalty / Lagrange) differ from the
+kernel's dual mortar within discretisation error; CalculiX may need a stick slope on *FRICTION and expands B31 into
+bricks; Abaqus pretension on a B31 chain, RBE3 UM and BGSET/BCTSET continuations follow the manuals, unverified.
+meshio cannot read the assembly .inp (SPRING1); the CAE-mode Abaqus parser now reads flat decks without *PART (it
+found no nodes in any exported deck).
 No Abaqus / Nastran / CalculiX run here. Tests `tests/test_export_deck.py`.
 
 **Assemblies: ties, couplings, springs, bolts (`fem/connectors.py`):** several solids in one mesh (CAD with more than
@@ -381,7 +403,8 @@ is an error, a non-finite solution too. Kernel: linear static structural only (i
 `check_supported`), `summary.connections` {ties [force_N, n_tied, max_gap_m], couplings [displacement_m, rotation_rad,
 reaction], connectors [spring force/moment; bolt axial/shear/torque/bending, stresses, shortening], n_bodies,
 n_constraints}; equilibrium scaled by the load path (`scale_N`: a pure remote moment has no net force). Topology / ROM /
-uncertainty / adaptive → 422 `connections_unsupported` (`prepare_spec` when not full_kernel); export → ExportError.
+uncertainty / adaptive → 422 `connections_unsupported` (`prepare_spec` when not full_kernel); export → .inp / .bdf
+(see Export).
 Graph: node type **CONNECTOR** (`connector_type` tie | spring | bolt; `tie_mode` auto | faces, master `entity_ids` /
 `face_set` + `slave_entity_ids` / `slave_face_set`, `tolerance_mm`; side A `entity_ids` / `face_set`, side B
 `entity_ids_b` / `face_set_b` or `to_ground`, `coupling`, points `point_x..` / `b_point_x..` mm, kx ky kz + `k_unit`
@@ -395,7 +418,7 @@ distributing −0.34 / −0.33 %, offset force = force + F×e exact; remote rota
 8e-11; bolt axial / transverse / torsion exact 1e-12; preload N = P to 1e-10, self-equilibrated, separating load Φ 0.018;
 CAD stepped bar of two solids (partial contact) + auto tie vs one solid −0.009 %, deterministic. Server: inline tied
 assembly = local; graph study with a remote moment and a spring on the same face. Tests `tests/test_connectors.py`. Not
-done: bolt pretension inside the solid (beam only), ties in topology / ROM / export, sliding couplings.
+done: bolt pretension inside the solid (beam only), ties in topology / ROM, sliding couplings.
 
 **Contact with separation and Coulomb friction (`fem/contact.py`):** spec `contacts` [{label, master, slave (face sets)
 | auto: true, friction μ (0 = frictionless), search m}], `contact_settings` {load_steps 1, max_iter 100}; small sliding,
@@ -420,7 +443,8 @@ normal_force_N, force_on_slave_N (incl. stick tractions), max_pressure_Pa, conta
 max_open_gap_m, max_slip_m, max_stick_utilisation, …], `contact_solution` {iterations, load_steps, converged, history,
 stuck_start}; extra fields `cpress` [MPa], `cstatus` (1 slip, 2 stick); non-convergence → warning. Graph: CONNECTOR
 `connector_type: 'contact'` (`tie_mode` auto | faces like the tie, `friction`, `search_mm`, `load_steps` → the largest
-in `contact_settings`); topology / ROM / uncertainty / adaptive → 422 (`has_connections`), export → ExportError. UI
+in `contact_settings`); topology / ROM / uncertainty / adaptive → 422 (`has_connections`), export → *CONTACT PAIR /
+BCTSET. UI
 `ConnectorFields.jsx` (contact option), Results rows «Contacto». Hito `python validate_contact.py [--server …]
 [--quick] [--no-cad]` (~3 min): patch test with non-matching T4/T10 meshes (either slave, auto) = the tie's error
 (≤ 3.4e-4, mortar quadrature), N exact; dragged block slip force = μN (1e-7), small drag sticks = tie (1e-15); lift-off
@@ -431,8 +455,8 @@ radius / p0 +0.60 / −1.31 % at h 0.3 mm, −0.08 / −0.13 % at 0.14 mm (18.7K
 auto contact μ 0.5): small lateral load = tied bar (1e-11, stuck start), eccentricity 7.2 mm opens part of the face (27
 it.), 14 mm > h/2 → the singular error. Server: T10 blocks through the queue = local, cpress/cstatus in the surface
 pack. Tests `tests/test_contact.py`. Not done: finite sliding (the mortar operator is built once on the reference
-configuration), semi-smooth Newton (fixed point: tens of iterations on mixed stick/slip), contact in topology / ROM /
-export, contact with thermal / non-linear materials.
+configuration), semi-smooth Newton (fixed point: tens of iterations on mixed stick/slip), contact in topology / ROM,
+contact with thermal / non-linear materials.
 
 **BC/LOAD on CAD faces:** BC/LOAD nodes store `entity_ids` (persistent face UUIDs from `geometry_entities`).
 `app/geometry/resolve.py` resolves them to the study geometry version (following `parent_entity_id`);

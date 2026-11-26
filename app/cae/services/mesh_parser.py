@@ -813,6 +813,7 @@ def _parse_abaqus_inp(file_path: str) -> dict:
     elem_etype:     str  = ''
     mode:           int  = MODE_NONE
     in_part:        bool = False
+    seen_part:      bool = False   # no *Part at all → flat deck (e.g. CAE Viewer's own .inp export)
 
     def _commit_nodes():
         """Commit part_nodes to global_nodes and build part_local_map."""
@@ -831,19 +832,21 @@ def _parse_abaqus_inp(file_path: str) -> dict:
                     mode = MODE_NONE
 
                     if upper.startswith('*PART'):
-                        in_part = True
+                        in_part = seen_part = True
                         part_nodes.clear()
                         part_local_map.clear()
                         nodes_committed[0] = False
                     elif upper.startswith('*END PART'):
                         _commit_nodes()   # commit any nodes not yet committed
                         in_part = False
-                    elif upper.startswith('*NODE') and not upper.startswith('*NODE OUTPUT') \
-                            and not upper.startswith('*NSET'):
+                    elif upper.startswith('*NODE') and not upper.startswith(('*NODE OUTPUT', '*NODE FILE',
+                                                                              '*NODE PRINT')):
+                        in_part = in_part or not seen_part      # flat deck: one implicit part
                         if in_part:
                             mode = MODE_NODE
                     elif upper.startswith('*ELEMENT') and not upper.startswith('*ELEMENT OUTPUT') \
                             and not upper.startswith('*ELSET'):
+                        in_part = in_part or not seen_part
                         if in_part:
                             # Commit nodes on first *Element encounter
                             _commit_nodes()

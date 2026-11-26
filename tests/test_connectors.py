@@ -196,9 +196,10 @@ def test_unsupported_physics_rejected():
     with pytest.raises(cn.ConnectorError):
         cn.check_supported(spec)
     from app.design.services.fem.export_deck import ExportError, check_spec
-    spec['material']['type'] = 'linear_elastic_isotropic'
-    with pytest.raises(ExportError, match='uniones'):
+    with pytest.raises(ExportError, match='isótropo'):
         check_spec(spec)
+    spec['material']['type'] = 'linear_elastic_isotropic'
+    check_spec(spec)                                   # assemblies are exported (tests/test_export_deck.py)
 
 
 # ── graph mapping ───────────────────────────────────────────────────────────

@@ -134,9 +134,11 @@ def test_graph_contact_node():
         g2s._connector_node(ctx, _node('x', connector_type='contact', tie_mode='faces', face_set='a'), spec)
 
 
-def test_contact_rejected_by_export_and_tools():
-    from app.design.services.fem.export_deck import ExportError, check_spec
-    spec = inline(blocks(1), contacts=[{'auto': True}])
-    with pytest.raises(ExportError):
-        check_spec(spec)
-    assert cn.has_connections(spec)
+def test_contact_exported_but_rejected_by_tools():
+    from app.design.services.fem.export_deck import write_deck
+    from app.design.services.fem.kernel import FEMKernel
+    spec = inline(blocks(1), contacts=[{'auto': True, 'friction': 0.25}])
+    mesh, _ = FEMKernel()._build_mesh(spec)
+    inp, bdf = write_deck(mesh, spec, 'inp'), write_deck(mesh, spec, 'bdf')
+    assert '*CONTACT PAIR' in inp and '*FRICTION' + chr(10) + '0.25' in inp and 'BCSET = 1' in bdf and 'BCTSET*' in bdf
+    assert cn.has_connections(spec)                    # topology / ROM / uncertainty / adaptive → 422
