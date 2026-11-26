@@ -155,6 +155,6 @@ describe('ResultsRunList', () => {
     render(<ResultsRunList />);
     await waitFor(() => expect(screen.getAllByTestId('run-item')).toHaveLength(2));
     await waitFor(() => expect(useResultsStore.getState().runId).toBe('bbbbbbbb2'));
-    expect(axios.get).toHaveBeenCalledWith('/api/design/solver/bbbbbbbb2/surface', { responseType: 'arraybuffer' });
+    expect(axios.get).toHaveBeenCalledWith('/api/design/solver/bbbbbbbb2/surface', { params: {}, responseType: 'arraybuffer' });
   });
 });

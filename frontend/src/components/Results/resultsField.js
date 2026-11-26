@@ -11,7 +11,14 @@ export const FIELDS = {
   ep: { label: 'εp plástica', unit: '' },
   T: { label: 'Temperatura', unit: '°C' },
   q: { label: '|q| flujo', unit: 'W/m²' },
+  // FASE 11.2 comparison (header.compare): the other run on this surface and the differences (this − other)
+  b_vm: { label: 'Von Mises (comparado)', unit: 'MPa' },
+  d_vm: { label: 'Δ Von Mises', unit: 'MPa' },
+  d_umag: { label: '|Δu|', unit: 'mm' },
 };
+
+/** True when the pack carries a comparison with another run (GET /surface?against=). */
+export const hasCompare = (pack) => Boolean(pack?.header?.compare && !pack.header.compare.error && pack.d_vm);
 
 /** Fields present in a pack: header.fields lists the stored groups ('u', 'vm', 'T', 'q'). */
 export function availableFields(pack) {
@@ -22,6 +29,7 @@ export function availableFields(pack) {
   if (groups.includes('T')) out.push('T', 'q');
   // generic nodal fields of the newer physics (piezo φ, fluid velocity/pressure, magnetic B …): 'x_<key>'
   (pack?.header?.extra_fields || []).forEach((m) => out.push(`x_${m.key}`));
+  if (hasCompare(pack)) out.push('d_vm', 'd_umag', 'b_vm');
   return out;
 }
 
@@ -36,8 +44,12 @@ export function fieldValues(pack, field) {
   const n = pack.nNodes;
   const out = new Float32Array(n);
   const u = pack.u.data;
-  if (field === 'vm' || field === 'T' || field === 'q' || field === 'ep' || field.startsWith('x_')) {
+  if (field === 'vm' || field === 'T' || field === 'q' || field === 'ep' || field === 'b_vm' || field === 'd_vm'
+    || field.startsWith('x_')) {
     out.set(pack[field].data);
+  } else if (field === 'd_umag') {
+    const d = pack.d_u.data;
+    for (let i = 0; i < n; i += 1) out[i] = Math.hypot(d[3 * i], d[3 * i + 1], d[3 * i + 2]);
   } else if (field === 'umag') {
     for (let i = 0; i < n; i += 1) out[i] = Math.hypot(u[3 * i], u[3 * i + 1], u[3 * i + 2]);
   } else {
@@ -74,7 +86,7 @@ export function autoScale(pack) {
 
 /** Normalized colour coordinate; signed components use a symmetric range so 0 is the mid colour. */
 export function normalizer(field, [lo, hi]) {
-  if (field === 'ux' || field === 'uy' || field === 'uz') {
+  if (field === 'ux' || field === 'uy' || field === 'uz' || field === 'd_vm') {
     const m = Math.max(Math.abs(lo), Math.abs(hi)) || 1;
     return { min: -m, max: m, t: (v) => (v + m) / (2 * m) };
   }

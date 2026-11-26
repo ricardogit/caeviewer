@@ -6,6 +6,7 @@ import axios from 'axios';
 import { parsePack } from '../utils/romPack';
 
 const API = '/api/design/solver';
+const POST = '/api/design/post';
 export const FIELD_RUN_PURPOSES = ['run', 'reproduce', 'adaptive', 'env_rom', 'env_mc'];
 
 const useResultsStore = create((set, get) => ({
@@ -17,6 +18,9 @@ const useResultsStore = create((set, get) => ({
   error: null,
   field: 'vm',          // vm | umag | ux | uy | uz
   scale: null,          // deformation scale (null = auto)
+  against: null,        // FASE 11.2: run compared with (its fields on this run's surface: b_vm, d_vm, d_u)
+  hotspots: null,       // FASE 11.2: GET /post/runs/<run>/hotspots
+  hotspotsLoading: false,
 
   setField: (field) => set({ field }),
   /** Show a pack computed elsewhere (FASE 10.7 scenario explorer) under run id `runId`. */
@@ -31,7 +35,8 @@ const useResultsStore = create((set, get) => ({
     if (!runId) return;
     set({ stepLoading: true });
     try {
-      const r = await axios.get(`${API}/${runId}/surface`, { params: { step }, responseType: 'arraybuffer' });
+      const r = await axios.get(`${API}/${runId}/surface`, {
+        params: { step, ...(get().against ? { against: get().against } : {}) }, responseType: 'arraybuffer' });
       if (get().runId !== runId) return;
       set({ pack: parsePack(r.data), stepLoading: false });
     } catch (e) {
@@ -61,9 +66,13 @@ const useResultsStore = create((set, get) => ({
       set({ runId: null, pack: null, error: null });
       return;
     }
-    set({ runId, loading: true, error: null, pack: null, scale: null });
+    const keep = get().runId === runId;                  // re-open (comparison changed): keep the view
+    set({ runId, loading: true, error: null, pack: keep ? get().pack : null, scale: keep ? get().scale : null,
+      ...(keep ? {} : { against: null, hotspots: null }) });
+    const { against } = get();
     try {
-      const r = await axios.get(`${API}/${runId}/surface`, { responseType: 'arraybuffer' });
+      const r = await axios.get(`${API}/${runId}/surface`, {
+        params: against ? { against } : {}, responseType: 'arraybuffer' });
       if (get().runId !== runId) return;
       set({ pack: parsePack(r.data), loading: false });
     } catch (e) {
@@ -76,6 +85,32 @@ const useResultsStore = create((set, get) => ({
       set({ loading: false, error: msg });
     }
   },
+
+  /** Compare with another finished run (null = stop): reloads the surface with ?against=. */
+  setAgainst: async (against) => {
+    const { runId, open } = get();
+    if (against === runId) return;
+    set({ against: against || null });
+    if (runId) await open(runId);
+  },
+
+  loadHotspots: async () => {
+    const { runId } = get();
+    if (!runId) return null;
+    set({ hotspotsLoading: true });
+    try {
+      const step = get().pack?.header?.dynamic ? get().pack?.header?.step : undefined;
+      const r = await axios.get(`${POST}/runs/${runId}/hotspots`, { params: step != null ? { step } : {} });
+      if (get().runId === runId) set({ hotspots: r.data, hotspotsLoading: false });
+      return r.data;
+    } catch (e) {
+      if (get().runId === runId) {
+        set({ hotspotsLoading: false, hotspots: { error: e.response?.data?.error || e.message, hotspots: [] } });
+      }
+      return null;
+    }
+  },
+  clearHotspots: () => set({ hotspots: null }),
 }));
 
 export default useResultsStore;

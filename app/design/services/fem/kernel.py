@@ -1876,11 +1876,14 @@ class FEMKernel:
             for node in result_nodes:
                 if (node.properties or {}).get('linked_run_id'):
                     continue                 # RESULT linked to another study's run (USES_FLOW input): keep it
+                # merge: the user's keys (FASE 11.2 targets) stay; the old placeholder safety factor is dropped
+                # (the real one comes from /api/design/post: hot spots and dashboard)
+                props = {k: v for k, v in (node.properties or {}).items() if k != 'safety_factor'}
                 node.properties = {
+                    **props,
                     'run_id': str(run_id),
                     'max_von_mises_mpa': summary.get('max_von_mises_mpa'),
                     'max_displacement_mm': summary.get('max_displacement_mm'),
-                    'safety_factor': 1.0,  # placeholder
                 }
 
             db.session.commit()

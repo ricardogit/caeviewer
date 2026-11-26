@@ -17,6 +17,7 @@ import CadGeometryFields from './CadGeometryFields';
 import MorphFields from './MorphFields';
 import ConnectorFields, { RemoteBCFields, RemoteLoadFields } from './ConnectorFields';
 import AnalysisFields from './AnalysisFields';
+import TargetFields from './TargetFields';
 import PlasticityFields from './PlasticityFields';
 import OrthotropicFields from './OrthotropicFields';
 import HyperelasticFields from './HyperelasticFields';
@@ -792,6 +793,8 @@ export default function NodePanel({ node, graphId, onClose }) {
               transporte; su velocidad y su huella entran en el estudio.
             </Typography>
             <FluidRunPicker value={props.linked_run_id} onChange={(v) => setProp('linked_run_id', v || null)} />
+            <TargetFields props={props} setProp={setProp}
+              errors={Object.fromEntries((serverErrors || fieldErrors).map((e) => [e.key, e.message]))} />
           </Box>
         )}
 

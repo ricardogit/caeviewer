@@ -350,7 +350,7 @@ def reproducibility(run_id):
 
 @bp.route('/<string:run_id>/report', methods=['GET'])
 def run_report(run_id):
-    """Run report. ?format=markdown (default) | jsonld; ?download=1 as attachment."""
+    """Run report. ?format=markdown (default) | jsonld | html (FASE 11.2, self-contained 3-D); ?download=1."""
     from flask import Response
     from app.design.models.simulation import SimulationRun
     from app.design.services.traceability.reporter import AutoReporter
@@ -358,6 +358,9 @@ def run_report(run_id):
     if not run:
         return jsonify({'error': 'Run not found'}), 404
     fmt = request.args.get('format', 'markdown').lower()
+    if fmt == 'html':
+        from app.design.api.post_routes import report_html
+        return report_html(str(run.id))
     reporter = AutoReporter(base_url=request.host_url.rstrip('/'))
     if fmt == 'jsonld':
         body = jsonify(reporter.generate_jsonld(run))
@@ -909,6 +912,25 @@ def run_surface(run_id):
         header['extra_fields'].append({**meta, 'min': float(np.min(data)), 'max': float(np.max(data))})
         header['units'][f"x_{meta['key']}"] = meta.get('unit', '')
         arrays.append((f"x_{meta['key']}", vals))
+    against = request.args.get('against')               # FASE 11.2: B on A's surface + differences
+    if against and has_u:
+        from app.design.services.post import compare as _cmp, service as _post
+        from app.design.services.post.data import PostError, RunData
+        other = _post.get_run(against)
+        try:
+            if other is None:
+                raise PostError('Run de comparación no encontrado.')
+            ca = _cmp.compare(RunData(path, ustep), _post.load(other),
+                              bool(run.mesh_hash) and run.mesh_hash == other.mesh_hash)
+            if not np.array_equal(ca['nodes'], used):
+                raise PostError('Superficie del run distinta de la del pack.')
+            arrays += [('b_vm', (np.asarray(ca['b_vm'], float) / 1e6).astype(np.float32)),
+                       ('d_vm', (np.asarray(ca['d_vm'], float) / 1e6).astype(np.float32)),
+                       ('d_u', (np.asarray(ca['d_u'], float) * 1000.0).astype(np.float32))]
+            header['compare'] = {'against': str(other.id), **ca['info']}
+            header['units'].update({'b_vm': 'MPa', 'd_vm': 'MPa', 'd_u': 'mm'})
+        except PostError as e:
+            header['compare'] = {'against': against, 'error': str(e)}
     if EP is not None:
         header['max_ep'] = float(np.max(EP)) if len(EP) else 0.0
         arrays.append(('ep', np.asarray(EP, float)[used].astype(np.float32)))

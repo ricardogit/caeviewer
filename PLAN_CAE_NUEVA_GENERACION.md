@@ -1410,6 +1410,16 @@ malla, el límite por espesor, el ROM POD, la topología, Monte Carlo, la simili
 - **Informe HTML autónomo** con la superficie 3D incrustada (binpack + Three.js en un solo archivo), sumario, hash
   y procedencia; completa los informes Markdown / JSON-LD de FASE 7.
 - Gráficas atributo ↔ resultado sobre el historial del estudio (alimentan 11.3 y 11.8).
+- **Estado (2026-11-25)**: hecho (`app/design/services/post/`, API `/api/design/post`, modo Resultados). Puntos
+  calientes = máximos locales de superficie con supresión por radio, cara (la más pequeña de las que tocan el nodo:
+  agujero / redondeo antes que la cara plana; caras CAD por `F_<i>` → `geometry_entities`), FS frente a σadm del nodo
+  RESULT, σy del run o del MATERIAL del estudio; convergencia local = pico de otro run del árbol que solo difiere en la
+  malla. Comparación exacta (mismo `mesh_hash`) o interpolada con las funciones de forma T4/T10 (localización
+  vectorizada), «lado a lado» en la misma escena (una cámara, una escala). Tablero = último run de cada versión
+  frente a los objetivos del nodo RESULT (`target_*`, en el esquema de 11.15); historial con las entradas que varían.
+  Informe HTML de un archivo con visor WebGL propio (no Three.js: sin red). Hito `validate_post.py`: interpolación
+  1e-15, diferencia exacta 0, placa con agujero +1.16 % vs Heywood con los dos picos en la cara del agujero.
+  Pendiente: nodo REQUIREMENT, criterios distintos de σvM (Tresca, principal, fatiga), coste económico.
 
 ### 11.3 Exploración y optimización de diseño (`app/design/services/explore/`)
 

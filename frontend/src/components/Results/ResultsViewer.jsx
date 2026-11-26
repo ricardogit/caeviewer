@@ -14,7 +14,12 @@ import {
 import { AccountTree, PlayArrow, Pause } from '@mui/icons-material';
 import useResultsStore from '../../stores/resultsStore';
 import { colormap, COLORBAR_CSS } from '../../utils/colormap';
-import { autoScale, fieldMeta, availableFields, fieldValues, fmt, normalizer, range } from './resultsField';
+import {
+  autoScale, fieldMeta, availableFields, fieldValues, fmt, normalizer, range, hasCompare,
+} from './resultsField';
+import {
+  CompareBar, CompareMesh, HotspotMarkers, HotspotPanel, PostButtons, StudyDashboard, compareValues,
+} from './PostTools';
 import { fieldThreshold, isConcentration, logNormalizer } from './swOverlays';
 import { ProbeCharts, SWOverlay, SWToolbar } from './SWTools';
 import { DynamicBar, DynamicCharts, ModeAnimator, dynamicRows } from './DynamicTools';
@@ -355,6 +360,10 @@ function TimeBar({ header }) {
 
 export default function ResultsViewer() {
   const { pack, runId, loading, error, field: chosen, setField, scale, setScale } = useResultsStore();
+  const { runs, against, setAgainst, hotspots, hotspotsLoading, loadHotspots, clearHotspots } = useResultsStore();
+  const [showHot, setShowHot] = useState(false);
+  const [sideBySide, setSideBySide] = useState(false);
+  const [dashOpen, setDashOpen] = useState(false);
   const fields = useMemo(() => availableFields(pack), [pack]);
   const field = fields.includes(chosen) ? chosen : (fields[0] || 'vm');
   const hasU = fields.includes('umag');
@@ -370,6 +379,13 @@ export default function ResultsViewer() {
   const canLog = isSW && isConcentration(field);
   const useLog = canLog && logScale;
   const level = field in levels ? levels[field] : (isSW ? fieldThreshold(pack?.header?.summary, field) : null);
+  // FASE 11.2: side by side = the compared run beside this one, same camera and colour range (σvM or |u|)
+  const sbs = sideBySide && hasCompare(pack) && (field === 'vm' || field === 'umag');
+  const sbsOffset = pack ? 1.25 * Math.max(1e-9, pack.header.bbox_mm[1][0] - pack.header.bbox_mm[0][0]) : 0;
+  const dynStep = pack?.header?.dynamic ? pack.header.step : null;
+  useEffect(() => {
+    if (showHot && runId && pack && (pack.header?.fields || []).includes('vm')) loadHotspots();
+  }, [showHot, runId, dynStep, Boolean(pack), loadHotspots]);   // eslint-disable-line react-hooks/exhaustive-deps
 
   const geometry = useMemo(() => {
     if (!pack) return null;
@@ -390,9 +406,13 @@ export default function ResultsViewer() {
     if (!values) return null;
     // frequency / time steps share one colour range for σvM (modes: each its own, amplitudes are arbitrary)
     const dynAll = dyn && dyn.kind !== 'modes' && field === 'vm' ? [0, dyn.max_vm_all_mpa] : null;
-    const r = series ? [series.min_all, series.max_all] : dynAll || range(values);
+    let r = series ? [series.min_all, series.max_all] : dynAll || range(values);
+    if (sbs) {
+      const [lo, hi] = range(compareValues(pack, field));
+      r = [Math.min(r[0], lo), Math.max(r[1], hi)];
+    }
     return useLog ? logNormalizer(r) : normalizer(field, r);
-  }, [values, field, series, useLog, dyn]);
+  }, [values, field, series, useLog, dyn, sbs, pack]);
 
   useEffect(() => {
     if (!geometry || !values) return;
@@ -434,6 +454,8 @@ export default function ResultsViewer() {
         )}
         {isSW && pack && <SWOverlay pack={pack} field={field} values={values} arrows={arrows} level={level} />}
         <ModeAnimator geometry={geometry} pack={pack} k={k} active={animate && dyn?.kind === 'modes'} />
+        {sbs && <CompareMesh pack={pack} field={field} k={k} norm={norm} offset={sbsOffset} />}
+        {showHot && <HotspotMarkers pack={pack} hotspots={hotspots?.hotspots} k={k} />}
         <FitOnce box={box} keyId={runId} />
         <GizmoHelper alignment="bottom-left" margin={[56, 56]}>
           <GizmoViewport axisColors={['#ff4060', '#80ff40', '#4080ff']} labelColor="white" />
@@ -477,6 +499,14 @@ export default function ResultsViewer() {
               </Box>
             </Tooltip>}
             {pack.header?.times?.length > 1 && <TimeBar header={pack.header} />}
+            {hasU && !isSW && (
+              <>
+                <PostButtons showHot={showHot} toggleHot={() => { if (showHot) clearHotspots(); setShowHot(!showHot); }}
+                  openDashboard={() => setDashOpen(true)} />
+                <CompareBar runs={runs} runId={runId} against={against} setAgainst={setAgainst}
+                  compare={pack.header?.compare} sideBySide={sideBySide} setSideBySide={setSideBySide} />
+              </>
+            )}
             {dyn && <DynamicBar dyn={dyn} animate={animate} setAnimate={setAnimate} showCharts={showDynCharts}
               setShowCharts={setShowDynCharts} />}
             {isSW && <SWToolbar runId={runId} pack={pack} field={field} step={pack.header?.step} arrows={arrows}
@@ -486,6 +516,15 @@ export default function ResultsViewer() {
           </Box>
           {isSW && showProbes && <ProbeCharts summary={pack.header.summary} />}
           {dyn && showDynCharts && <DynamicCharts summary={pack.header.summary} />}
+          {showHot && <HotspotPanel data={hotspots} loading={hotspotsLoading}
+            onClose={() => { setShowHot(false); clearHotspots(); }} />}
+          {sbs && (
+            <Typography sx={{ position: 'absolute', top: 52, left: 12, color: '#90caf9', fontSize: 11,
+              bgcolor: '#1a1a1acc', px: 1, borderRadius: 1 }}>
+              Izquierda: run {runId.slice(0, 8)} · derecha: run {pack.header.compare.against.slice(0, 8)} (misma escala)
+            </Typography>
+          )}
+          <StudyDashboard open={dashOpen} onClose={() => setDashOpen(false)} graphId={pack.header?.graph_id} />
           <Box sx={{ position: 'absolute', bottom: 12, right: 12, bgcolor: '#1a1a1add', p: 1, borderRadius: 1,
             border: '1px solid #333', minWidth: 220 }}>
             <Typography sx={{ color: '#90caf9', fontSize: 11, mb: 0.5 }}>

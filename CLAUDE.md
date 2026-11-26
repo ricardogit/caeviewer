@@ -1132,6 +1132,51 @@ The study (DesignGraph) is the context of the whole UI; tools are modes around i
   (tip deflection −0.64 % vs Timoshenko, closed surface) → SPA bundle; deletes its study. ~3 s.
   Tests: `components/Workspace/Workspace.test.jsx`.
 
+## Decision-Oriented Post-Processing (FASE 11.2)
+
+`app/design/services/post/` + API `/api/design/post` (`post_routes.py`). Reads the run HDF5 (`data.RunData`: nodes,
+elements, surface triangles, u, nodal σvM at a step, volume, node areas); never Gmsh in the web process.
+- **Hot spots** (`hotspots.py`, `GET /runs/<run>/hotspots[?step=&n=]`): surface nodes ≥ all 1-ring neighbours, taken
+  by decreasing σvM with non-maximum suppression (radius max(6 % of the diagonal, 3 h)), ≥ 30 % of the peak, ≤ 8;
+  region = flood fill ≥ 90 % of the value. Face = the **smallest** face set touching the node (T10: mid nodes too — a
+  corner-only lookup missed every peak on a mid node), so a hole / fillet wins over the flat face it meets; CAD
+  faces `F_<i>` → `geometry_entities` label + entity id (faces only from the mesh cache / parametric rebuild,
+  `service.face_sets`). Limit: RESULT `target_max_vm_mpa`, else the run's `sigma_y`, else the study MATERIAL's
+  `yield_strength` (linear specs carry no σy) → safety factor + ok/warn(< 1.1)/fail; mode shapes are relative (no
+  margin). **Local convergence**: the latest other done run of the study tree whose `parameter_delta` touches only
+  mesh keys (`MESH_ONLY`; inline meshes: same volume to 1e-3) → its **max** σvM within half the radius of each hot
+  spot (interpolating at the point averaged the peak with the neighbouring face: +5.3 % instead of +1.1 %), change
+  < 5 % = converged. `surface_index` = position in the `/surface` pack.
+- **Comparison** (`compare.py`): same `mesh_hash` → node by node; else B's fields at A's surface nodes with B's
+  shape functions (T4 linear, T10 quadratic; `locate` = k-nearest tet centroids + barycentric test, retried with 4k
+  up to 256 — elongated tets' centroids are far; outside points → clipped projection, `outside_fraction` = geometry
+  changed). `GET /api/design/solver/<run>/surface?against=<run>` adds `b_vm`, `d_vm` [MPa], `d_u` [mm] (A − B) +
+  header `compare` {mode exact|interpolated, max_abs_d_vm_mpa, max_rel_d_vm, max_d_u_mm, outside_fraction};
+  `GET /runs/<a>/compare/<b>` = the summary + metrics + parameter_delta.
+- **Dashboard** (`GET /<graph>/dashboard`): latest done run of every version of the tree → mass (tet volume × ρ),
+  max |u|, σvM, FS, f1, wall time, DOF; lights vs RESULT targets `target_max_u_mm`, `target_max_vm_mpa`,
+  `target_min_sf` (≥ 1), `target_max_mass_kg`, `target_min_f1_hz`, `target_max_wall_s` (schema `RESULT`,
+  `TARGET_KEYS`): fail / warn (within 10 %) / ok / none. The kernel's RESULT write-back now **merges** (it replaced
+  the node's properties and wrote a placeholder safety factor 1.0). **History** (`GET /<graph>/history`): runs of the
+  tree, flattened canonical inputs that vary (numeric lists → `key.i`) + results.
+- **HTML report** (`report_html.py`, `GET /runs/<run>/report.html`, also `/api/design/solver/<run>/report?format=html`):
+  one file, base64 float32 surface (≤ 400K triangles) + a hand-written WebGL viewer (orbit / zoom / deformed, σvM or
+  |u|, legend, hot spot labels), summary, hot spots, targets, parameter delta, hashes and environment. No network.
+- UI: Results toolbar «Puntos calientes» (markers on the deformed shape + table), «Comparar con» (Δσ / |Δu| / B's σ
+  as fields, «Lado a lado» = B drawn beside A in the same scene with a shared colour range), «Tablero» (versions ×
+  metrics with lights + scatter attribute ↔ result) — `Results/PostTools.jsx`, `resultsStore` (`against`,
+  `hotspots`); RESULT node `DesignGraph/TargetFields.jsx`; TopBar Exportar «Informe HTML 3D». Tests
+  `PostTools.test.jsx`.
+- Hito `python validate_post.py [--server …] [--server-only] [--keep]` (~5 min local): interpolation T4 / T10
+  1.8e-15 on a graded grid, run vs itself through interpolation 2e-16, load ×4 Δσ = ¾σ exact, cantilever n 16 vs 8
+  |Δu| 0.9 %; plate with a hole in tension (T10 h 2 mm): the two peaks on face 'hole' at θ = ±90°, σ/σ_net 2.541 vs
+  Heywood 2.512 (+1.16 %), local convergence 4 → 2 mm +1.14 %; report 3.8 MB for 110K triangles. Server: beam study
+  with targets, two meshes + a version with another height through the queue → convergence reference found,
+  interpolated comparison (30 % outside for the taller beam, u ratio = (25/30)³), exact mass, lights (v1 too
+  flexible, v2 too heavy), history inputs, report from the API. Tests `tests/test_post.py`.
+- Not done: REQUIREMENT node, criteria other than σvM (Tresca, principal, fatigue), cost in money, hot spots on
+  thermal / fluid fields.
+
 ## Unified Input Validation (FASE 11.15)
 
 `app/design/services/inputs/`: one mechanism for everything the user enters, so no workflow receives data it

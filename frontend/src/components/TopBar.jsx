@@ -206,6 +206,8 @@ export default function TopBar({ onMenuClick, selectedFile, selectedMesh, onSetM
                 sx={{ fontSize: 13 }}>Informe de la última simulación (Markdown)</MenuItem>
               <MenuItem component="a" href={exportHref('jsonld')} disabled={!latestRun} onClick={() => setExportAnchor(null)}
                 sx={{ fontSize: 13 }}>Informe de la última simulación (JSON-LD)</MenuItem>
+              <MenuItem component="a" href={exportHref('html')} disabled={!latestRun} onClick={() => setExportAnchor(null)}
+                sx={{ fontSize: 13 }} data-testid="export-html">Informe HTML 3D autónomo (un archivo)</MenuItem>
               <MenuItem component="a" href={exportHref('graph')} target="_blank" onClick={() => setExportAnchor(null)}
                 sx={{ fontSize: 13 }}>Grafo del estudio (JSON-LD)</MenuItem>
               <Divider />

@@ -300,9 +300,18 @@ OPTIMIZATION = {'fields': {'volume_fraction': num('Fracción de volumen', gt=0, 
                            'filter_radius_mm': pos('Radio de filtro', 'mm'),
                            'max_overhang_angle': num('Ángulo de voladizo', '°', gt=0, lt=90)}}
 
+# objectives of the study (FASE 11.2 dashboard): RESULT node properties
+RESULT = {'fields': {'target_max_u_mm': pos('Desplazamiento máximo admisible', 'mm'),
+                     'target_max_vm_mpa': pos('σvM admisible', 'MPa'),
+                     'target_min_sf': num('Factor de seguridad mínimo', ge=1),
+                     'target_max_mass_kg': pos('Masa máxima', 'kg'),
+                     'target_min_f1_hz': pos('1.ª frecuencia mínima', 'Hz'),
+                     'target_max_wall_s': pos('Tiempo de cálculo máximo', 's')}}
+TARGET_KEYS = tuple(RESULT['fields'])
+
 SCHEMA = {'MATERIAL': MATERIAL, 'GEOMETRY': GEOMETRY, 'BC': BC, 'LOAD': LOAD, 'CONNECTOR': CONNECTOR,
           'ANALYSIS': ANALYSIS, 'SPECIES': SPECIES, 'OPTIMIZATION': OPTIMIZATION,
-          'CONCEPT': {'fields': {}}, 'RESULT': {'fields': {}}}
+          'CONCEPT': {'fields': {}}, 'RESULT': RESULT}
 VERSION = 1
 
 
