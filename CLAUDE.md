@@ -261,6 +261,7 @@ src/
 | `/api/design/solver` | `solver_routes.py` | Launch FEM simulations (async), stream progress, results, `/surface`, `/preflight` |
 | `/api/design/post` | `post_routes.py` | Hot spots, run comparison, dashboard, history, HTML report (FASE 11.2) |
 | `/api/design/explore` | `explore_routes.py` | DOE, sensitivities, sizing / shape / Pareto optimization, promotion (FASE 11.3) |
+| `/api/design/frame` | `frame_routes.py` | Frames: section catalog / properties, «paso a sólido» (FASE 11.9) |
 | `/api/design/twin` | `twin_routes.py` | Scans, deviation, as-built / compensated versions, shape compensation (FASE 11.6) |
 | `/api/cae` | `cae_routes.py` | Mesh CRUD, field data, download |
 | `/api/cae` | `ai_routes.py` | AI analysis |
@@ -1546,6 +1547,65 @@ SimulationRun `purpose='learn'`, files `SOLVER_DATA_DIR/learn/<id>/model.npz` + 
 - Not done: similar studies (FASE 8 embedding) as data, GNN fields on other geometries, time-series / modal
   surrogates, batch infill (q-EI), EGO on a cheap evaluator, log-scaled POD coefficients (a field ∝ F/E is 4 % LOO
   with 8 runs).
+
+## Frames and Superelements (FASE 11.9)
+
+`fem/frame.py` (DB-free): **sections** `section(spec)` rect {b, h} (Roark J, Cowper κ) | rhs {b, h, t} (Bredt) | circle
+{d} | chs {d, t} | i {h, b, tw, tf, r} (fillets (4 − π)r², rolled-profile J term) | generic {A, Iy, Iz, J, Asy, Asz} |
+catalog `CATALOG` IPE 100…600, HEA / HEB 100…300 (nominal dims; IPE 200 A 28.48 cm², Iy 1943, J 6.92 vs 6.98 cm⁴);
+outline polygons (I with 8-segment fillets) for drawing, fibre stresses and the STEP. Local axes `local_axes`: e1 along
+the member, e3 ≈ `orient` (default global Z, global X for vertical members), `roll`; strong-axis bending = about y
+(z = the section's h). **Element** 12×12 Timoshenko (φ = 12EI/(G As L²), the bolt beam generalised), fixed-end loads
+qL/2, qL²/12 (exact, also Timoshenko), consistent EB mass (torsion ρ(Iy + Iz)); members split into `n_div` elements
+(statics exact with 1; modal order ≈ 4). **Releases** `release_a/b` {mx, my, mz: k} (0 = hinge, > 0 spring N·m/rad):
+internal DOFs condensed statically (loads too, Guyan mass), recovered in `end_forces`; torsion released at both ends →
+FrameError. Loads: `{frame_nodes, force, moment}` (total split over the nodes), `{line_load [N/m], members, local}`,
+`{gravity}`; BCs `{frame_nodes, dofs 0..5, values}`. `solve` (splu; mechanism → FrameError), `internal` (N, Vy, Vz, T,
+My, Mz per element), `fibre_stress` (σ = N/A + My z/Iy − Mz y/Iz, torsion τ per section type, σvM), `surface` (outline
+extruded, Hermite deflection + section rotation), `modal`. Superelements enter the frame as `superelements` [{nodes, K,
+M?, F?, n_modal}] on 6 DOF per node (+ modal coordinates).
+`fem/superelement.py`: `reduce(mesh, D, rho, interfaces, n_modes)` = `ConstrainedSystem` with **rigid** couplings per
+interface (no supports, `dynamic=True`) → Guyan K_b, Ψ; Craig–Bampton adds fixed-interface modes (eigsh, mass
+normalised), K_cb, M_cb; `interior_load` (gravity: F_b + ΨᵀF_i, K_ii⁻¹F_i), `recover` (nodal u of the component),
+`rigid_fit` (Kabsch ≥ 3 points; 2 points = minimal rotation + `roll_deg` about their line — the roll is otherwise
+undetermined; 1 point = translation; misfit → error), `place` (Q K Qᵀ). `fem/frame_run.py`: kernel `mesh_source
+'frame'` (dispatched before any 3-D mesh): spec `frame` {nodes m, members, n_div, sigma_y}, `superelements` [{label,
+component (mesh_source / mesh_params / geometry_id / material…), interfaces [{face_set, frame_node, point}], n_modes,
+roll_deg}]; each component meshed by the kernel, reduced and cached in `DATA_DIR/superelements/<key>.npz` (key =
+canonical component inputs + interfaces + modes + `SUPERELEMENT_VERSION` + `MESHER_VERSION`); static or `analysis`
+modal only. Result = drawn members + the components' boundary (their own σvM), extra fields `nax` [kN], `mb` [kN·m];
+summary `frame` {nodes (u, θ, reactions), members (section, max N/V/T/M, σvM, utilisation vs σy, diagram ≤ 300),
+superelements (cache_hit, key, fit residual, max σvM), mass_kg, volume_m3 (→ `RunData.volume_m3`), max_utilisation};
+modal → `dynamic` modes + `modal` table. Hasher: `frame_kernel` (+ `superelement_kernel`, components canonicalised like
+studies: CAD → sha256). Sizing exact for the beams. Compat `frame_unsupported`: run only (static | modal), linear
+isotropic, structural, no solid connections. Exploration parameters: `frame_sections.<i>.<dim>` (b, h, t, d, tw, tf,
+A, Iy, Iz, J).
+Graph (`app/design/services/frame_spec.py`): GEOMETRY `shape: 'frame'` + `frame_nodes` [{id, x, y, z} mm],
+`frame_sections` [{id, type, name | dims mm | A cm², I cm⁴}], `frame_members` [{id, a, b, section, orient, roll_deg,
+end_a / end_b rigid | hinge | semi_rigid, k_a / k_b kN·m/rad (both bending axes), n_div}], `n_div` (default 4),
+`frame_superelements` [{label, graph_id (component study), interfaces [{frame_node, face_set | entity_ids, point mm}],
+n_modes, roll_deg}]; BC `frame_nodes` (fixed 6 DOF, pinned u, roller_x/y/z, or dofs); LOAD force / remote_force at
+`frame_nodes` (+ moment_x..z N·m), `line_load` (N/m | kN/m | N/mm, `members`, `local`), gravity; σy of the MATERIAL
+→ `frame.sigma_y`. **Paso a sólido** (`fem/frame_solid.py`: outline extruded per member with Gmsh OCC, members
+extended by the largest half-depth at shared nodes, fused, STEP in mm; `frame_service.to_solid`): job `frame.to_solid`
+(queue default) → content-addressed STEP + Geometry (+ `geometry.import`, needs the OCC worker) + new study version
+whose GEOMETRY has `geometry_id`, T10, `mesh_size_mm`, `frame_origin`; BC / LOAD keep `frame_nodes_origin` and need
+faces. API `/api/design/frame`: `GET /sections` (catalog with properties), `POST /section` (properties + outline),
+`POST /<graph>/to-solid` (202). UI `DesignGraph/FrameFields.jsx` (sketch XZ/XY/YZ, nodes / sections / members /
+superelements tables, «Paso a sólido»; `FrameSupportFields`, `FrameLoadFields` node / member chips; `frameRows` →
+Results rows «Pórtico / Esfuerzos máximos / Aprovechamiento / Superelemento»). Tests `tests/test_frame.py`,
+`FrameFields.test.jsx`.
+Hito `python validate_frames.py [--server] [--server-only] [--keep]` (~10 s): IPE 200/400, HEB 200 vs tables ≤ 7e-4
+(J ≤ 1 %); cantilever, uniform load, hinge, semi-rigid exact (1e-12…1e-16); fixed portal vs slope-deflection (Ib/Ic
+0.1 / 1 / 10) 2e-7; gravity + line load reaction 2e-16; inclined tripod ΣF, ΣM 1e-11; EB modal 3 modes 1.6e-5 at n 20,
+order 3.9; Guyan of a T10 block = full model with rigid couplings 3e-12 (incl. interior gravity, recovered field);
+rotated 3-D placement 8e-15; CB 0 / 4 / 12 / 30 modes 0.59 / 0.10 / 4.4e-3 / 1.1e-4; 50 × 50 Timoshenko member vs the
+T10 solid as superelement 1.3 %; kernel cache hit, identical hash; STEP volumes = A·L (IPE 1e-3), HEB portal fused in
+one solid, meshable. Server: frame study (IPE + RHS, semi-rigid end, line load, superelement from another study)
+through the queue = local bit for bit, section dim as exploration parameter, topology → 422, to-solid → version 2
+(the Geometry stays `pending` without the OCC worker; there is no geometry DELETE, so each run leaves one row).
+Not done: superelements in harmonic / transient, buckling / P-Δ, other interior loads on components, CAD face picking
+for interfaces in the UI, BC / LOAD transfer to faces in «paso a sólido».
 
 ## Unified Input Validation (FASE 11.15)
 

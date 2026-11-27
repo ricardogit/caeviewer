@@ -62,6 +62,15 @@ def estimate_problem_size(spec: dict) -> dict | None:
             n, m = (a + 1) * (b + 1), 2 * a * b
         return {'n_nodes': n, 'n_elements': m, 'n_dof': 6 * n, 'estimated': False}
 
+    if source == 'frame' and spec.get('frame'):                  # FASE 11.9: exact for the beams
+        f = spec['frame']
+        nd = int(f.get('n_div') or 1)
+        mem = f.get('members') or []
+        n = len(f.get('nodes') or []) + sum(max(int(m.get('n_div') or nd), 1) - 1 for m in mem)
+        e = sum(max(int(m.get('n_div') or nd), 1) for m in mem)
+        # components of superelements are meshed (and tier-checked) in the worker
+        return {'n_nodes': n, 'n_elements': e, 'n_dof': 6 * n, 'estimated': bool(spec.get('superelements'))}
+
     if source == 'inline' and spec.get('nodes') is not None:
         n = len(spec['nodes'])
         return {'n_nodes': n, 'n_elements': len(spec.get('elements') or []), 'n_dof': 3 * n,

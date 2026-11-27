@@ -144,6 +144,14 @@ def uncertainty_mc(ctx, payload):
     return run_uncertainty(ctx, payload['run_id'], payload['spec'])
 
 
+@handler('frame.to_solid', queue='default')
+def frame_to_solid(ctx, payload):
+    """FASE 11.9: frame study → STEP (Gmsh OCC) → Geometry + new study version with the solid."""
+    from app.design.services.frame_service import to_solid
+    return to_solid(payload['graph_id'], payload.get('settings') or {},
+                    progress=lambda p, m: ctx.progress(p, m, force=True))
+
+
 @handler('twin.deviation', queue='solve')
 def twin_deviation(ctx, payload):
     """FASE 11.6: align a scan with the nominal study mesh and measure the deviation per face (may mesh CAD)."""

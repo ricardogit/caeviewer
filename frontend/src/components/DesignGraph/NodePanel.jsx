@@ -32,6 +32,7 @@ import TransportFields, {
 import DarcyFields, { HeadBCFields, DarcyLoadFields, DARCY_LOADS } from './DarcyFields';
 import ShallowWaterFields, { OutfallLoadFields, SWBCFields, WindLoadFields, SW_BCS } from './ShallowWaterFields';
 import { ShellGeometryFields, ShellLoadFields, ShellSupportFields, useShellShape } from './ShellFields';
+import { FrameGeometryFields, FrameLoadFields, FrameSupportFields, useFrame } from './FrameFields';
 
 // [model_type, label, implemented]; the not-yet-implemented ones are shown disabled.
 export const MATERIAL_TYPES = [
@@ -72,6 +73,7 @@ const BC_DEFAULT_DOFS = { fixed: [0, 1, 2], pinned: [0, 1, 2], roller_x: [0], ro
 const LOAD_TYPES = [
   ['force', 'Fuerza total sobre caras'], ['pressure', 'Presión normal'], ['gravity', 'Gravedad (peso propio)'],
   ['remote_force', 'Carga remota: fuerza + momento en un punto'],
+  ['line_load', 'Carga lineal en barras (pórtico)'],
   ['heat_flux', 'Flujo de calor (térmico)'], ['convection', 'Convección (térmico)'],
   ['heat_source', 'Fuente de calor interna (térmico)'],
   ['surface_charge', 'Carga eléctrica superficial (piezo)'],
@@ -84,7 +86,7 @@ const LOAD_TYPES = [
   ['torque', 'Par (próximamente)'],
 ];
 const LOAD_UNITS = {
-  force: ['N', 'kN', 'MN', 'lbf'], remote_force: ['N', 'kN', 'MN', 'lbf'], pressure: ['Pa', 'kPa', 'MPa', 'GPa', 'psi', 'bar'], gravity: ['m/s²', 'g'],
+  force: ['N', 'kN', 'MN', 'lbf'], remote_force: ['N', 'kN', 'MN', 'lbf'], line_load: ['N/m', 'kN/m', 'N/mm'], pressure: ['Pa', 'kPa', 'MPa', 'GPa', 'psi', 'bar'], gravity: ['m/s²', 'g'],
   heat_flux: ['W/m²', 'kW/m²'], convection: ['W/m²·K'], heat_source: ['W/m³', 'kW/m³', 'MW/m³'],
   surface_charge: ['C/m²', 'mC/m²', 'µC/m²'], magnetic_flux: ['T', 'mT'],
   point_source: [''], species_flux: [''], exchange: [''], species_source: [''],
@@ -117,6 +119,7 @@ export default function NodePanel({ node, graphId, onClose }) {
   const color = NODE_COLORS[nodeType] || '#888';
   const studyGeometryId = useStudyGeometryId();
   const shellShape = useShellShape();
+  const frame = useFrame();
   // FASE 11.15: the node input schema (types, ranges, units, required, cross rules) evaluated as you type
   const [schema, setSchema] = useState(getInputSchema);
   const [serverErrors, setServerErrors] = useState(null);
@@ -240,7 +243,7 @@ export default function NodePanel({ node, graphId, onClose }) {
             <CadGeometryFields props={props} setProp={setProp} />
             <Divider sx={{ borderColor: '#333' }} />
             {!props.geometry_id && !props.mesh_id && (
-              <ParametricShapeFields props={props} setProp={setProp} />
+              <ParametricShapeFields props={props} setProp={setProp} graphId={activeGraphId || graphId} />
             )}
             {props.shape !== 'domain_2d' && (props.geometry_id || props.shape === 'beam') && (
               <MorphFields props={props} setProp={setProp} cad={!!props.geometry_id} />
@@ -419,7 +422,8 @@ export default function NodePanel({ node, graphId, onClose }) {
             {shellShape && ['fixed', 'pinned', 'symmetry'].includes(props.bc_type || 'fixed') && (
               <ShellSupportFields props={props} setProp={setProp} shape={shellShape} />
             )}
-            {!SW_BCS.includes(props.bc_type) && (
+            {frame && <FrameSupportFields frame={frame} props={props} setProp={setProp} />}
+            {!SW_BCS.includes(props.bc_type) && !frame && (
               <FaceSelector entityIds={props.entity_ids} onChange={ids => setProp('entity_ids', ids)}
                 required={props.bc_type === 'symmetry'} />
             )}
@@ -666,13 +670,14 @@ export default function NodePanel({ node, graphId, onClose }) {
             <>
               {typeSelect}
               {shellShape && <ShellLoadFields props={props} setProp={setProp} shape={shellShape} />}
-              {lt !== 'gravity' && (!shellShape || (shellShape === 'shell_cad' && !props.at_point)) && (
+              {frame && <FrameLoadFields frame={frame} props={props} setProp={setProp} />}
+              {lt !== 'gravity' && !frame && (!shellShape || (shellShape === 'shell_cad' && !props.at_point)) && (
                 <FaceSelector entityIds={props.entity_ids} onChange={ids => setProp('entity_ids', ids)}
                   required={lt === 'pressure'} />
               )}
               <Box sx={{ display: 'flex', gap: 1 }}>
                 <TextField
-                  label={lt === 'gravity' ? 'Aceleración' : lt === 'pressure' ? 'Presión' : 'Fuerza total'}
+                  label={lt === 'gravity' ? 'Aceleración' : lt === 'pressure' ? 'Presión' : lt === 'line_load' ? 'Carga por metro' : 'Fuerza total'}
                   size="small" type="number" sx={{ flex: 2 }}
                   value={props.magnitude ?? (lt === 'gravity' ? 9.80665 : 0)}
                   onChange={e => setProp('magnitude', parseFloat(e.target.value))}
@@ -895,7 +900,7 @@ export default function NodePanel({ node, graphId, onClose }) {
 
 /** FASE 9: parametric geometry defined in the graph (no CAD): a beam fixed at x = 0, loaded at x = L.
  *  BC/LOAD nodes without faces use the default sets 'fixed' / 'tip'. */
-function ParametricShapeFields({ props, setProp }) {
+function ParametricShapeFields({ props, setProp, graphId }) {
   const tf = {
     size: 'small', type: 'number', inputProps: { style: { color: '#fff', fontSize: 12 } },
     InputLabelProps: { style: { color: '#888' } },
@@ -910,9 +915,11 @@ function ParametricShapeFields({ props, setProp }) {
           <MenuItem value="beam">Viga prismática (empotrada en x = 0)</MenuItem>
           <MenuItem value="shell_plate">Lámina: placa plana</MenuItem>
           <MenuItem value="shell_cylinder">Lámina: panel cilíndrico</MenuItem>
+          <MenuItem value="frame">Pórtico de barras (vigas Timoshenko)</MenuItem>
         </Select>
       </FormControl>
       <ShellGeometryFields props={props} setProp={setProp} />
+      <FrameGeometryFields props={props} setProp={setProp} graphId={graphId} />
       {props.shape === 'beam' && (
         <>
           <Box sx={{ display: 'flex', gap: 1 }}>

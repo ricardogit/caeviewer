@@ -237,6 +237,11 @@ class FEMKernel:
             from app.design.services.fem import shell_run
             return shell_run.run(solver_spec, lambda pct, msg: self._emit(socketio, run_id, pct, msg, t_start),
                                  int(solver_spec.get('tier', 1)), check_tier_limits)
+        # 0c. frames of beams + superelements (FASE 11.9)
+        if solver_spec.get('mesh_source') == 'frame':
+            from app.design.services.fem import frame_run
+            return frame_run.run(solver_spec, lambda pct, msg: self._emit(socketio, run_id, pct, msg, t_start),
+                                 int(solver_spec.get('tier', 1)), check_tier_limits)
 
         # 1. Build mesh
         if mesh is None:

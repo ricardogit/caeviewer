@@ -54,6 +54,9 @@ class RunData:
         return bool(self.dynamic and self.dynamic['kind'] == 'modes')
 
     def volume_m3(self) -> float:
+        fr = self.summary.get('frame') or {}
+        if fr.get('volume_m3') is not None:                                 # frames (+ superelements), FASE 11.9
+            return float(fr['volume_m3'])
         sh = self.summary.get('shell') or {}
         if sh.get('volume_m3') is not None:                                 # shells (+ coupled solids), FASE 11.7
             return float(sh['volume_m3'])

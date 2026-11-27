@@ -183,6 +183,12 @@ def graph_to_solver_spec(graph_id: str, overrides: dict | None = None) -> dict:
                 raise GraphSpecError('GEOMETRY dominio 2D: dibuje el polígono del dominio en el modo Mapa.')
             spec['mesh_source'] = 'domain_2d'
             spec['domain_2d'] = dom
+        elif props.get('shape') == 'frame':      # FASE 11.9: frame of beams (+ superelements), no CAD
+            from app.design.services.frame_spec import frame_geometry
+            spec['mesh_source'] = 'frame'
+            spec['frame'], supers = frame_geometry(geom_node)
+            if supers:
+                spec['superelements'] = supers
         elif props.get('shape') in ('shell_plate', 'shell_cylinder'):
             spec['mesh_source'] = 'shell'
             spec['shell'] = _shell_geometry(geom_node)
@@ -203,7 +209,7 @@ def graph_to_solver_spec(graph_id: str, overrides: dict | None = None) -> dict:
     # ── BC & LOAD with Phase 2-3 edge scoping ──────────────────────────────
 
     ctx = {'geometry_id': spec.get('geometry_id'), 'normals': None, 'n_refs': 0, 'couplings': [],
-           'shell': spec.get('mesh_source') == 'shell'}
+           'shell': spec.get('mesh_source') == 'shell', 'frame': spec.get('mesh_source') == 'frame'}
     use_edge_scoping = False
     edges = DesignEdge.query.filter_by(graph_id=graph_id).order_by(DesignEdge.created_at, DesignEdge.id).all()
 
@@ -257,6 +263,10 @@ def graph_to_solver_spec(graph_id: str, overrides: dict | None = None) -> dict:
 
     _set_physics(spec, material_nodes[0] if material_nodes else None)
     _finalize_physics(spec)
+    if spec.get('mesh_source') == 'frame' and material_nodes:       # utilisation of the members (σvM / σy)
+        sy = (material_nodes[0].properties or {}).get('yield_strength')
+        if sy not in (None, '') and float(sy) > 0:
+            spec['frame']['sigma_y'] = float(sy)          # Pa, like E
     if geometry_nodes:
         _morph(spec, ctx, geometry_nodes[0])
         _as_built(spec, ctx, geometry_nodes[0].properties or {})
@@ -1521,6 +1531,9 @@ def _bc_node_to_entry(ctx: dict, node: DesignNode, geometry_id: str = None) -> d
         if geometry_id:
             entry['geometry_id'] = geometry_id
         return entry
+    if ctx.get('frame') and bc_type != 'temperature':     # FASE 11.9: supports at frame nodes (6 DOF)
+        from app.design.services.frame_spec import frame_bc
+        return frame_bc(node, bc_type)
     if bc_type == 'remote_displacement':          # reference point on faces: prescribed u / rotation
         return _remote_bc(ctx, node)
     if ctx.get('shell') and (bc_type in ('fixed', 'pinned', 'symmetry') or props.get('shell_support')):
@@ -2024,6 +2037,9 @@ def _load_node_to_entry(ctx: dict, node: DesignNode, geometry_id: str = None) ->
         g = mag * _unit(ACCEL_UNITS, props.get('unit'), node, 'm/s²') if mag else 9.80665
         entry['gravity'] = [g * dx, g * dy, g * dz]
         return entry
+    if ctx.get('frame'):                          # FASE 11.9: node forces / moments, line loads
+        from app.design.services.frame_spec import frame_load
+        return frame_load(node, load_type, mag, (dx, dy, dz))
     if load_type == 'remote_force':               # force + moment at a reference point on faces
         return _remote_load(ctx, node, (dx, dy, dz))
     if load_type not in ('force', 'pressure'):

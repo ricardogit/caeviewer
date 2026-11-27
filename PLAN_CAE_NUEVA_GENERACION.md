@@ -1590,6 +1590,20 @@ malla, el límite por espesor, el ROM POD, la topología, Monte Carlo, la simili
 - **Modelos conceptuales sin CAD**: pórticos de vigas Timoshenko (elemento de los tornillos) con biblioteca de
   secciones, uniones rígidas / flexibles y paso a sólido cuando el concepto madura (GEOMETRY `shape: 'frame'`).
 
+**Estado (2026-11-26): hecho.** `fem/frame.py` (biblioteca de secciones rect / rhs / circle / chs / I / genérica +
+IPE 100…600, HEA / HEB 100…300 con redondeos de raíz; elemento Timoshenko 12×12 con Iy ≠ Iz y áreas de cortante
+propias, ejes locales por `orient` + `roll`; extremos rígido / articulado / semirrígido por condensación estática;
+cargas en nudos, lineales y peso propio exactas; diagramas, tensión de fibra en el contorno, superficie 3-D extruida;
+modal con masa consistente), `fem/superelement.py` (Guyan / Craig–Bampton de un componente sólido con interfaces de
+acoplamiento rígido, carga interior, recuperación del campo, colocación por ajuste rígido + giro alrededor del eje de
+dos interfaces, caché por hash del componente), `fem/frame_run.py` (kernel `mesh_source 'frame'`), `fem/frame_solid.py`
+(paso a sólido: STEP por extrusión + fusión con Gmsh OCC → nueva versión del estudio con la geometría CAD).
+Hito `validate_frames.py`: vigas exactas (1e-16), pórtico vs pendiente-deflexión 2e-7, modal Euler orden 3.9, Guyan =
+modelo sólido completo 3e-12, CB 30 modos 1.1e-4, barra conceptual vs sólido T10 1.3 %, servidor bit a bit.
+Pendiente: superelementos en armónico / transitorio, cargas en el interior del superelemento distintas del peso,
+pandeo / P-Δ, interfaces de superelemento elegidas con caras CAD en la UI (hoy conjunto de caras / ids), el paso a
+sólido no traslada apoyos y cargas a caras (hay que elegirlas en la nueva versión).
+
 ### 11.10 Automatización de procesos
 
 - **Plantillas de estudio**: subgrafo parametrizado reutilizable («viga atornillada», «soporte con modal»),

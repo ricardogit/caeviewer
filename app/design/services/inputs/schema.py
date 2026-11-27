@@ -167,7 +167,12 @@ MATERIAL = {
 # ── GEOMETRY ─────────────────────────────────────────────────────────────────
 
 GEOMETRY = {
-    'fields': {'shape': enum('Forma', ['beam', 'domain_2d', 'shell_plate', 'shell_cylinder']),
+    'fields': {'shape': enum('Forma', ['beam', 'domain_2d', 'shell_plate', 'shell_cylinder', 'frame']),
+               # FASE 11.9: frames of beams (+ superelements)
+               'frame_nodes': {'type': 'list', 'label': 'Nudos del pórtico'},
+               'frame_members': {'type': 'list', 'label': 'Barras del pórtico'},
+               'frame_sections': {'type': 'list', 'label': 'Secciones'},
+               'frame_superelements': {'type': 'list', 'label': 'Superelementos'},
                # FASE 11.7: shells (gauge = thickness_mm)
                'thickness_mm': pos('Espesor de la lámina', 'mm'), 'radius_mm': pos('Radio', 'mm'),
                'angle_deg': num('Ángulo abierto', '°', gt=0, le=360), 'n_div_y': integer('Divisiones (ancho)', ge=1, le=2000),
@@ -206,7 +211,8 @@ BC = {
     'fields': {'value': num('Valor', 'm'), 'keep_solid': boolean('Mantener sólido (topología)'),
                'shell_support': enum('Apoyo de lámina', ['clamped', 'hinged', 'symmetry_x', 'symmetry_y', 'symmetry_z',
                                                          'diaphragm_x', 'diaphragm_y', 'diaphragm_z']),
-               'dofs': {'type': 'list', 'label': 'Grados de libertad'}},
+               'dofs': {'type': 'list', 'label': 'Grados de libertad'},
+               'frame_nodes': {'type': 'list', 'label': 'Nudos del pórtico'}},
     'variants': {
         **{t: {} for t in ('fixed', 'pinned', 'roller_x', 'roller_y', 'roller_z', 'symmetry', 'coast')},
         'remote_displacement': {'fields': {'coupling': enum('Acoplamiento', ['rigid', 'distributing']),
@@ -235,8 +241,10 @@ BC = {
 DIR = {'dir_x': num('Dirección x'), 'dir_y': num('Dirección y'), 'dir_z': num('Dirección z')}
 LOAD = {
     'discriminator': 'load_type', 'default': 'force',
-    'fields': {'magnitude': num('Magnitud')},
+    'fields': {'magnitude': num('Magnitud'), 'frame_nodes': {'type': 'list', 'label': 'Nudos del pórtico'}},
     'variants': {
+        'line_load': {'fields': {**DIR, 'unit': enum('Unidad', ['N/m', 'kN/m', 'N/mm']),
+                                 'members': {'type': 'list', 'label': 'Barras'}, 'local': boolean('Ejes locales')}},
         'force': {'fields': {**DIR, 'unit': enum('Unidad', FORCE_UNITS), 'at_point': boolean('En un punto'),
                              'x': num('x', 'mm'), 'y': num('y', 'mm'), 'z': num('z', 'mm')}},
         'remote_force': {'fields': {**DIR, 'unit': enum('Unidad', FORCE_UNITS),

@@ -102,7 +102,21 @@ def candidates(graph_id: str) -> list[dict]:
                 p['default_range'] = [x - max(0.5 * abs(x), 1.0), x + max(0.5 * abs(x), 1.0)]
                 p['geometric'] = True
                 out.append(p)
+            for i, s in enumerate(props.get('frame_sections') or []):     # FASE 11.9: section dimensions
+                if not isinstance(s, dict):
+                    continue
+                for k, unit in FRAME_DIMS:
+                    x = _number(s.get(k))
+                    if x is None or x <= 0:
+                        continue
+                    rule = {'type': 'number', 'label': f"Sección «{s.get('id') or i + 1}» · {k}", 'unit': unit,
+                            'gt': 0}
+                    out.append(_describe(n, f'frame_sections.{i}.{k}', rule, x))
     return out
+
+
+FRAME_DIMS = (('b', 'mm'), ('h', 'mm'), ('t', 'mm'), ('d', 'mm'), ('tw', 'mm'), ('tf', 'mm'),
+              ('A', 'cm²'), ('Iy', 'cm⁴'), ('Iz', 'cm⁴'), ('J', 'cm⁴'))
 
 
 def _describe(n, key: str, rule: dict, x: float) -> dict:

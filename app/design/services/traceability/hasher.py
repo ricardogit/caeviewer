@@ -166,6 +166,15 @@ def canonical_inputs(spec: dict) -> dict:
             from app.design.services.fem.midsurface import MIDSURFACE_VERSION
             s['geometry'] = _geometry_identity(s.pop('geometry_id'))
             s['midsurface'] = MIDSURFACE_VERSION
+    if s.get('mesh_source') == 'frame':               # FASE 11.9: beam element + superelement versions
+        from app.design.services.fem.frame import FRAME_VERSION
+        from app.design.services.fem.superelement import SUPERELEMENT_VERSION
+        s['frame_kernel'] = FRAME_VERSION
+        if s.get('superelements'):
+            s['superelement_kernel'] = SUPERELEMENT_VERSION
+            for se in s['superelements']:             # each component like a study of its own (CAD → sha256)
+                if isinstance(se.get('component'), dict):
+                    se['component'] = canonical_inputs({**se['component'], 'bcs': [], 'loads': []})
     for e in (s.get('bcs') or []) + (s.get('loads') or []):     # forcings (tide, river, wind) by content
         for holder in (e, e.get('wind') if isinstance(e.get('wind'), dict) else None):
             if holder and holder.get('forcing_dataset'):

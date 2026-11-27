@@ -118,11 +118,37 @@ def _shell(spec: dict, workflow: str) -> list:
     return out
 
 
+def _frame(spec: dict, workflow: str) -> list:
+    """Frames + superelements (FASE 11.9): linear static or modal, plain run only (and exploration through it)."""
+    out = []
+    if workflow != 'run':
+        return [_r('frame_unsupported', f'{WORKFLOWS.get(workflow, workflow)} aún no admite pórticos: usa Simular.')]
+    if _mtype(spec) != 'linear_elastic_isotropic':
+        out.append(_r('frame_unsupported', 'Los pórticos admiten solo material elástico lineal isótropo.'))
+    if _physics(spec) != ['structural']:
+        out.append(_r('frame_unsupported', 'Los pórticos son estructurales: quita las condiciones de otra física.'))
+    an = _analysis(spec)
+    if an and an != 'modal':
+        out.append(_r('frame_unsupported', 'Pórticos: análisis estático o modal (armónico / transitorio aún no).'))
+    if has_connections(spec):
+        out.append(_r('frame_unsupported', 'Los pórticos no admiten uniones de sólidos (usa extremos articulados / '
+                                           'semirrígidos o superelementos).'))
+    if an == 'modal' and float((spec.get('material') or {}).get('rho') or 0) <= 0:
+        out.append(_r('frame_unsupported', 'El análisis modal necesita la densidad del material.'))
+    if not _supports(spec) and an != 'modal':
+        out.append(_r('loads_missing', 'El pórtico necesita apoyos.'))
+    if an != 'modal' and not _mechanical_loads(spec) and not any('line_load' in ld for ld in spec.get('loads') or []):
+        out.append(_r('loads_missing', 'El pórtico necesita al menos una carga.'))
+    return out
+
+
 def check(spec: dict, workflow: str) -> list[dict]:
     """Reasons why ``workflow`` cannot take ``spec`` ([] = compatible)."""
     spec = spec or {}
     if spec.get('mesh_source') == 'shell' and workflow != 'env_scenarios':
         return _shell(spec, workflow)
+    if spec.get('mesh_source') == 'frame' and workflow != 'env_scenarios':
+        return _frame(spec, workflow)
     mt = _mtype(spec)
     phys = _physics(spec)
     an = _analysis(spec)
