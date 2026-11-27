@@ -152,6 +152,13 @@ def frame_to_solid(ctx, payload):
                     progress=lambda p, m: ctx.progress(p, m, force=True))
 
 
+@handler('ccx.solve', queue='solve')
+def ccx_solve(ctx, payload):
+    """FASE 11.11: CalculiX contrast of a kernel run (deck from the exporter, ccx local or Docker, .frd → run)."""
+    from app.design.services.ccx.service import solve
+    return solve(payload['run_id'], progress=lambda p, m: ctx.progress(p, m, force=True))
+
+
 @handler('twin.deviation', queue='solve')
 def twin_deviation(ctx, payload):
     """FASE 11.6: align a scan with the nominal study mesh and measure the deviation per face (may mesh CAD)."""

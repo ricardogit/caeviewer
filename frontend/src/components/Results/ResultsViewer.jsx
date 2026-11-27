@@ -24,6 +24,7 @@ import { fieldThreshold, isConcentration, logNormalizer } from './swOverlays';
 import { ProbeCharts, SWOverlay, SWToolbar } from './SWTools';
 import { DynamicBar, DynamicCharts, ModeAnimator, dynamicRows } from './DynamicTools';
 import useDesignStore from '../../stores/designStore';
+import CalculixButton, { calculixRows } from './CalculixTools';
 import { frameRows } from '../DesignGraph/FrameFields';
 
 const MORPH_CONSTRAINT = { hole: 'Agujero', flat: 'Planitud', straight: 'Rectitud', rigid: 'Forma rígida',
@@ -402,6 +403,7 @@ export function SummaryRows({ header }) {
     })() : []),
     ...shellRows(s.shell, s.mesh),
     ...frameRows(s.frame),
+    ...calculixRows(s),
     ...(s.mesh?.morph ? [
       ['Morphing', `${s.mesh.morph.amounts_m.map(a => `${fmt(a * 1e3)} mm`).join(' · ')} → volumen `
         + `${s.mesh.morph.volume_change >= 0 ? '+' : ''}${fmt(100 * s.mesh.morph.volume_change)} %, `
@@ -612,6 +614,7 @@ export default function ResultsViewer() {
                   openDashboard={() => setDashOpen(true)} />
                 <CompareBar runs={runs} runId={runId} against={against} setAgainst={setAgainst}
                   compare={pack.header?.compare} sideBySide={sideBySide} setSideBySide={setSideBySide} />
+                <CalculixButton run={runs.find((r) => r.run_id === runId)} />
               </>
             )}
             {dyn && <DynamicBar dyn={dyn} animate={animate} setAnimate={setAnimate} showCharts={showDynCharts}

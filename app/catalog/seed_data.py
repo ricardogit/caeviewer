@@ -4,9 +4,9 @@ Notes
 -----
 * Integration levels: ``integrated`` runs inside the Hub, ``connectable`` needs the
   user's own licence through an adapter, ``reference`` is an informational card.
-* ``availability`` is honest about today: CalculiX/Elmer/Code_Aster cannot run yet.
-  Per PLAN_CAE_NUEVA_GENERACION.md the own FEM kernel comes first; CalculiX is planned
-  only as a verification benchmark, the others have no date.
+* ``availability`` is honest about today: CalculiX runs from the job queue as the contrast
+  of a kernel run (FASE 11.11: static linear and modal, same deck as «Exportar»);
+  Elmer/Code_Aster cannot run yet.
 * OpenFOAM and SU2 are finite-volume CFD codes, not FEM → method ``fvm``, analysis ``cfd``.
 * Names only, own icons — no vendor logos (trademarks).
 """
@@ -47,9 +47,10 @@ CATALOG = [
         'slug': 'calculix', 'name': 'CalculiX', 'category': 'open_source', 'icon': 'calculate',
         'license': 'GPL-2.0', 'url': 'http://www.calculix.de',
         'description': 'Solver FEM estructural y térmico con entrada compatible con Abaqus (.inp). '
-                       'Previsto como referencia para verificar el kernel FEM propio en los benchmarks '
-                       '(Gmsh → .inp → ccx → .frd → VTU).',
-        'integration_level': 'integrated', 'availability': 'planned', 'availability_note': 'Benchmark de verificación',
+                       'Contraste del kernel propio: Resultados → «Contrastar con CalculiX» resuelve el '
+                       'mismo modelo (mazo de la exportación) en el worker y lo compara nodo a nodo.',
+        'integration_level': 'integrated', 'availability': 'available',
+        'availability_note': 'Contraste: estático lineal y modal',
         'capabilities': {'analysis': ['static', 'modal', 'buckling', 'thermal', 'transient', 'nonlinear', 'contact'],
                          'method': ['fem'], 'elements': ['C3D4', 'C3D10', 'C3D8', 'C3D20', 'S8', 'B32'],
                          'deployment': ['desktop', 'hpc'], 'formats': {'in': ['inp'], 'out': ['frd', 'dat']}},

@@ -1629,6 +1629,20 @@ ambiguas en la UI (hoy API / SDK).
   lectura de `.frd` a campos del visor, entrada en `solver_catalog`; contraste automático kernel ↔ CalculiX en los
   hitos. Después Code_Aster / Nastran (si hay licencia del usuario).
 
+**Estado (2026-11-27): CalculiX hecho.** `app/design/services/ccx/`: desde Resultados («Contrastar con CalculiX», o
+`POST /api/design/solver/<run>/calculix`) un run del kernel se vuelve a resolver con CalculiX en el worker (job
+`ccx.solve`, cola solve; ccx local, `CCX_COMMAND` o la imagen Docker `caeviewer-ccx`; la imagen de los workers trae
+`calculix` de conda-forge): misma malla (hash comprobado), mismo mazo que «Exportar», `.frd` leído a campos del visor
+(desplazamientos, tensiones nodales de ccx, modos) → run `purpose ccx` hijo del run del kernel, comparable nodo a nodo
+con «Comparar con» y con filas «Solver externo / Contraste con el kernel». Estático lineal y modal; los modelos que
+CalculiX no reproduce (tornillos B31, muelles de giro, apoyos sobre referencias distribuidas) se rechazan con el
+motivo. Ficha `calculix` del catálogo → disponible. Hito `validate_ccx_adapter.py`: 7 casos estáticos (vigas T10 / T4,
+acoplamientos rígidos, muelles, distribuido, tie) |Δu|/|u| ≤ 2.7e-6 (exactos a los 6 dígitos del `.frd`; distribuido y
+tie 1.6e-4 / 1.3e-4, formulaciones distintas), modal 6 modos Δf 6e-6 y MAC 1.000000, por la cola viga estática /
+modal y placa CAD con agujero (Gmsh en el worker) σvM pico −7e-6.
+Pendiente: Code_Aster / Nastran (licencia del usuario), contraste térmico y no lineal (los mazos solo exportan
+estático lineal / modal), contraste automático en cada hito (hoy `validate_calculix.py` + este hito).
+
 ### 11.15 Validación unificada de entradas (añadida 2026-11-25)
 
 Todo dato que introduce el usuario (formularios de nodos, importadores CSV / Excel / geodatos, API, parámetros de

@@ -382,6 +382,45 @@ def run_report(run_id):
     return Response(md, mimetype='text/markdown', headers=headers)
 
 
+@bp.route('/<string:run_id>/calculix', methods=['POST'])
+def calculix_contrast(run_id):
+    """FASE 11.11: solve the run's model again with CalculiX (job ``ccx.solve``) → 202 {run_id, job_id}; the new run
+    (purpose ``ccx``, parent = this run) holds CalculiX's fields and the contrast with the kernel."""
+    from app.design.models.simulation import SimulationRun
+    from app.design.services.ccx import service as ccx
+    from app.design.services.fem.export_deck import ExportError
+    from app.jobs import enqueue
+    run = db.session.get(SimulationRun, run_id)
+    if not run:
+        return jsonify({'error': 'Run not found'}), 404
+    if run.purpose not in ('run', 'reproduce'):
+        return jsonify({'error': f'Los runs «{run.purpose}» no se contrastan con CalculiX; usa un run normal.'}), 422
+    if run.status != 'done':
+        return jsonify({'error': f'El run no ha terminado ({run.status}).'}), 409
+    spec = dict(run.solver_config or {})
+    try:
+        ccx.check(spec)
+    except (ExportError, ccx.CCXError) as e:
+        return jsonify({'error': str(e), 'kind': 'calculix_unsupported'}), 422
+    new = SimulationRun(id=_uuid.uuid4(), graph_id=run.graph_id, graph_version=run.graph_version,
+                        hash=ccx.run_hash(run.hash), purpose='ccx', inputs=run.inputs, environment=run.environment,
+                        provenance=run.provenance, status='queued', tier=run.tier, physics=run.physics,
+                        solver_config={**spec, 'external_solver': 'calculix'}, parent_run_id=run.id,
+                        parameter_delta={})
+    db.session.add(new)
+    db.session.commit()
+    job = enqueue('ccx.solve', {'run_id': str(new.id)}, simulation_run_id=new.id)
+    return jsonify({'run_id': str(new.id), 'job_id': str(job.id), 'parent_run_id': str(run.id),
+                    'status': 'queued'}), 202
+
+
+@bp.route('/calculix/status', methods=['GET'])
+def calculix_status():
+    """Whether this process could run ccx (the worker decides at run time)."""
+    from app.design.services.ccx import service as ccx
+    return jsonify(ccx.available())
+
+
 @bp.route('/<string:run_id>/export', methods=['GET'])
 def export_deck(run_id):
     """Input deck of a run's study for another solver: ?format=inp (Abaqus / CalculiX) | bdf (Nastran SOL 101).

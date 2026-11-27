@@ -600,6 +600,33 @@ in shear, with *KINEMATIC or *RIGID BODY), SPRING1/2 on rotations (silently igno
 here: Abaqus pretension on a B31 chain, RBE3 UM and BGSET/BCTSET continuations follow the manuals, unverified.
 Tests `tests/test_export_deck.py`.
 
+**CalculiX from the job queue (FASE 11.11, `app/design/services/ccx/`):** contrast of a kernel run. `POST
+/api/design/solver/<run>/calculix` (run | reproduce, done; `ccx.check` → 422 `calculix_unsupported`: export check +
+static / modal only, no graph / domain_2d / frame / shell meshes) → SimulationRun `purpose='ccx'` (parent = the kernel
+run, same inputs, hash = sha256(parent hash + adapter version)) + job `ccx.solve` (queue solve). The job rebuilds the
+mesh (`_build_mesh`; mesh hash must equal the parent's → else error), `deck_for` = `write_deck(…, 'inp')` (+ `*EL FILE
+S` in the modal step) after `limits`: the `_calculix_limits` lines starting with rejects / ignores / elements on / has
+no ROTARYI are **refusals** (bolts, rotational springs, BCs / elements on *DISTRIBUTING references, rotary inertia),
+the others are notes kept in `summary.calculix.notes`. `command()`: `CCX_COMMAND` (config / env) → `ccx` on PATH →
+`docker run caeviewer-ccx` (`CCX_DOCKER_IMAGE`), `OMP_NUM_THREADS=1`, `CCX_TIMEOUT_S` 3600; `CCX_KEEP_WORKDIR` keeps
+the temp dir. `frd.py` (DB-free): fixed-width ASCII reader (node id cols 3–13, 12-char fields: negative values run
+together), DISP / STRESS per step, `100CL` value = frequency on `MODAL` steps; reference nodes beyond the mesh dropped.
+`build_result` → the kernel's result dict (`_save_results` + `_update_run`): static u, ccx's nodal σvM (ccx
+extrapolates / averages itself), summary `calculix` {version, wall_s, command, deck_lines, warnings (benign *STEP NAME
+ones filtered), notes} + `contrast` {kind static: rel_du = max |Δu| / max |u|, rel_peak_vm, rel_vm_top1pct | kind
+modal: modes [f_kernel, f_ccx, rel_f, mac, mac_cluster (subspace MAC over frequencies within `CLUSTER_TOL` 1e-3:
+repeated bending pairs come out in any rotation), cluster], max_rel_f, min_mac}; modal shapes normalised like the
+kernel (max |u| = 1 mm, largest component positive). Same mesh hash → `/surface?against=` exact. `GET
+/api/design/solver/calculix/status` = what the web process sees. UI: Results toolbar `Results/CalculixTools.jsx`
+(«Contrastar con CalculiX» polls the ccx run then opens it against the kernel run; on a ccx run «Comparar con el
+kernel»; rows «Solver externo / Contraste con el kernel», `calculixRows`); `FIELD_RUN_PURPOSES` includes `ccx`. Worker
+image `docker/geometry.Dockerfile` installs conda-forge `calculix`. Catalog card `calculix` → available. Hito `python
+validate_ccx_adapter.py [--no-server] [--no-cad]` (~35 s, worker needed for 2): static cases ≤ 2.7e-6 (the `.frd`
+prints 6 digits), distributing 1.6e-4, tie 1.3e-4; modal 6 modes Δf 6.2e-6, cluster MAC 1.000000 (coarse 6-element
+beam: 3e-5 = ccx's 4-point C3D10 mass); bolt refused; through the queue beam static 1.1e-6 / modal / CAD plate with a
+hole σvM peak −7e-6, comparison exact, a ccx run cannot be contrasted again (422). Tests `tests/test_ccx.py`,
+`CalculixTools.test.jsx`. Not done: Code_Aster / Nastran adapters, thermal / non-linear contrast.
+
 **Assemblies: ties, couplings, springs, bolts (`fem/connectors.py`):** several solids in one mesh (CAD with more than
 one solid — `cad_mesh` meshes each on its own, non-matching interfaces, `MESHER_VERSION 7`: contact faces of two solids
 are not reported as intersections, wall thickness is measured per solid, report `n_bodies`; or inline meshes,
