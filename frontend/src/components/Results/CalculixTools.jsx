@@ -3,7 +3,8 @@
  * static / modal: job ccx.solve), MODFLOW 6 (FASE 10.8, groundwater / Darcy: job mf6.solve) or OpenFOAM
  * scalarTransportFoam (FASE 10.8, species transport with uniform velocity: job foam.solve). Aquifer transport (velocity
  * of a Darcy run, porous medium: `porous_transport` in the run list) goes to MODFLOW 6 GWT (same job mf6.solve).
- * Shallow water (2-D domain of the Mapa mode) goes to TELEMAC-2D (job telemac.solve; decay through WAQTEL).
+ * Shallow water (2-D domain of the Mapa mode) goes to TELEMAC-2D (job telemac.solve; decay through WAQTEL); the
+ * stratified σ-layer model (sw_layers > 1) to TELEMAC-3D through the same route and job.
  *
  * On a normal run: «Contrastar con CalculiX | MODFLOW 6» → POST /solver/<run>/calculix | modflow, waits for the
  * external run and opens it compared with the kernel run (same mesh → node by node). On an external run: «Comparar con
@@ -89,10 +90,16 @@ export function foamRows(s) {
 export function telemacRows(s) {
   if (!s?.telemac) return [];
   const t = s.telemac;
-  const rows = [['Solver externo', `TELEMAC-2D ${t.version || ''} · ${f(t.wall_s)} s · ${t.nodes} nodos · `
+  const code = t.three_d ? 'TELEMAC-3D' : 'TELEMAC-2D';
+  const rows = [['Solver externo', `${code} ${t.version || ''} · ${f(t.wall_s)} s · ${t.nodes} nodos`
+    + `${t.three_d ? ` × ${t.planes} planos σ (${t.layers} capas)` : ''} · `
     + `${t.n_steps} pasos de ${f(t.dt_s)} s${t.waqtel ? ' · WAQTEL (decaimiento)' : ''}`
     + (t.volume_error != null ? ` · balance de volumen ${f(t.volume_error, 2)}` : '')]];
   (t.notes || []).forEach((n) => rows.push(['Nota TELEMAC', n]));
+  if (t.three_d && (t.tracer_lost_rel || []).some((x) => x != null)) {
+    rows.push(['Balance de trazadores (TELEMAC)', (t.tracers || []).map((n, i) => `${n} perdido `
+      + `${f((t.tracer_lost_rel[i] ?? 0) * 100, 2)} %`).join(' · ')]);
+  }
   const k = s.contrast;
   if (k?.kind === 'shallow_water') {
     rows.push(['Contraste η', `|Δη| máx ${f(k.eta.max_abs_m)} m (${f(k.eta.rel_max * 100)} % del `
@@ -108,6 +115,10 @@ export function telemacRows(s) {
     (k.probes || []).forEach((p) => rows.push([`Sonda ${p.label || ''}`, `rango de η ${f(p.eta_range_kernel_m)} (kernel) / `
       + `${f(p.eta_range_telemac_m)} m (TELEMAC) · máx |Δη| ${f(p.max_abs_deta_m)} m · |u| máx `
       + `${f(p.max_speed_kernel_m_s)} / ${f(p.max_speed_telemac_m_s)} m/s`]));
+    (k.layers || []).forEach((x) => rows.push([`Capa: ${x.label}`, `|Δ| máx ${f(x.max_abs)} ${x.unit} `
+      + `(${f(x.rel_max * 100)} % de ${f(x.scale)} ${x.unit}) · RMS ${f(x.rel_rms * 100)} %`]));
+    (k.profiles || []).forEach((p) => rows.push([`Perfil ${p.label || ''}`, ['u', 'v', 'T', 'S']
+      .filter((q) => p[q]).map((q) => `${q} máx |Δ| ${f(p[q].max_abs)}`).join(' · ')]));
   }
   return rows;
 }
@@ -117,13 +128,14 @@ const SOLVERS = {
   modflow: { path: 'modflow', label: 'MODFLOW 6', tip: 'Resuelve el mismo acuífero con MODFLOW 6 (rejilla estructurada sobre la caja del estudio) y compara las cargas' },
   gwt: { path: 'modflow', label: 'MODFLOW 6 GWT', tip: 'Resuelve el mismo acuífero (flujo del run de Darcy) y el transporte con MODFLOW 6 GWT y compara las concentraciones' },
   telemac: { path: 'telemac', label: 'TELEMAC-2D', tip: 'Resuelve el mismo dominio 2D con TELEMAC-2D (elementos finitos sobre los mismos nodos; decaimiento con WAQTEL) y compara niveles, velocidades y concentraciones' },
+  telemac3d: { path: 'telemac', label: 'TELEMAC-3D', tip: 'Resuelve el mismo dominio con TELEMAC-3D (prismas sobre los mismos nodos, un plano σ por interfaz de capa) y compara niveles, velocidades por capa, temperatura, salinidad y estratificación' },
   openfoam: { path: 'openfoam', label: 'OpenFOAM', tip: 'Resuelve el mismo transporte con OpenFOAM scalarTransportFoam (volúmenes finitos sobre los tetraedros del estudio) y compara las concentraciones' },
 };
 
 export function solverFor(run) {
   const ph = run?.physics || [];
   if (ph.includes('darcy')) return 'modflow';
-  if (ph.includes('shallow_water')) return run.sw_layers > 1 ? null : 'telemac';
+  if (ph.includes('shallow_water')) return run.sw_layers > 1 ? 'telemac3d' : 'telemac';
   if (ph.includes('transport')) return run.porous_transport ? 'gwt' : 'openfoam';
   if (!ph.length || ph.every((p) => p === 'structural')) return 'calculix';
   return null;

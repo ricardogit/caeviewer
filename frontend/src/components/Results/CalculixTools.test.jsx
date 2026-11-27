@@ -141,7 +141,7 @@ describe('CalculiX contrast (FASE 11.11)', () => {
 
   it('TELEMAC-2D: shallow-water runs launch /telemac (2-D only), rows for η, |u|, volume, species, probes', async () => {
     expect(solverFor({ physics: ['shallow_water'], sw_layers: 1 })).toBe('telemac');
-    expect(solverFor({ physics: ['shallow_water'], sw_layers: 6 })).toBe(null);
+    expect(solverFor({ physics: ['shallow_water'], sw_layers: 6 })).toBe('telemac3d');
     expect(telemacRows({ modflow: {} })).toEqual([]);
     const rows = telemacRows({ telemac: { version: '9.1', wall_s: 12.3, nodes: 300, n_steps: 720, dt_s: 30,
       waqtel: true, volume_error: 1e-15, notes: ['Viscosidad turbulenta: mínimo 1e-6'] },
@@ -171,5 +171,26 @@ describe('CalculiX contrast (FASE 11.11)', () => {
     cleanup();
     const { container } = render(<CalculixButton run={{ run_id: 's3', status: 'done', purpose: 'telemac', physics: ['shallow_water'] }} />);
     expect(container.textContent).toBe('');
+  });
+
+  it('TELEMAC-3D: σ-layer runs launch /telemac, rows per layer field and probe profile', async () => {
+    const rows = telemacRows({ telemac: { version: '9.1', wall_s: 40, nodes: 221, planes: 7, layers: 6, three_d: true,
+      n_steps: 1000, dt_s: 10.8, notes: [] },
+    contrast: { kind: 'shallow_water', n_times: 7,
+      eta: { max_abs_m: 0.01, rel_max: 0.005, rel_rms: 0.001, scale_m: 2, scale_kind: 'range' },
+      volume_kernel_final_m3: 1e9, volume_telemac_final_m3: 1e9,
+      layers: [{ key: 'T_b', label: 'Temperatura (fondo)', unit: '°C', max_abs: 0.4, rel_max: 0.1, rel_rms: 0.02, scale: 4 }],
+      profiles: [{ label: 'E', t: 10800, T: { max_abs: 0.2 }, u: { max_abs: 0.01 } }] } });
+    expect(rows[0][1]).toContain('TELEMAC-3D 9.1');
+    expect(rows[0][1]).toContain('× 7 planos σ (6 capas)');
+    expect(rows.find((r) => r[0] === 'Capa: Temperatura (fondo)')[1]).toContain('10.0 % de 4.00 °C');
+    expect(rows.find((r) => r[0] === 'Perfil E')[1]).toBe('u máx |Δ| 0.0100 · T máx |Δ| 0.200');
+    useResultsStore.setState({ open: vi.fn(), setAgainst: vi.fn(), listRuns: vi.fn() });
+    axios.post.mockResolvedValue({ data: { run_id: 'w3' } });
+    axios.get.mockResolvedValue({ data: { status: 'done' } });
+    render(<CalculixButton run={{ run_id: 's4', status: 'done', purpose: 'run', physics: ['shallow_water'], sw_layers: 6 }} />);
+    expect(screen.getByTestId('ccx-btn').textContent).toBe('Contrastar con TELEMAC-3D');
+    fireEvent.click(screen.getByTestId('ccx-btn'));
+    await waitFor(() => expect(axios.post).toHaveBeenCalledWith('/api/design/solver/s4/telemac'));
   });
 });

@@ -1,7 +1,8 @@
 """SELAFIN (Serafin) files of the TELEMAC system (FASE 10.8): Fortran sequential unformatted, big endian.
 
 Records: title (80 chars, ends with 'SERAFIN ' single / 'SERAFIND' double precision), [NBV1, NBV2], NBV1 × name +
-unit (2 × 16 chars), IPARAM (10 ints; IPARAM(10) = 1 → a date record of 6 ints follows), [NELEM, NPOIN, NDP, 1],
+unit (2 × 16 chars), IPARAM (10 ints; IPARAM(7) = number of planes of a 3-D file; IPARAM(10) = 1 → a date record of 6 ints
+follows), [NELEM, NPOIN, NDP, 1],
 IKLE (NELEM × NDP, 1-based), IPOBO (NPOIN: boundary rank of each node, 0 inside), X, Y; then per time step one record
 with the time and one record per variable (NPOIN values).
 """
@@ -17,8 +18,10 @@ def _rec(f, payload: bytes):
     f.write(n + payload + n)
 
 
-def write(path: str, title: str, variables: list, x, y, ikle, ipobo, frames=(), double: bool = True):
-    """``variables`` [(name, unit)], ``ikle`` (nelem, 3) 0-based, ``ipobo`` (npoin,), ``frames`` [(t, [arrays])]."""
+def write(path: str, title: str, variables: list, x, y, ikle, ipobo, frames=(), double: bool = True,
+          nplan: int = 0):
+    """``variables`` [(name, unit)], ``ikle`` (nelem, 3 | 6) 0-based, ``ipobo`` (npoin,), ``frames`` [(t, [arrays])];
+    ``nplan`` > 0 = a 3-D file (prisms, nodes plane by plane: IPARAM(7))."""
     x, y = np.asarray(x, float), np.asarray(y, float)
     ikle = np.asarray(ikle, np.int64)
     fmt = '>f8' if double else '>f4'
@@ -27,7 +30,7 @@ def write(path: str, title: str, variables: list, x, y, ikle, ipobo, frames=(), 
         _rec(f, struct.pack('>2i', len(variables), 0))
         for name, unit in variables:
             _rec(f, (name[:16].ljust(16) + unit[:16].ljust(16)).encode('ascii'))
-        _rec(f, struct.pack('>10i', 1, 0, 0, 0, 0, 0, 0, 0, 0, 0))
+        _rec(f, struct.pack('>10i', 1, 0, 0, 0, 0, 0, int(nplan), 0, 0, 0))
         _rec(f, struct.pack('>4i', len(ikle), len(x), ikle.shape[1], 1))
         _rec(f, (ikle + 1).astype('>i4').tobytes())
         _rec(f, np.asarray(ipobo, np.int64).astype('>i4').tobytes())
@@ -74,6 +77,6 @@ def read(path: str) -> dict:
         times.append(float(np.frombuffer(recs[k], fmt)[0]))
         values.append(np.stack([np.frombuffer(recs[k + 1 + j], fmt).astype(float) for j in range(nv)]))
         k += nv + 1
-    return {'title': title[:72].strip(), 'names': names, 'x': x, 'y': y, 'ikle': ikle, 'ipobo': ipobo,
+    return {'title': title[:72].strip(), 'names': names, 'nplan': int(ip[6]), 'x': x, 'y': y, 'ikle': ikle, 'ipobo': ipobo,
             'times': np.array(times), 'values': np.stack(values) if values else np.zeros((0, nv, npoin)),
             'double': double}

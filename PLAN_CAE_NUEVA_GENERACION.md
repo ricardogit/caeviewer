@@ -1339,7 +1339,7 @@ Estrategia por escala:
   GWT / MT3D-USGS. Plantilla de entrada generada desde el grafo, job en la cola (worker Docker), lectura de
   resultados a campos del visor, entrada en `solver_catalog`. Sirven para contrastar el módulo propio en los hitos.
 
-**Estado (2026-11-27): MODFLOW 6 (flujo y transporte GWT), OpenFOAM (transporte) y TELEMAC-2D + WAQTEL hechos** (el resto pendiente: TELEMAC-3D, Delft3D FM, interFoam). `app/design/services/mf6/`: Resultados → «Contrastar con
+**Estado (2026-11-27): MODFLOW 6 (flujo y transporte GWT), OpenFOAM (transporte), TELEMAC-2D + WAQTEL y TELEMAC-3D hechos** (el resto pendiente: Delft3D FM, interFoam). `app/design/services/mf6/`: Resultados → «Contrastar con
 MODFLOW 6» (o `POST /api/design/solver/<run>/modflow`) vuelve a resolver un run de flujo subterráneo (10.6) en el worker
 (job `mf6.solve`; mf6 local, `MF6_COMMAND` o la imagen Docker `caeviewer-mf6`; la imagen de los workers trae `modflow6`
 de conda-forge). Rejilla DIS sobre la caja del estudio (las líneas de la malla estructurada), cargas impuestas y goteo
@@ -1374,7 +1374,17 @@ exacto; onda estacionaria M2 ambos +0.2 % de amplitud, kernel ↔ TELEMAC 5e-3 d
 sobreelevación por viento −0.16 % / −0.01 %; pulso con decaimiento L2 0.23 % / 0.71 % (masa TELEMAC +1.2e-3 = su Euler
 implícito); llanura intermareal η RMS 2.9e-3, salinidad 8.8e-2 (frente de intrusión); penacho de emisario a 10 km
 −1.4 % / +1.5 % vs K0; por la cola bahía con marea, salinidad, E. coli y viento: η 4.7e-3 del rango, masa de E. coli
-−1.3e-4. Sin TELEMAC-3D (capas σ), sin series de viento ni apagado de vertidos.
+−1.3e-4. Sin series de viento ni apagado de vertidos.
+**TELEMAC-3D** (`telemac/case3d.py`, `telemac/service3d.py`): el mismo botón sobre un run estratificado en capas σ
+(10.4) → TELEMAC-3D con L + 1 planos σ (cada capa del kernel = un estrato de prismas), T / S / especies como trazadores,
+ley de densidad 4 (lineal, exacta) o 6 (Jackett frente a UNESCO), mezcla vertical constante o k-ε, rugosidad del
+fondo k_s = 30 z₀ por nodo, vertidos en el plano del fondo / superficie; contraste de η, ū, velocidad / T / S / especies
+en las capas de superficie y fondo, Δρ y perfiles en las sondas. TELEMAC-3D sólo lee el fichero de contornos líquidos
+con PRESCRIBED ELEVATIONS / FLOWRATES declarados. Hito `validate_telemac3d.py`: monte submarino |u| espuria kernel 0.15
+mm/s / TELEMAC 2.9 mm/s; seiche interno ω/(NH/L) 0.975 / 0.981; compuerta Fr 0.427 / 0.415; estuario con intrusión
+salina por la marea η RMS 2.1e-2, S de fondo 4.5e-2, Δρ 1.2e-1, sal kernel 3e-15 / TELEMAC −4e-3; por la cola bahía de
+6 capas η 9.7e-3 del rango. Limitación encontrada: TELEMAC-3D 9.1 pierde trazador en un río con valores prescritos
+(−18 % de sal con un río dulce, sin depender del esquema): nota en el resumen y fila «Balance de trazadores».
 **MODFLOW 6 GWT** (`app/design/services/mf6/gwt.py`): el mismo botón sobre un run de transporte en el acuífero (10.6:
 velocidad de un run de Darcy, medio poroso) monta en una simulación el flujo del run de Darcy (GWF) y un modelo GWT por
 especie: advección TVD, dispersión de Bear–Scheidegger con XT3D (α_L, α_T como el kernel), porosidad, retardo como

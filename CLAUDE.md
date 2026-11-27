@@ -1166,7 +1166,41 @@ positive pushes inward), `gravity` (uses material rho). Solid elements have tran
   TELEMAC +11.9 / +1.5 %; refusals. Server: bay (shapefile + GeoTIFF + harmonics) with salinity, E. coli outfall and
   wind → kernel (93 s) → TELEMAC (221 nodes, 1644 steps, 7 s) η 4.7e-3 / RMS 1.0e-3 of the range, salinity RMS 8e-5, E.
   coli mass −1.3e-4, probes Δη ≤ 3 mm, beam / TELEMAC run → 422. Tests `tests/test_telemac.py`,
-  `CalculixTools.test.jsx`. Not done: TELEMAC-3D for σ layers, wind / outfall series, Delft3D FM.
+  `CalculixTools.test.jsx`. Not done: wind / outfall series, Delft3D FM.
+- **TELEMAC-3D contrast** (FASE 10.8, `telemac/case3d.py` + `telemac/service3d.py`): the same `POST /<run>/telemac` /
+  job `telemac.solve` on a done **σ-layer** run (material `layers` > 1: `service.solve` dispatches, `run_case(code=
+  'telemac3d')`, `command(work, code)` → `TELEMAC3D_COMMAND` | `telemac3d.py` on PATH | the same Docker image); `check3d`
+  refuses profile initial T / S, a whole-column outfall release (TELEMAC puts a source on one plane) and closures other
+  than constant | k_epsilon. `build3d` (DB-free) reuses `case.build` for contours / FRONT2 / `.cli` / liquid file / Δt,
+  then writes `t3d.cas`: L layers → **L + 1 σ planes** (MESH TRANSFORMATION 1), kernel layer = mean of its two planes;
+  **`PRESCRIBED ELEVATIONS` / `PRESCRIBED FLOWRATES` must be present** (one value per liquid boundary) or TELEMAC-3D
+  never reads SL(i) / Q(i) from the liquid file (bord3d NCOTE / NDEBIT; TELEMAC-2D does not need them: without them the
+  estuary drained to 700 m³); tracers TEMPERATURE / SALINITY (identified by name) + passive TRACERi; linear EOS →
+  DENSITY LAW 4 (BETA = [α, −β], standard values [T0, S0]: exact), UNESCO → law 6 (Jackett 2006, note); closure
+  constant → vertical model 1 (ν_v, κ_v), k-ε → model 3 + rough bottom regime (own constants: note); bed log-law z0 →
+  Nikuradse k_s = 30 z0 per node in BOTTOM FRICTION (law 5; `bottom_drag: False` → law 0); tracer values / vertical
+  profiles 1 per liquid boundary; sources at the nearest node, ELEVATIONS OF SOURCES = bed / η0; decay via WAQTEL;
+  initial state for tests = 3-D PREVIOUS COMPUTATION FILE (`selafin.write(nplan=)`, `prisms`). `sw3d_run.inflow_rows` /
+  `outfall_values` shared with the kernel. Results `res3d.slf` (Z, U, V, W, TA*) + `res2d.slf` (U, V, H, S, B) →
+  `kernel_like` (us/vs/ub/vb = top / bottom layer, T_s/T_b, S_s/S_b, c<k> column mean + _s/_b, strat with the
+  kernel's EOS) → `contrast3d` = the 2-D contrast (η, ū, volumes, species) + `layers` rows (surface / bottom speed, T, S,
+  Δρ, species: max / RMS relative to the kernel's range over **all** wet nodes, nodes within 2 edges of an outfall left
+  out) + probe `profiles` (layer centres at the final time). Fields as the kernel's 3-D output + `deta`, `dT_s/_b`,
+  `dS_s/_b`, `dstrat`, `dc<k>`; summary `telemac` {three_d, layers, planes, tracers, tracer_lost(_rel), volume_error}.
+  **TELEMAC-3D 9.1 loses tracer at a river with prescribed values** (−18 % of the salt with a fresh river, continuous
+  ~5e4 psu·m³ per step, independent of the advection scheme 1 / 4 / 5 / 14, tidal flats and velocity profiles; tide
+  alone 3e-4) → note on studies with a river carrying tracers + UI row «Balance de trazadores (TELEMAC)». UI:
+  `solverFor` sw_layers > 1 → 'telemac3d' («Contrastar con TELEMAC-3D»), `telemacRows` (planes, «Capa: …», «Perfil …»).
+  Hito `python validate_telemac3d.py [--no-server] [--server-only] [--quick] [--cases 1,2]` (~50 min local, kernel
+  bound): seamount PGE after 6 h kernel 0.15 mm/s (ρ_ref(z)) vs TELEMAC-3D 2.9 mm/s; internal seiche (25 × 10) ω/(NH/L)
+  kernel 0.975 / TELEMAC 0.981; lock exchange (100 × 20) Fr 0.427 / 0.415 (both fronts), bottom S RMS 6.4e-2 of the
+  range; closed estuary 30 psu + M2 tide 35 psu (6 layers, constant mixing) η RMS 2.1e-2, ū 9.6e-2, S bottom / surface
+  RMS 4.5e-2 / 1.0e-1, Δρ 1.2e-1, salt kernel 3e-15 vs TELEMAC −4e-3; refusals. Server: bay 6 layers (tide 12 °C / 35
+  psu, warm fresh outfall + E. coli at the bed, wind, k-ε, UNESCO) kernel 103 s → TELEMAC-3D 221 nodes × 7 planes, 822
+  steps, 13 s: η 9.7e-3 / RMS 2.1e-3 of the range, ū RMS 6e-2, volume 3e-16, emisario profile |ΔT| 0.023 °C, |ΔS|
+  0.06 psu (the plume stays within the excluded cells in 3 h), fields in the pack. Tests `tests/test_telemac.py`,
+  `CalculixTools.test.jsx`. Not done: river tracer conservation (TELEMAC side), profile initial states, column
+  releases, k-ε contrast beyond informative, non-hydrostatic TELEMAC-3D, Delft3D FM.
 - **Shallow water 2-D** (FASE 10.3, `fem/shallow_water.py` + `fem/sw_run.py`): depth-averaged equations on the Mapa
   mode triangle mesh (GEOMETRY `domain_2d`), cell-centred finite volumes, unknowns (H, Hu, Hv) per triangle. HLL flux
   (HLLC-style tangential upwinding), MUSCL on (η, u, v) with LSQ gradients (boundary ghosts weighted 1e-3: exact for

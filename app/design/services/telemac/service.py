@@ -51,16 +51,21 @@ def _cfg(key, default=None):
     return os.environ.get(key, default)
 
 
-def command(work: str) -> list:
-    explicit = _cfg('TELEMAC_COMMAND')
+CODES = {'telemac2d': ('TELEMAC_COMMAND', 't2d.cas', 'res.slf'),
+         'telemac3d': ('TELEMAC3D_COMMAND', 't3d.cas', 'res3d.slf')}
+
+
+def command(work: str, code: str = 'telemac2d') -> list:
+    key, cas, _ = CODES[code]
+    explicit = _cfg(key)
     if explicit:
-        return str(explicit).split() + ['t2d.cas']
-    exe = shutil.which('telemac2d.py')
+        return str(explicit).split() + [cas]
+    exe = shutil.which(f'{code}.py')
     if exe:
-        return [exe, 't2d.cas']
+        return [exe, cas]
     if shutil.which('docker'):
         return ['docker', 'run', '--rm', '-v', f'{os.path.abspath(work)}:/work', _cfg('TELEMAC_DOCKER_IMAGE', DEFAULT_IMAGE),
-                'bash', '-c', 'cd /work && telemac2d.py t2d.cas']
+                'bash', '-c', f'cd /work && {code}.py {cas}']
     raise TelemacError('TELEMAC no está disponible en este worker: instala OpenTELEMAC (telemac2d.py en el PATH), '
                        'define TELEMAC_COMMAND o construye la imagen Docker caeviewer-telemac '
                        '(docker/telemac.Dockerfile).')
@@ -88,8 +93,8 @@ def check(spec: dict) -> None:
     if spec.get('mesh_source') != 'domain_2d' or mat.get('type') != 'shallow_water':
         raise TelemacError('TELEMAC-2D contrasta estudios de aguas someras sobre un dominio 2D del modo Mapa.')
     if int(mat.get('layers') or 1) > 1:
-        raise TelemacError('TELEMAC: el contraste es 2D (el modelo estratificado en capas σ sería TELEMAC-3D, no '
-                           'integrado).')
+        from .service3d import check3d
+        check3d(spec)                                  # σ layers → TELEMAC-3D
     for ld in spec.get('loads') or []:
         if 'wind' in ld and (ld['wind'] or {}).get('forcing_dataset'):
             raise TelemacError('TELEMAC: el contraste solo admite viento constante (sin serie temporal).')
@@ -103,8 +108,8 @@ def check(spec: dict) -> None:
                 raise TelemacError('TELEMAC: vertido con caudal másico explícito: no soportado en el contraste.')
 
 
-def run_case(work: str, timeout: float | None = None) -> dict:
-    cmd = command(work)
+def run_case(work: str, timeout: float | None = None, code: str = 'telemac2d') -> dict:
+    cmd = command(work, code)
     t0 = time.perf_counter()
     try:
         r = subprocess.run(cmd, cwd=work, capture_output=True, text=True, errors='replace',
@@ -114,18 +119,18 @@ def run_case(work: str, timeout: float | None = None) -> dict:
     wall = time.perf_counter() - t0
     out = (r.stdout or '') + (r.stderr or '')
     open(os.path.join(work, 'listing.txt'), 'w', encoding='utf-8').write(out)
-    if r.returncode != 0 or 'CORRECT END OF RUN' not in out or not os.path.exists(os.path.join(work, 'res.slf')):
+    if r.returncode != 0 or 'CORRECT END OF RUN' not in out or not os.path.exists(os.path.join(work, CODES[code][2])):
         i = max(out.rfind('PLANTE'), out.rfind('ERROR'), out.rfind('Error'))
         msg = ' '.join(out[max(i - 800, 0):i + 300].split()) if i >= 0 else ' '.join(out[-600:].split())
         first = re.search(r'LINE:\s*\d+\s+ERROR:.*', out)          # DAMOCLES: the cause, before its retries
         if first:
             msg = ' '.join(first.group(0).split()) + ' … ' + msg[-500:]
-        raise TelemacError(f'telemac2d terminó con código {r.returncode}: {msg[-900:]}')
+        raise TelemacError(f'{code} terminó con código {r.returncode}: {msg[-900:]}')
     return {'wall_s': wall, 'command': cmd[0], **parse_listing(out)}
 
 
 def parse_listing(out: str) -> dict:
-    v = re.search(r'2D\s+VERSION\s+([\d.]+)', out)
+    v = re.search(r'[23]D\s+VERSION\s+([\d.]+)', out)
     nliq = re.search(r'THERE IS\s+(\d+)\s+LIQUID BOUNDARIES', out)
     begins = [int(x) for x in re.findall(r'BEGINS AT BOUNDARY POINT:\s*\d+\s*,\s*WITH GLOBAL NUMBER:\s*(\d+)', out)]
     ends = [int(x) for x in re.findall(r'ENDS AT BOUNDARY POINT:\s*\d+\s*,\s*WITH GLOBAL NUMBER:\s*(\d+)', out)]
@@ -140,6 +145,11 @@ def parse_listing(out: str) -> dict:
             'volume_initial': num(r'INITIAL VOLUME\s*:\s*([-\d.EeD+]+)'),
             'volume_final': num(r'FINAL VOLUME\s*:\s*([-\d.EeD+]+)'),
             'volume_entered': num(r'VOLUME THAT ENTERED THE DOMAIN:\s*([-\d.EeD+]+)'),
+            'volume_lost': num(r'TOTAL VOLUME LOST\s*:\s*([-\d.EeD+]+)'),
+            'tracer_initial': [float(x.replace('D', 'E')) for x in
+                               re.findall(r'INITIAL QUANTITY OF TRACER\s*:\s*([-\d.EeD+]+)', out)],
+            'tracer_lost': [float(x.replace('D', 'E')) for x in
+                            re.findall(r'TOTAL QUANTITY OF TRACER LOST\s*:\s*([-\d.EeD+]+)', out)],
             'ill_posed_warnings': out.count('ILL-POSED PROBLEM')}
 
 
@@ -405,30 +415,44 @@ def solve(run_id: str, progress=None) -> dict:
         mesh = ctx['mesh']
         if parent.mesh_hash and mesh_hash(mesh.nodes, mesh.tris) != parent.mesh_hash:
             raise TelemacError('La malla 2D no coincide con la del run del kernel: vuelve a simular el estudio.')
-        emit(15, 'escribiendo el caso TELEMAC-2D')
+        three_d = int((spec.get('material') or {}).get('layers') or 1) > 1
+        code = 'telemac3d' if three_d else 'telemac2d'
+        emit(15, f'escribiendo el caso {"TELEMAC-3D" if three_d else "TELEMAC-2D"}')
         try:
-            model, outf = model_from_context(ctx, settings)
+            if three_d:
+                from . import service3d as s3
+                model, outf = s3.model3d_from_context(ctx, spec, settings)
+            else:
+                model, outf = model_from_context(ctx, settings)
         except tc.ModelError as e:
             raise TelemacError(str(e)) from None
         work = tempfile.mkdtemp(prefix='telemac_')
         try:
             tc.write(model, work)
-            emit(25, f'telemac2d en marcha ({mesh.n_nodes:,} nodos, {model["n_steps"]:,} pasos de '
+            emit(25, f'{code} en marcha ({mesh.n_nodes:,} nodos, {model["n_steps"]:,} pasos de '
                      f'{model["dt"]:.3g} s)')
-            info = run_case(work)
+            info = run_case(work, code=code)
             check_liquid(model, info)
-            tel = read_results(work, model['ns'])
+            tel = s3.read_results3d(work, model) if three_d else read_results(work, model['ns'])
         finally:
             if not _cfg('TELEMAC_KEEP_WORKDIR'):
                 shutil.rmtree(work, ignore_errors=True)
             else:
                 emit(80, f'carpeta de trabajo conservada: {work}')
         emit(85, 'contraste con el kernel')
-        try:
-            ker = _kernel_series(run_path(parent), model['ns'])
-        except Exception:                                      # noqa: BLE001
-            ker = None
-        result = build_result(mesh, model, tel, ker, ctx, info, outf)
+        if three_d:
+            try:
+                ker = s3._kernel_series3d(run_path(parent), s3.kernel_keys(model))
+            except Exception:                                  # noqa: BLE001
+                ker = None
+            kp = ((parent.summary or {}).get('shallow_water') or {}).get('probes')
+            result = s3.build_result3d(mesh, model, tel, ker, ctx, info, outf, ker_probes=kp)
+        else:
+            try:
+                ker = _kernel_series(run_path(parent), model['ns'])
+            except Exception:                                  # noqa: BLE001
+                ker = None
+            result = build_result(mesh, model, tel, ker, ctx, info, outf)
         result['summary']['contrast_of'] = str(parent.id)
         kernel._save_results(run_id, result, current_app)
         kernel._update_run(run_id, 'done', result)

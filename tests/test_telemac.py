@@ -111,7 +111,6 @@ def test_check_refusals():
     ts.check(base)
     ts.check({**base, 'loads': [{'wind': {'speed': 5, 'direction': 0}}, {'outfall': {'Q': 1.0}}]})
     for spec in ({'mesh_source': 'beam', 'material': {'type': 'shallow_water'}},
-                 {**base, 'material': {'type': 'shallow_water', 'layers': 3}},
                  {**base, 'loads': [{'wind': {'forcing_dataset': 'd'}}]},
                  {**base, 'loads': [{'outfall': {'Q': 1.0, 't_off_s': 10}}]},
                  {**base, 'loads': [{'outfall': {'Q': 0}}]},
@@ -160,3 +159,99 @@ def test_steering_lines_fit_72_columns():
     sp = [{'name': f's{i}', 'unit': 'UFC/100 mL', 'D': 1.0} for i in range(5)]
     m = tc.build(nodes, tris, depth, bnd_, _walls(bnd_), {}, t_end=10.0, n_out=1, eta0=0.0, tracers=sp)
     assert all(len(ln) <= 72 for ln in m['files']['t2d.cas'].splitlines())
+
+
+# ---------------------------------------------------------------- TELEMAC-3D (σ layers)
+
+def _estuary3d(**kw):
+    from app.design.services.telemac import case3d as t3
+    nodes, tris, depth, bnd_ = sw.rect_grid(np.linspace(0, 600, 7), np.linspace(0, 100, 3), lambda x, y: 5 + 0 * x)
+    bnd = {'x0': {'kind': 'tide', 'signal': lambda t: 0.0, 'label': 'mar', 'c_in': [12.0, 35.0, 0.0]},
+           'x1': {'kind': 'river', 'signal': lambda t: 5.0, 'label': 'río', 'c_in': [15.0, 0.0, 1.0]},
+           'y0': {'kind': 'wall', 'label': 'y0'}, 'y1': {'kind': 'wall', 'label': 'y1'}}
+    p = {'closure': 'k_epsilon', 'manning': 0.025, 'eos': {'model': 'linear', 'alpha': 2e-4, 'beta': 7.6e-4,
+                                                            'T_ref': 10, 'S_ref': 35}}
+    p.update(kw.pop('params', {}))
+    args = dict(t_end=3600.0, n_out=2, eta0=0.0, layers=4, active={'T': 12.0, 'S': 35.0},
+                tracers=[{'name': 'E. coli', 'unit': 'ufc', 'D': 1.0, 'decay': 1e-5}])
+    args.update(kw)
+    return nodes, tris, t3.build3d(nodes, tris, depth, bnd_, bnd, p, **args)
+
+
+def test_telemac3d_steering():
+    from app.design.services.telemac.case3d import _cas_value
+    _, _, m = _estuary3d(outfalls=[{'xy': [300, 50], 'Q': 1.0, 'c': [25.0, 0.0, 1e6], 'release': 'bottom', 'z': -5.0,
+                                    'label': 'e'}])
+    cas = m['files']['t3d.cas']
+    assert all(len(ln) <= 72 for ln in cas.splitlines())
+    g = lambda k: _cas_value(cas, k)                                     # noqa: E731
+    assert g('NUMBER OF HORIZONTAL LEVELS') == '5' and m['nplan'] == 5 and g('MESH TRANSFORMATION') == '1'
+    assert m['names'][:2] == ['TEMPERATURE', 'SALINITY'] and m['n_active'] == 2 and m['ns'] == 1
+    assert g('DENSITY LAW') == '4'
+    assert g('BETA EXPANSION COEFFICIENT FOR TRACERS') == '0.0002;-0.00076;0'
+    assert g('STANDARD VALUES FOR TRACERS') == '10;35;0'
+    assert g('VERTICAL TURBULENCE MODEL') == '3' and g('LAW OF BOTTOM FRICTION') == '5'
+    # TELEMAC-3D reads the liquid boundaries file only with these (one value per liquid boundary)
+    assert len(g('PRESCRIBED ELEVATIONS').split(';')) == len(m['liquid']) == 2
+    assert len(g('PRESCRIBED FLOWRATES').split(';')) == 2
+    assert len(g('TRACERS VERTICAL PROFILES').split(';')) == 6
+    assert g('ELEVATIONS OF SOURCES') == '-5' and g('VALUE OF THE TRACERS AT THE SOURCES') == '25;0;1000000'
+    assert g('COUPLING WITH') == "'WAQTEL'" and 'waq.cas' in m['files']
+    # bed roughness per node: Nikuradse k_s = 30 z0 (Strickler z0 from Manning)
+    ks = m['files']['geo.slf'][1]['frames'][0][1][1]
+    assert np.allclose(ks, 30 * (21.1 * 0.025) ** 6 / 30)
+    _, _, m = _estuary3d(params={'eos': {'model': 'unesco'}, 'closure': 'constant', 'nu_v': 1e-3})
+    cas = m['files']['t3d.cas']
+    assert _cas_value(cas, 'DENSITY LAW') == '6' and _cas_value(cas, 'VERTICAL TURBULENCE MODEL') == '1'
+    assert any('Jackett' in n for n in m['notes'])
+
+
+def test_telemac3d_refusals():
+    from app.design.services.telemac import case3d as t3
+    with pytest.raises(tc.ModelError):
+        _estuary3d(outfalls=[{'xy': [300, 50], 'Q': 1.0, 'release': 'column', 'z': -5.0, 'label': 'e'}])
+    with pytest.raises(tc.ModelError):
+        _estuary3d(active={'T': [[0, 15], [5, 10]], 'S': 35.0})
+    with pytest.raises(tc.ModelError):
+        _estuary3d(params={'closure': 'mellor_yamada'})
+    nodes, tris, depth, bnd_ = sw.rect_grid(np.linspace(0, 100, 3), np.linspace(0, 50, 2), lambda x, y: 2 + 0 * x)
+    bnd = {k: {'kind': 'wall', 'label': k} for k in bnd_}
+    bnd['x0'] = {'kind': 'tide', 'signal': lambda t: 0.0, 'label': 'mar', 'c_in': [None]}
+    with pytest.raises(tc.ModelError):
+        t3.build3d(nodes, tris, depth, bnd_, bnd, {}, t_end=10.0, n_out=1, eta0=0.0, layers=3, active={'S': 35.0})
+    base = {'mesh_source': 'domain_2d', 'material': {'type': 'shallow_water', 'layers': 4}}
+    ts.check(base)                                                       # σ layers are accepted now
+    with pytest.raises(ts.TelemacError):
+        ts.check({**base, 'material': {**base['material'], 'salinity': [[0, 30], [10, 35]]}})
+
+
+def test_telemac3d_layer_means_and_kernel_keys(tmp_path):
+    from app.design.services.telemac import case3d as t3
+    from app.design.services.telemac import service3d as s3m
+    nodes, tris, m = _estuary3d()
+    npoin, nplan = len(nodes), m['nplan']
+    P = t3.prisms(tris, npoin, nplan)
+    assert P.shape == (len(tris) * (nplan - 1), 6) and P.max() == npoin * nplan - 1
+    z = np.linspace(0, 1, nplan)[:, None] * np.ones(npoin)
+    u = 2 * z                                                            # linear in σ: layer mean = centre value
+    T = 10 + z
+    S = 35 - z
+    E = np.zeros_like(z)
+    var = [('ELEVATION Z', 'M'), ('VELOCITY U', 'M/S'), ('VELOCITY V', 'M/S'), ('VELOCITY W', 'M/S'),
+           ('TEMPERATURE', 'C'), ('SALINITY', 'PSU'), ('TRACER1', 'UFC')]
+    x, y = np.tile(nodes[:, 0], nplan), np.tile(nodes[:, 1], nplan)
+    selafin.write(str(tmp_path / 'res3d.slf'), 't', var, x, y, P, np.zeros(npoin * nplan, int),
+                  frames=[(0.0, [a.ravel() for a in (z, u, E, E, T, S, E + 1)])], nplan=nplan)
+    v2 = [('VELOCITY U', 'M/S'), ('VELOCITY V', 'M/S'), ('WATER DEPTH', 'M'), ('FREE SURFACE', 'M'), ('BOTTOM', 'M')]
+    one = np.ones(npoin)
+    selafin.write(str(tmp_path / 'res2d.slf'), 't', v2, nodes[:, 0], nodes[:, 1], tris, np.zeros(npoin, int),
+                  frames=[(0.0, [one, 0 * one, 5 * one, 0 * one, -5 * one])])
+    tel = s3m.read_results3d(str(tmp_path), m)
+    k = s3m.kernel_like(tel, {**m, 'eos': {'model': 'linear', 'alpha': 2e-4, 'beta': 7.6e-4, 'T_ref': 10, 'S_ref': 35}})
+    sc = (np.arange(4) + 0.5) / 4
+    assert np.allclose(k['us'][0], 2 * sc[-1]) and np.allclose(k['ub'][0], 2 * sc[0])
+    assert np.allclose(k['T_s'][0], 10 + sc[-1]) and np.allclose(k['S_b'][0], 35 - sc[0])
+    assert np.allclose(k['c0'][0], 1.0)
+    # Δρ bottom − surface with the kernel's linear EOS: ρ0(−α ΔT + β ΔS) between the layer centres
+    d = sc[-1] - sc[0]
+    assert np.allclose(k['strat'][0], 1025 * (2e-4 * d + 7.6e-4 * d))

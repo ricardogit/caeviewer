@@ -25,6 +25,40 @@ def _scalar(v):
     return isinstance(v, (int, float)) and not isinstance(v, bool)
 
 
+def inflow_rows(bnd: dict, names_act: list, T0, S0, ns: int) -> dict:
+    """Boundaries with ``c_in`` = [T?, S?, passive…] of the inflowing water (tide / level / river): T_in / S_in, else
+    the initial scalar, else None (zero gradient: the initial value is a profile)."""
+    bnd3 = {}
+    for i, b in bnd.items():
+        b3 = dict(b)
+        if b['kind'] in ('tide', 'level', 'river'):
+            row = []
+            for nm, init, key in (('T', T0, 'T_in'), ('S', S0, 'S_in')):
+                if nm in names_act:
+                    v = b.get(key)
+                    row.append(float(v) if v is not None else (float(init) if _scalar(init) else None))
+            row += list(b.get('c_in') or [0.0] * ns)
+            b3['c_in'] = row
+        bnd3[i] = b3
+    return bnd3
+
+
+def outfall_values(o: dict, names_act: list, T0, S0) -> tuple[list, str]:
+    """([T?, S?] of the effluent, release): absent T → the ambient initial scalar (10 °C for a profile), S → 0."""
+    raw = o['raw']
+    act = []
+    for nm, init, key, dflt in (('T', T0, 'temperature', None), ('S', S0, 'salinity', 0.0)):
+        if nm in names_act:
+            v = raw.get(key)
+            if v is None:
+                v = dflt if dflt is not None else (float(init) if _scalar(init) else 10.0)
+            act.append(float(v))
+    rel = raw.get('release') or 'bottom'
+    if rel not in RELEASE_SIGMA:
+        raise ValueError(f'"{o["label"]}": liberación del vertido desconocida «{rel}» (bottom | surface | column).')
+    return act, rel
+
+
 def run(spec: dict, emit, tier: int, check_tier) -> dict:
     from app.design.services.traceability.hasher import array_hash, mesh_hash
     t_start = time.perf_counter()
@@ -48,34 +82,12 @@ def run(spec: dict, emit, tier: int, check_tier) -> dict:
     if ns:
         params['tracers'] = tracers
     names_act = (['T'] if T0 is not None else []) + (['S'] if S0 is not None else [])
-    # inflow values per boundary: [T, S, passive…]; None = zero gradient
-    bnd3 = {}
-    for i, b in bnd.items():
-        b3 = dict(b)
-        if b['kind'] in ('tide', 'level', 'river'):
-            row = []
-            for nm, init, key in (('T', T0, 'T_in'), ('S', S0, 'S_in')):
-                if nm in names_act:
-                    v = b.get(key)
-                    row.append(float(v) if v is not None else (float(init) if _scalar(init) else None))
-            row += list(b.get('c_in') or [0.0] * ns)
-            b3['c_in'] = row
-        bnd3[i] = b3
+    bnd3 = inflow_rows(bnd, names_act, T0, S0, ns)
     # outfalls: water + [T, S, passive] mass rates, released in one layer (or the whole column)
     sources = []
     for o in ctx['outfalls']:
-        raw = o['raw']
-        act = []
-        for nm, init, key, dflt in (('T', T0, 'temperature', None), ('S', S0, 'salinity', 0.0)):
-            if nm in names_act:
-                v = raw.get(key)
-                if v is None:
-                    v = dflt if dflt is not None else (float(init) if _scalar(init) else 10.0)
-                act.append(o['Q'] * float(v))
-        rel = raw.get('release') or 'bottom'
-        if rel not in RELEASE_SIGMA:
-            raise ValueError(f'"{o["label"]}": liberación del vertido desconocida «{rel}» (bottom | surface | column).')
-        sources.append({'cell': o['cell'], 'Q': o['Q'], 'mass': np.r_[act, o['mass'] if ns else []],
+        act, rel = outfall_values(o, names_act, T0, S0)
+        sources.append({'cell': o['cell'], 'Q': o['Q'], 'mass': np.r_[[o['Q'] * v for v in act], o['mass'] if ns else []],
                         'factor': o['factor'], 'label': o['label'], 'sigma': RELEASE_SIGMA[rel]})
     if sources:
         params['sources'] = sources
