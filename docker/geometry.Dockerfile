@@ -20,7 +20,7 @@ RUN apt-get update \
 USER $MAMBA_USER
 
 RUN micromamba install -y -n base -c conda-forge \
-        python=3.11 pythonocc-core=7.7.2 numpy calculix \
+        python=3.11 pythonocc-core=7.7.2 numpy calculix modflow6 \
     && micromamba clean -afy
 
 ARG MAMBA_DOCKERFILE_ACTIVATE=1

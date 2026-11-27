@@ -14,7 +14,8 @@ const STATUS = {
   done: ['Terminado', '#66bb6a'], failed: ['Error', '#ef5350'], running: ['Calculando', '#42a5f5'],
   queued: ['En cola', '#90a4ae'], cancelled: ['Cancelado', '#888'],
 };
-const PURPOSE = { run: 'Simulación', reproduce: 'Reproducción', adaptive: 'Adaptativa', ccx: 'CalculiX (contraste)' };
+const PURPOSE = { run: 'Simulación', reproduce: 'Reproducción', adaptive: 'Adaptativa', ccx: 'CalculiX (contraste)',
+  mf6: 'MODFLOW 6 (contraste)' };
 
 export default function ResultsRunList() {
   const { graphs, activeGraphId, fetchGraphs, loadGraph } = useStudy(

@@ -13,7 +13,8 @@ Notes
 
 VOCABULARY = {
     'analysis': ['static', 'modal', 'buckling', 'thermal', 'transient', 'nonlinear', 'contact',
-                 'cfd', 'electromagnetics', 'multiphysics', 'optimization', 'meshing', 'postprocessing'],
+                 'cfd', 'electromagnetics', 'multiphysics', 'optimization', 'meshing', 'postprocessing',
+                 'groundwater'],
     'method': ['fem', 'fvm', 'meshing', 'statistics'],
     'deployment': ['desktop', 'hpc', 'cloud', 'ai'],
 }
@@ -79,6 +80,18 @@ CATALOG = [
                          'method': ['fem'], 'deployment': ['desktop', 'hpc'],
                          'formats': {'in': ['sif', 'mesh'], 'out': ['vtu']}},
         'launch': {'mode': 'design'}, 'sort_order': 50,
+    },
+    {
+        'slug': 'modflow6', 'name': 'MODFLOW 6', 'category': 'open_source', 'icon': 'water',
+        'license': 'Dominio público (USGS)', 'url': 'https://www.usgs.gov/software/modflow-6-usgs-modular-hydrologic-model',
+        'description': 'Modelo hidrogeológico del USGS (volúmenes finitos en rejilla). Contraste del módulo Darcy '
+                       'propio: Resultados → «Contrastar con MODFLOW 6» resuelve el mismo acuífero en el worker y '
+                       'compara las cargas.',
+        'integration_level': 'integrated', 'availability': 'available',
+        'availability_note': 'Contraste: acuífero confinado prismático',
+        'capabilities': {'analysis': ['groundwater', 'transient'], 'method': ['fvm'], 'deployment': ['desktop'],
+                         'formats': {'in': ['mf6'], 'out': ['hds']}},
+        'launch': {'mode': 'design'}, 'sort_order': 55,
     },
     {
         'slug': 'cae-assistant', 'name': 'Asistente CAE', 'category': 'specialized', 'icon': 'psychology',

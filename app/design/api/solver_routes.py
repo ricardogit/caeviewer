@@ -382,36 +382,58 @@ def run_report(run_id):
     return Response(md, mimetype='text/markdown', headers=headers)
 
 
-@bp.route('/<string:run_id>/calculix', methods=['POST'])
-def calculix_contrast(run_id):
-    """FASE 11.11: solve the run's model again with CalculiX (job ``ccx.solve``) → 202 {run_id, job_id}; the new run
-    (purpose ``ccx``, parent = this run) holds CalculiX's fields and the contrast with the kernel."""
+def _external_contrast(run_id, solver: str):
+    """FASE 11.11 / 10.8: solve a kernel run's model again with an external solver → 202 {run_id, job_id}; the new
+    run (purpose ``ccx`` | ``mf6``, parent = this run) holds that solver's fields and the contrast with the kernel."""
     from app.design.models.simulation import SimulationRun
-    from app.design.services.ccx import service as ccx
-    from app.design.services.fem.export_deck import ExportError
     from app.jobs import enqueue
+    if solver == 'calculix':
+        from app.design.services.ccx import service as svc
+        from app.design.services.fem.export_deck import ExportError
+        errors, purpose, kind, name = (ExportError, svc.CCXError), 'ccx', 'ccx.solve', 'CalculiX'
+    else:
+        from app.design.services.mf6 import service as svc
+        errors, purpose, kind, name = (svc.MF6Error, ValueError), 'mf6', 'mf6.solve', 'MODFLOW 6'
     run = db.session.get(SimulationRun, run_id)
     if not run:
         return jsonify({'error': 'Run not found'}), 404
     if run.purpose not in ('run', 'reproduce'):
-        return jsonify({'error': f'Los runs «{run.purpose}» no se contrastan con CalculiX; usa un run normal.'}), 422
+        return jsonify({'error': f'Los runs «{run.purpose}» no se contrastan con {name}; usa un run normal.'}), 422
     if run.status != 'done':
         return jsonify({'error': f'El run no ha terminado ({run.status}).'}), 409
     spec = dict(run.solver_config or {})
     try:
-        ccx.check(spec)
-    except (ExportError, ccx.CCXError) as e:
-        return jsonify({'error': str(e), 'kind': 'calculix_unsupported'}), 422
+        svc.check(spec)
+    except errors as e:
+        return jsonify({'error': str(e), 'kind': f'{solver}_unsupported'}), 422
+    body = request.get_json(silent=True) or {}
+    if solver == 'modflow' and body.get('settings'):
+        st = body['settings']
+        if not isinstance(st, dict) or not set(st) <= {'cells', 'refine'}:
+            return jsonify({'error': 'settings: {cells: [nx, ny, nz], refine: n}'}), 422
+        spec['external'] = {'modflow': st}
     new = SimulationRun(id=_uuid.uuid4(), graph_id=run.graph_id, graph_version=run.graph_version,
-                        hash=ccx.run_hash(run.hash), purpose='ccx', inputs=run.inputs, environment=run.environment,
+                        hash=svc.run_hash(run.hash), purpose=purpose, inputs=run.inputs, environment=run.environment,
                         provenance=run.provenance, status='queued', tier=run.tier, physics=run.physics,
-                        solver_config={**spec, 'external_solver': 'calculix'}, parent_run_id=run.id,
+                        solver_config={**spec, 'external_solver': solver}, parent_run_id=run.id,
                         parameter_delta={})
     db.session.add(new)
     db.session.commit()
-    job = enqueue('ccx.solve', {'run_id': str(new.id)}, simulation_run_id=new.id)
+    job = enqueue(kind, {'run_id': str(new.id)}, simulation_run_id=new.id)
     return jsonify({'run_id': str(new.id), 'job_id': str(job.id), 'parent_run_id': str(run.id),
                     'status': 'queued'}), 202
+
+
+@bp.route('/<string:run_id>/calculix', methods=['POST'])
+def calculix_contrast(run_id):
+    """FASE 11.11: contrast with CalculiX (job ``ccx.solve``)."""
+    return _external_contrast(run_id, 'calculix')
+
+
+@bp.route('/<string:run_id>/modflow', methods=['POST'])
+def modflow_contrast(run_id):
+    """FASE 10.8: contrast of a groundwater run with MODFLOW 6 (job ``mf6.solve``); body {settings: {cells, refine}}."""
+    return _external_contrast(run_id, 'modflow')
 
 
 @bp.route('/calculix/status', methods=['GET'])
@@ -419,6 +441,12 @@ def calculix_status():
     """Whether this process could run ccx (the worker decides at run time)."""
     from app.design.services.ccx import service as ccx
     return jsonify(ccx.available())
+
+
+@bp.route('/modflow/status', methods=['GET'])
+def modflow_status():
+    from app.design.services.mf6 import service as mf6
+    return jsonify(mf6.available())
 
 
 @bp.route('/<string:run_id>/export', methods=['GET'])

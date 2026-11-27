@@ -1339,6 +1339,20 @@ Estrategia por escala:
   GWT / MT3D-USGS. Plantilla de entrada generada desde el grafo, job en la cola (worker Docker), lectura de
   resultados a campos del visor, entrada en `solver_catalog`. Sirven para contrastar el módulo propio en los hitos.
 
+**Estado (2026-11-27): MODFLOW 6 hecho** (el resto pendiente). `app/design/services/mf6/`: Resultados → «Contrastar con
+MODFLOW 6» (o `POST /api/design/solver/<run>/modflow`) vuelve a resolver un run de flujo subterráneo (10.6) en el worker
+(job `mf6.solve`; mf6 local, `MF6_COMMAND` o la imagen Docker `caeviewer-mf6`; la imagen de los workers trae `modflow6`
+de conda-forge). Rejilla DIS sobre la caja del estudio (las líneas de la malla estructurada), cargas impuestas y goteo
+en la cara como GHB con la conductancia de media celda, recarga y pozos como WEL, zonas de K por centro de celda, S_s
+en STO con los mismos pasos geométricos; cargas interpoladas a la malla del kernel (campo «MODFLOW − kernel») y contraste
+en los centros de celda. Solo acuíferos confinados prismáticos alineados con los ejes y condiciones constantes. Hito
+`validate_modflow.py`: zonas de K en serie exactas en ambos (1e-9), recarga 1e-5…3e-5 entre ellos (la parábola de Dupuit
+es aproximada para la recarga en la cara), goteo RMS 1.6e-3 (máximo en la arista carga / goteo, singular), pozo puntual
+campo lejano 1.9e-3, Theis en losa kernel −0.4…−0.8 % / MODFLOW +0.5…+1.0 %; por la cola acuífero 1000 × 50 × 50 m
+con río, lago, lluvia y pozo: |Δh| máx 4.3e-3 del rango.
+Pendiente: TELEMAC-2D/3D + WAQTEL, Delft3D FM, OpenFOAM (scalarTransportFoam / interFoam), MT3D / GWT (transporte en
+acuífero), MODFLOW con DISV / DISU para dominios no prismáticos, acuíferos libres, condiciones variables en el tiempo.
+
 ### 10.9 Orden de implementación
 
 1. 10.1 + 10.2 en 3D sobre velocidad dada (reutiliza el kernel; la SUPG compartida cierra el pendiente de

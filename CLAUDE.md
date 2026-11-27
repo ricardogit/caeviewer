@@ -1020,6 +1020,39 @@ positive pushes inward), `gravity` (uses material rho). Solid elements have tran
   anisotropic pulse 0.50 % (320 steps; 80 steps give 1.1 %: time error of the scheme, identical to molecular D);
   Darcy → transport coupling 0.04 %; server: Darcy run → transport run (porosity from the run) 0.023 %. Tests
   `tests/test_darcy.py`. Not done: unconfined (water-table) aquifers, seawater intrusion, multiple materials.
+- **MODFLOW 6 contrast** (FASE 10.8, `app/design/services/mf6/`): `POST /api/design/solver/<run>/modflow` [{settings:
+  {cells [nx, ny, nz], refine}}] on a done Darcy run → SimulationRun `purpose='mf6'` (parent = the kernel run) + job
+  `mf6.solve` (queue solve); shared route helper `_external_contrast` with CalculiX (`/calculix`), 422
+  `modflow_unsupported` (`service.check`: porous medium + darcy physics, no history, scalar initial head). `model.py`
+  (DB-free): `box_of` (mesh volume = its bbox, else ModelError), `grid_lines` = the unique corner coordinates when they
+  form a tensor grid (generate_grid), else per axis max(distinct corner coordinates − 1, extent / mean edge) uniform
+  (the parametric cantilever is not a tensor grid: the mean edge alone gave 23 × 1 × 1), `refine`, ≤ `MAX_CELLS` 2M;
+  `Grid` (index along x, y, z; MODFLOW layer 1 on top, row 1 at max y). Head BC on a face → **GHB with the half-cell
+  conductance** K_n A / (Δ/2) (a CHD would sit Δ/2 inside), leakage → GHB 1 / (1/(C A) + Δ/(2 K_n A)), recharge / face
+  wells → WEL per cell face (A share), point well → WEL in its cell; a cell face belongs to a face set when its centre
+  lies on one of the set's triangles. K diagonal only (rotated axes → ModelError), zones by cell centre (last wins), S_s
+  → STO (`iconvert` 0), TDIS one period, `n_steps`, TSMULT = `dt_growth` (MODFLOW: backward Euler only), IMS CG
+  (dvclose 1e-10, rclose 1e-11 — tighter fails to converge). `read_heads` (binary, double, header `<iidd16siii`, one
+  record per layer), `read_budget_discrepancy` (list file), `interpolate` (trilinear on the cell centres, linear
+  extrapolation in the outer half cells). `service.build_result` → the kernel's Darcy result dict: `h` (+ `s`, series
+  at the kernel's output times) on the kernel mesh, field `dh` = MODFLOW − kernel (interpolation smears K jumps: read
+  the contrast, not `dh`, there), summary `modflow` {version, wall_s, command, cells, grid, n_ghb, n_wel,
+  budget_discrepancy_pct, scheme} + `contrast` {kind darcy, head_range_m, max_abs_dh_m, rms_dh_m, rel_max, rel_rms at the
+  cell centres (kernel field by its shape functions), cells within `WELL_EXCLUSION` 2 cells of a point well left out
+  (`excluded_near_wells`: cell sink vs point sink), probes [head kernel / mf6, max |Δh| along the curve, drawdowns]}.
+  `command()`: `MF6_COMMAND` → `mf6` on PATH → `docker run caeviewer-mf6` (`MF6_DOCKER_IMAGE`, `docker/modflow.Dockerfile`,
+  conda-forge modflow6 6.8.1); `MF6_TIMEOUT_S`, `MF6_KEEP_WORKDIR`. UI: the Results button (`CalculixTools.jsx`,
+  `solverFor`: darcy → MODFLOW, structural → CalculiX) opens the mf6 run (no `against`: `/surface?against=` needs u);
+  rows «Solver externo / Contraste con el kernel / Piezómetro» (`modflowRows`). Catalog card `modflow6` (analysis
+  `groundwater`, icon water). Hito `python validate_modflow.py [--no-server]` (~90 s): three K zones in series exact in
+  both (kernel 1e-13, MODFLOW 1e-9 = IMS closure) at 30 / 60 cells (zone limits on grid lines: off-grid limits put
+  each code's zone elsewhere); top-face recharge vs Dupuit's parabola 7e-5 / 3e-5, kernel ↔ MODFLOW 3e-5 → 1.2e-5;
+  leaky top face + side extraction RMS 1.6e-3 (max 9.6e-3 on the head / leakage edge, singular, halves with h); steady
+  point well, far field 1.9e-3; Theis in a one-layer slab (60 geometric steps, BE) kernel −0.4…−0.8 %, MODFLOW
+  +0.5…+1.0 %; non-prismatic domain refused; server: graph aquifer 1000 × 50 × 50 m (river, lake, recharge, well) →
+  688 cells, |Δh| max 4.3e-3 / RMS 1.3e-3 of the range, CalculiX on a Darcy run and MODFLOW on a structural run → 422.
+  Tests `tests/test_mf6.py`, `CalculixTools.test.jsx`. Not done: DISV / DISU (non-prismatic domains), unconfined layers,
+  time-varying conditions, MT3D / GWT transport.
 - **Shallow water 2-D** (FASE 10.3, `fem/shallow_water.py` + `fem/sw_run.py`): depth-averaged equations on the Mapa
   mode triangle mesh (GEOMETRY `domain_2d`), cell-centred finite volumes, unknowns (H, Hu, Hv) per triangle. HLL flux
   (HLLC-style tangential upwinding), MUSCL on (η, u, v) with LSQ gradients (boundary ghosts weighted 1e-3: exact for

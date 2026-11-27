@@ -3,7 +3,7 @@ import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react';
 import axios from 'axios';
-import CalculixButton, { calculixRows } from './CalculixTools';
+import CalculixButton, { calculixRows, modflowRows, solverFor } from './CalculixTools';
 import useResultsStore from '../../stores/resultsStore';
 
 vi.mock('axios');
@@ -57,5 +57,32 @@ describe('CalculiX contrast (FASE 11.11)', () => {
     render(<CalculixButton run={{ run_id: 'k1', status: 'done', purpose: 'run' }} />);
     fireEvent.click(screen.getByTestId('ccx-btn'));
     expect(await screen.findByText('CalculiX: error')).toBeTruthy();
+  });
+
+  it('MODFLOW 6: rows, solver choice by physics, the Darcy run launches /modflow without a node-by-node comparison', async () => {
+    const rows = modflowRows({ modflow: { version: '6.8.1', wall_s: 0.8, cells: 688, grid: [43, 4, 4],
+      scheme: 'steady', budget_discrepancy_pct: 0 },
+    contrast: { kind: 'darcy', max_abs_dh_m: 0.0157, rel_max: 4.3e-3, rel_rms: 1.3e-3, head_range_m: 3.662,
+      excluded_near_wells: 12, probes: [{ label: 'P1', head_kernel_m: 10.0357, head_mf6_m: 10.0305 }] } });
+    expect(rows[0][1]).toBe('MODFLOW 6 6.8.1 · 0.800 s · 688 celdas (43 × 4 × 4) · steady · balance 0.0 %');
+    expect(rows[1][1]).toContain('0.430 % del rango 3.66 m');
+    expect(rows[2][0]).toBe('Piezómetro P1');
+    expect(rows[2][1]).toMatch(/^h 10\.036 \(kernel\) \/ 10\.03[01] m \(MODFLOW\)$/);
+    expect(solverFor({ physics: ['darcy'] })).toBe('modflow');
+    expect(solverFor({ physics: ['structural'] })).toBe('calculix');
+    expect(solverFor({ physics: ['thermal'] })).toBeNull();
+    const open = vi.fn();
+    const setAgainst = vi.fn();
+    useResultsStore.setState({ open, setAgainst, listRuns: vi.fn() });
+    axios.post.mockResolvedValue({ data: { run_id: 'm1' } });
+    axios.get.mockResolvedValue({ data: { status: 'done' } });
+    const { rerender } = render(<CalculixButton run={{ run_id: 'k2', status: 'done', purpose: 'run', physics: ['darcy'] }} />);
+    expect(screen.getByTestId('ccx-btn').textContent).toBe('Contrastar con MODFLOW 6');
+    fireEvent.click(screen.getByTestId('ccx-btn'));
+    await waitFor(() => expect(open).toHaveBeenCalledWith('m1'));
+    expect(axios.post).toHaveBeenCalledWith('/api/design/solver/k2/modflow');
+    expect(setAgainst).not.toHaveBeenCalled();
+    rerender(<CalculixButton run={{ run_id: 'm1', status: 'done', purpose: 'mf6', parent_run_id: 'k2' }} />);
+    expect(screen.queryByTestId('ccx-compare')).toBeNull();
   });
 });

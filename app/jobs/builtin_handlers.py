@@ -159,6 +159,13 @@ def ccx_solve(ctx, payload):
     return solve(payload['run_id'], progress=lambda p, m: ctx.progress(p, m, force=True))
 
 
+@handler('mf6.solve', queue='solve')
+def mf6_solve(ctx, payload):
+    """FASE 10.8: MODFLOW 6 contrast of a groundwater kernel run (DIS grid on the study box, mf6 local or Docker)."""
+    from app.design.services.mf6.service import solve
+    return solve(payload['run_id'], progress=lambda p, m: ctx.progress(p, m, force=True))
+
+
 @handler('twin.deviation', queue='solve')
 def twin_deviation(ctx, payload):
     """FASE 11.6: align a scan with the nominal study mesh and measure the deviation per face (may mesh CAD)."""

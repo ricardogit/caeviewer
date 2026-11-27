@@ -1,9 +1,10 @@
 /**
- * CalculixTools — FASE 11.11: contrast of a kernel run with CalculiX (job ccx.solve on the worker).
+ * CalculixTools — contrast of a kernel run with an external solver on the worker: CalculiX (FASE 11.11, structural
+ * static / modal: job ccx.solve) or MODFLOW 6 (FASE 10.8, groundwater / Darcy: job mf6.solve).
  *
- * On a normal run: «Contrastar con CalculiX» → POST /solver/<run>/calculix, waits for the ccx run and opens it compared
- * with the kernel run (same mesh → node by node: Δσ, |Δu| fields). On a CalculiX run: «Comparar con el kernel».
- * `calculixRows(summary)` = the Results summary rows (version, time, contrast numbers).
+ * On a normal run: «Contrastar con CalculiX | MODFLOW 6» → POST /solver/<run>/calculix | modflow, waits for the
+ * external run and opens it compared with the kernel run (same mesh → node by node). On an external run: «Comparar con
+ * el kernel». `calculixRows(summary)` / `modflowRows(summary)` = the Results summary rows.
  */
 import React, { useState } from 'react';
 import axios from 'axios';
@@ -31,12 +32,43 @@ export function calculixRows(s) {
   return rows;
 }
 
+export function modflowRows(s) {
+  if (!s?.modflow) return [];
+  const m = s.modflow;
+  const rows = [['Solver externo', `MODFLOW 6 ${m.version || ''} · ${f(m.wall_s)} s · ${m.cells} celdas `
+    + `(${m.grid.join(' × ')}) · ${m.scheme}`
+    + (m.budget_discrepancy_pct != null ? ` · balance ${f(m.budget_discrepancy_pct, 2)} %` : '')]];
+  const k = s.contrast;
+  if (k?.kind === 'darcy') {
+    rows.push(['Contraste con el kernel', `|Δh| máx ${f(k.max_abs_dh_m)} m (${f(k.rel_max * 100)} % del rango `
+      + `${f(k.head_range_m)} m) · RMS ${f(k.rel_rms * 100)} %`
+      + (k.excluded_near_wells ? ` · ${k.excluded_near_wells} celdas junto a pozos excluidas` : '')]);
+    (k.probes || []).forEach((p) => rows.push([`Piezómetro ${p.label || ''}`, `h ${f(p.head_kernel_m, 5)} (kernel) / `
+      + `${f(p.head_mf6_m, 5)} m (MODFLOW)`
+      + (p.max_abs_dh_curve_m != null ? ` · máx. en la curva ${f(p.max_abs_dh_curve_m)} m` : '')]));
+  }
+  return rows;
+}
+
+const SOLVERS = {
+  calculix: { path: 'calculix', label: 'CalculiX', tip: 'Resuelve el mismo modelo con CalculiX (mismo mazo que «Exportar») y lo compara nodo a nodo' },
+  modflow: { path: 'modflow', label: 'MODFLOW 6', tip: 'Resuelve el mismo acuífero con MODFLOW 6 (rejilla estructurada sobre la caja del estudio) y compara las cargas' },
+};
+
+export function solverFor(run) {
+  const ph = run?.physics || [];
+  if (ph.includes('darcy')) return 'modflow';
+  if (!ph.length || ph.every((p) => p === 'structural')) return 'calculix';
+  return null;
+}
+
 export default function CalculixButton({ run }) {
   const { open, setAgainst, listRuns } = useResultsStore();
   const { activeGraphId } = useStudy('activeGraphId');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
   if (!run || run.status !== 'done') return null;
+  if (run.purpose === 'mf6') return null;                // its field «MODFLOW − kernel» is the comparison
   if (run.purpose === 'ccx') {
     return run.parent_run_id ? (
       <Button size="small" variant="outlined" startIcon={<Science />} sx={{ fontSize: 10, py: 0.25 }}
@@ -44,18 +76,21 @@ export default function CalculixButton({ run }) {
     ) : null;
   }
   if (!['run', 'reproduce'].includes(run.purpose)) return null;
+  const which = solverFor(run);
+  if (!which) return null;
+  const sv = SOLVERS[which];
   const start = async () => {
     setBusy(true);
     setError(null);
     try {
-      const r = await axios.post(`${API}/${run.run_id}/calculix`);
+      const r = await axios.post(`${API}/${run.run_id}/${sv.path}`);
       const id = r.data.run_id;
       for (let i = 0; i < 1800; i += 1) {
         const st = (await axios.get(`${API}/${id}/status`)).data.status;
         if (st === 'done') {
           await listRuns(activeGraphId);
           await open(id);
-          await setAgainst(run.run_id);
+          if (which === 'calculix') await setAgainst(run.run_id);
           break;
         }
         if (st === 'failed' || st === 'cancelled') {
@@ -72,12 +107,12 @@ export default function CalculixButton({ run }) {
     setBusy(false);
   };
   return (
-    <Tooltip title={error || 'Resuelve el mismo modelo con CalculiX (mismo mazo que «Exportar») y lo compara nodo a nodo'}>
+    <Tooltip title={error || sv.tip}>
       <span>
         <Button size="small" variant="outlined" color={error ? 'error' : 'primary'} disabled={busy}
           startIcon={busy ? <CircularProgress size={12} /> : <Science />} sx={{ fontSize: 10, py: 0.25 }}
           onClick={start} data-testid="ccx-btn">
-          {error ? 'CalculiX: error' : 'Contrastar con CalculiX'}
+          {error ? `${sv.label}: error` : `Contrastar con ${sv.label}`}
         </Button>
       </span>
     </Tooltip>
