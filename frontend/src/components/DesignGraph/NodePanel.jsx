@@ -31,6 +31,7 @@ import TransportFields, {
 } from './TransportFields';
 import DarcyFields, { HeadBCFields, DarcyLoadFields, DARCY_LOADS } from './DarcyFields';
 import ShallowWaterFields, { OutfallLoadFields, SWBCFields, WindLoadFields, SW_BCS } from './ShallowWaterFields';
+import { ShellGeometryFields, ShellLoadFields, ShellSupportFields, useShellShape } from './ShellFields';
 
 // [model_type, label, implemented]; the not-yet-implemented ones are shown disabled.
 export const MATERIAL_TYPES = [
@@ -115,6 +116,7 @@ export default function NodePanel({ node, graphId, onClose }) {
   const nodeType = node.data.node_type;
   const color = NODE_COLORS[nodeType] || '#888';
   const studyGeometryId = useStudyGeometryId();
+  const shellShape = useShellShape();
   // FASE 11.15: the node input schema (types, ranges, units, required, cross rules) evaluated as you type
   const [schema, setSchema] = useState(getInputSchema);
   const [serverErrors, setServerErrors] = useState(null);
@@ -414,6 +416,9 @@ export default function NodePanel({ node, graphId, onClose }) {
               </Select>
             </FormControl>
             {SW_BCS.includes(props.bc_type) && <SWBCFields props={props} setProp={setProp} />}
+            {shellShape && ['fixed', 'pinned', 'symmetry'].includes(props.bc_type || 'fixed') && (
+              <ShellSupportFields props={props} setProp={setProp} shape={shellShape} />
+            )}
             {!SW_BCS.includes(props.bc_type) && (
               <FaceSelector entityIds={props.entity_ids} onChange={ids => setProp('entity_ids', ids)}
                 required={props.bc_type === 'symmetry'} />
@@ -660,7 +665,8 @@ export default function NodePanel({ node, graphId, onClose }) {
           return (
             <>
               {typeSelect}
-              {lt !== 'gravity' && (
+              {shellShape && <ShellLoadFields props={props} setProp={setProp} shape={shellShape} />}
+              {lt !== 'gravity' && !shellShape && (
                 <FaceSelector entityIds={props.entity_ids} onChange={ids => setProp('entity_ids', ids)}
                   required={lt === 'pressure'} />
               )}
@@ -685,7 +691,7 @@ export default function NodePanel({ node, graphId, onClose }) {
                   <Typography variant="caption" sx={{ color: '#888' }}>
                     Normal a cada cara; positiva empuja hacia el interior del sólido (fluido: presión de entrada).
                   </Typography>
-                  {!studyGeometryId && (
+                  {!studyGeometryId && !shellShape && (
                     <TextField
                       label="Conjunto de caras (viga de prueba)" size="small" fullWidth
                       value={props.face_set || ''}
@@ -902,8 +908,11 @@ function ParametricShapeFields({ props, setProp }) {
           onChange={(e) => setProp('shape', e.target.value || undefined)}>
           <MenuItem value="">— ninguna (viga de prueba 50×10×10 T4) —</MenuItem>
           <MenuItem value="beam">Viga prismática (empotrada en x = 0)</MenuItem>
+          <MenuItem value="shell_plate">Lámina: placa plana</MenuItem>
+          <MenuItem value="shell_cylinder">Lámina: panel cilíndrico</MenuItem>
         </Select>
       </FormControl>
+      <ShellGeometryFields props={props} setProp={setProp} />
       {props.shape === 'beam' && (
         <>
           <Box sx={{ display: 'flex', gap: 1 }}>

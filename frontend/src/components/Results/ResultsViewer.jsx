@@ -31,6 +31,19 @@ const MORPH_CONSTRAINT = { hole: 'Agujero', flat: 'Planitud', straight: 'Rectitu
 /** One summary row per morph constraint with the deviation measured on the morphed mesh (FASE 11.5). */
 /** FASE 11.6: rows of a run on the as-built geometry (scan) or of a shape compensation. */
 // FASE 11.7: sliver removal, feature size templates, narrow CAD faces, assemblies meshed solid by solid
+/** FASE 11.7: summary rows of a shell (MITC3) run. */
+export function shellRows(sh) {
+  if (!sh) return [];
+  const f = (x, d = 3) => Number(x).toPrecision(d);
+  const rows = [['Lámina MITC3', `espesor ${f(sh.thickness_m * 1e3)} mm · área ${f(sh.area_m2)} m²`
+    + (sh.mass_kg ? ` · masa ${f(sh.mass_kg)} kg` : '')],
+  ['Esfuerzos de lámina', `|N| máx. ${f(sh.max_membrane_N_m / 1e3)} N/mm · |M| máx. ${f(sh.max_moment_N)} N·mm/mm · `
+    + `giro máx. ${f(sh.max_rotation_rad * 1e3)} mrad`]];
+  (sh.points || []).forEach((p) => rows.push([`Fuerza puntual${p.label ? ` «${p.label}»` : ''}`,
+    `nodo ${p.node} (a ${f(p.distance_m * 1e3)} mm del punto)`]));
+  return rows;
+}
+
 export function meshNgRows(m) {
   if (!m) return [];
   const rows = [];
@@ -373,6 +386,7 @@ export function SummaryRows({ header }) {
         ...meshNgRows(s.mesh),
       ];
     })() : []),
+    ...shellRows(s.shell),
     ...(s.mesh?.morph ? [
       ['Morphing', `${s.mesh.morph.amounts_m.map(a => `${fmt(a * 1e3)} mm`).join(' · ')} → volumen `
         + `${s.mesh.morph.volume_change >= 0 ? '+' : ''}${fmt(100 * s.mesh.morph.volume_change)} %, `

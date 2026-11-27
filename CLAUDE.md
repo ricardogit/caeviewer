@@ -357,8 +357,40 @@ Slivers: see the 11.7 block below. Tests `tests/test_cad_mesh.py`.
   without templates → +1.35 % with 48 per turn, 7.9K tets vs 109K (Heywood is +1.6 % off that reference: 3-D plate);
   two stacked blocks at 5 / 2.5 mm, one size changed → only that solid re-meshed, same sizes → all from the cache and
   identical, auto-tied = one block −0.16 %; server: GEOMETRY node 201 / out-of-range count 422 on its field.
-  `validate_cad_mesh.py` prints the sliver line per part. Not done: shells (MITC, mid-surface, gauge), boundary
-  sliver repair (surface edge flips / virtual topology for narrow faces), parallel meshing of the solids, hexahedra.
+  `validate_cad_mesh.py` prints the sliver line per part. Not done: boundary sliver repair (surface edge flips /
+  virtual topology for narrow faces), parallel meshing of the solids, hexahedra. Shells: next block.
+
+**Shells (FASE 11.7, `fem/shell.py` + `fem/shell_run.py`):** flat **MITC3** triangle, 6 DOF per node (u v w θx θy θz),
+DB-free. Per triangle a local frame (e1 = edge 1→2, e3 = normal): CST membrane, Reissner–Mindlin bending (β = (θy', −θx'),
+constant curvature), transverse shear **MITC3** (Lee & Bathe 2004: covariant shear tied at the edge mid-points, c =
+(e_r^C − e_s^C) − e_r^A + e_s^B, 3-point rule), drilling = penalty `DRILL` 1e-3·G t A on θz' − ω (ω = membrane rotation)
+at each node — a plain spring on θz' was not rigid-body invariant. Stresses N, M in the element frame (e1 = first edge:
+rotate before comparing components), σvM = max of the two faces (N/t ∓ 6M/t²), nodal = area average. Loads: pressure
+along −e3 (on the plate −z; on the cylinder towards the axis), gravity ρ t A g / 3, body force, force / moment on a node
+set split by **tributary edge length** (consistent line load; equal shares were not), at a point = nearest node. Direct
+sparse solve; nodes outside the triangles are fixed. Parametric meshes `plate(L, B, nx, ny)` (sets x0 x1 y0 y1 all
+center) and `cylinder(R, L, φ0, φ1, nφ, nl)` (x = R sin φ, z = R cos φ, axis y; sets phi0 phi1 y0 y1; normal outward),
+alternating diagonals. Kernel: `mesh_source 'shell'` → `shell_run.run` before any 3-D meshing; spec `shell` {shape
+plate|cylinder | inline nodes/tris/node_sets, thickness m, dims, divisions}; BCs `shell_dofs` (0..5) or `dofs`, target
+`node_set` / `face_set` = an edge; summary element_type MITC3, n_dof 6N, `shell` {thickness_m, area_m2, mass_kg,
+max_rotation_rad, max_membrane_N_m, max_moment_N, applied_force_N, reaction_N, edges, points}; fields displacement,
+σvM nodal / per element, extra rot [mrad], nmem [N/mm], mbend [N·mm/mm]; `SHELL_KERNEL_VERSION` hashed
+(`canonical_inputs` adds `shell_kernel`). Sizing exact. `RunData.volume_m3` = area × thickness (mass / dashboard /
+exploration). Matrix: run only, linear isotropic structural static, no connections / dynamics (`shell_unsupported` for
+topology / ROM / uncertainty / adaptive / export / compensation). Graph: GEOMETRY `shape: 'shell_plate' |
+'shell_cylinder'` (`length_mm`, `width_mm` | `radius_mm`, `angle_deg`; `thickness_mm` = the gauge, an exploration
+parameter; `n_div`, `n_div_y`), BC `shell_support` clamped | hinged | symmetry_x/y/z | diaphragm_x/y/z (fixed = clamped,
+pinned = hinged) + `face_set` edge, LOAD force on an edge (`face_set`, default x1) or `at_point` + x, y, z mm, pressure
+on the whole shell, gravity (`_shell_geometry`, `_shell_bc`, `ctx['shell']`). UI `DesignGraph/ShellFields.jsx`
+(`ShellGeometryFields`, `ShellSupportFields`, `ShellLoadFields`, `useShellShape`), Results rows «Lámina MITC3 / Esfuerzos
+de lámina / Fuerza puntual» (`shellRows`). Hito `python validate_shells.py [--quick] [--server] [--keep]` (~30 s):
+membrane and pure-bending patch tests on a ±30 % distorted mesh exact (1e-14 / 7e-11, anticlastic −νκ); Kirchhoff plate
+a/t 1000 at n 64: simply supported −0.11 %, clamped −0.25 % (orders 2.1 / 2.5), no shear locking (a/t 1000 = 10 000 to
+1e-6); Scordelis–Lo 0.989 at 32 × 32 (monotone); pinched cylinder 0.996 at 64 × 64 (5.8 s); deflection ∝ t⁻³, mass =
+ρAt; server (app in process + worker): graph Scordelis–Lo study through the queue = local bit for bit, thickness listed
+as an exploration parameter, topology → 422. Tests `tests/test_shell.py`, `ShellFields.test.jsx`. Not done: MITC6,
+mid-surface extraction of thin-walled CAD parts, shell–solid coupling, shells in assemblies / dynamics / export,
+non-linear shells, offsets / composites.
 
 **Geometric parameters / RBF mesh morphing (`fem/morph.py`):** change the geometry without re-meshing. GEOMETRY node
 `morphs` [{label, kind normal|translate, entity_ids (CAD) | face_set (parametric beam), dx dy dz, amount_mm}] +

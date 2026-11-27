@@ -104,9 +104,25 @@ def _needs_loads_and_supports(spec: dict) -> list:
     return []
 
 
+def _shell(spec: dict, workflow: str) -> list:
+    """Shell studies (FASE 11.7): linear static isotropic, plain run only (and exploration through it)."""
+    out = []
+    if workflow != 'run':
+        return [_r('shell_unsupported', f'{WORKFLOWS.get(workflow, workflow)} aún no admite láminas: usa Simular.')]
+    if _mtype(spec) != 'linear_elastic_isotropic':
+        out.append(_r('shell_unsupported', 'Las láminas admiten solo material elástico lineal isótropo.'))
+    if _physics(spec) != ['structural']:
+        out.append(_r('shell_unsupported', 'Las láminas son estructurales: quita las condiciones de otra física.'))
+    if _analysis(spec) or has_connections(spec):
+        out.append(_r('shell_unsupported', 'Las láminas aún no admiten análisis dinámico ni uniones.'))
+    return out
+
+
 def check(spec: dict, workflow: str) -> list[dict]:
     """Reasons why ``workflow`` cannot take ``spec`` ([] = compatible)."""
     spec = spec or {}
+    if spec.get('mesh_source') == 'shell' and workflow != 'env_scenarios':
+        return _shell(spec, workflow)
     mt = _mtype(spec)
     phys = _physics(spec)
     an = _analysis(spec)

@@ -48,6 +48,18 @@ def estimate_problem_size(spec: dict) -> dict | None:
             return None
         return None
 
+    if source == 'shell' and spec.get('shell'):                  # FASE 11.7: exact (structured or inline)
+        s = spec['shell']
+        if s.get('nodes') is not None:
+            n, m = len(s['nodes']), len(s.get('tris') or [])
+        elif s.get('shape') == 'cylinder':
+            a, b = int(s.get('n_phi') or 16), int(s.get('n_l') or 16)
+            n, m = (a + 1) * (b + 1), 2 * a * b
+        else:
+            a, b = int(s.get('nx') or 16), int(s.get('ny') or 16)
+            n, m = (a + 1) * (b + 1), 2 * a * b
+        return {'n_nodes': n, 'n_elements': m, 'n_dof': 6 * n, 'estimated': False}
+
     if source == 'inline' and spec.get('nodes') is not None:
         n = len(spec['nodes'])
         return {'n_nodes': n, 'n_elements': len(spec.get('elements') or []), 'n_dof': 3 * n,

@@ -25,6 +25,11 @@ SOURCE_UNITS = {'W/m³': 1.0, 'W/m3': 1.0, 'kW/m³': 1e3, 'kW/m3': 1e3, 'MW/m³'
 THERMAL_LOAD_TYPES = ('heat_flux', 'convection', 'heat_source')
 BC_TYPE_DOFS = {'fixed': [0, 1, 2], 'pinned': [0, 1, 2],
                 'roller_x': [0], 'roller_y': [1], 'roller_z': [2]}
+# shells (FASE 11.7): DOF 0..5 = u v w θx θy θz; symmetry about the plane normal to k = u_k + the two rotations in it
+SHELL_SUPPORTS = {'clamped': [0, 1, 2, 3, 4, 5], 'hinged': [0, 1, 2],
+                  'symmetry_x': [0, 4, 5], 'symmetry_y': [1, 3, 5], 'symmetry_z': [2, 3, 4],
+                  'diaphragm_x': [1, 2], 'diaphragm_y': [0, 2], 'diaphragm_z': [0, 1]}
+SHELL_BC_DEFAULT = {'fixed': 'clamped', 'pinned': 'hinged'}
 
 
 class _Overridden:
@@ -175,6 +180,9 @@ def graph_to_solver_spec(graph_id: str, overrides: dict | None = None) -> dict:
                 raise GraphSpecError('GEOMETRY dominio 2D: dibuje el polígono del dominio en el modo Mapa.')
             spec['mesh_source'] = 'domain_2d'
             spec['domain_2d'] = dom
+        elif props.get('shape') in ('shell_plate', 'shell_cylinder'):
+            spec['mesh_source'] = 'shell'
+            spec['shell'] = _shell_geometry(geom_node)
         elif props.get('shape') == 'beam':
             # FASE 9: parametric beam defined in the graph (no CAD). Dimensions in mm; faces
             # 'fixed' (x = 0) and 'tip' (x = L) are the default BC / LOAD sets. T10 by default.
@@ -191,7 +199,8 @@ def graph_to_solver_spec(graph_id: str, overrides: dict | None = None) -> dict:
 
     # ── BC & LOAD with Phase 2-3 edge scoping ──────────────────────────────
 
-    ctx = {'geometry_id': spec.get('geometry_id'), 'normals': None, 'n_refs': 0, 'couplings': []}
+    ctx = {'geometry_id': spec.get('geometry_id'), 'normals': None, 'n_refs': 0, 'couplings': [],
+           'shell': spec.get('mesh_source') == 'shell'}
     use_edge_scoping = False
     edges = DesignEdge.query.filter_by(graph_id=graph_id).order_by(DesignEdge.created_at, DesignEdge.id).all()
 
@@ -1367,6 +1376,44 @@ def _symmetry_dofs(ctx: dict, node: DesignNode) -> list:
     return sorted(axes)
 
 
+def _shell_geometry(node) -> dict:
+    """GEOMETRY ``shape: 'shell_plate' | 'shell_cylinder'`` (FASE 11.7) → spec['shell'] (m). Plate: length × width
+    in x, y (edges x0 x1 y0 y1); cylinder panel: radius, length along y, opening angle from the top (edges phi0 =
+    the crown line, phi1, y0, y1). ``thickness_mm`` is the shell gauge (an exploration parameter like any dimension)."""
+    p = node.properties or {}
+    t = p.get('thickness_mm')
+    if t in (None, '') or float(t) <= 0:
+        raise GraphSpecError(f'"{node.label}": la lámina necesita el espesor (mm).')
+    out = {'thickness': float(t) / 1000.0}
+    if p['shape'] == 'shell_plate':
+        out.update(shape='plate', length=float(p.get('length_mm') or 1000) / 1000.0,
+                   width=float(p.get('width_mm') or 1000) / 1000.0, nx=int(p.get('n_div') or 16),
+                   ny=int(p.get('n_div_y') or p.get('n_div') or 16))
+    else:
+        out.update(shape='cylinder', radius=float(p.get('radius_mm') or 1000) / 1000.0,
+                   length=float(p.get('length_mm') or 1000) / 1000.0, angle_deg=float(p.get('angle_deg') or 90),
+                   n_phi=int(p.get('n_div_y') or p.get('n_div') or 16), n_l=int(p.get('n_div') or 16))
+    return out
+
+
+def _shell_bc(ctx: dict, node, bc_type: str) -> dict:
+    """Support of a shell edge: ``shell_support`` (clamped, hinged, symmetry_x/y/z, diaphragm_x/y/z) or explicit
+    ``dofs`` 0..5; 'fixed' = clamped, 'pinned' = hinged. Target = ``face_set`` / ``node_set`` = an edge name."""
+    props = node.properties or {}
+    if not ctx.get('shell'):
+        raise GraphSpecError(f'"{node.label}": el apoyo de lámina solo aplica a geometrías de lámina.')
+    kind = props.get('shell_support') or SHELL_BC_DEFAULT.get(bc_type)
+    if props.get('dofs') and not props.get('shell_support'):
+        dofs = sorted({int(d) for d in props['dofs'] if 0 <= int(d) <= 5})
+    elif kind in SHELL_SUPPORTS:
+        dofs = SHELL_SUPPORTS[kind]
+    else:
+        raise GraphSpecError(f'"{node.label}": apoyo de lámina desconocido ({", ".join(SHELL_SUPPORTS)}).')
+    edge = props.get('face_set') or props.get('node_set') or 'x0'
+    return {'shell_dofs': dofs, 'dofs': [d for d in dofs if d < 3], 'values': [0.0] * len([d for d in dofs if d < 3]),
+            'node_set': edge if isinstance(edge, str) else edge[0], 'label': node.label}
+
+
 def _bc_node_to_entry(ctx: dict, node: DesignNode, geometry_id: str = None) -> dict:
     """Convert BC node to solver BC entry."""
     props = node.properties or {}
@@ -1458,6 +1505,8 @@ def _bc_node_to_entry(ctx: dict, node: DesignNode, geometry_id: str = None) -> d
         return entry
     if bc_type == 'remote_displacement':          # reference point on faces: prescribed u / rotation
         return _remote_bc(ctx, node)
+    if ctx.get('shell') and (bc_type in ('fixed', 'pinned', 'symmetry') or props.get('shell_support')):
+        return _shell_bc(ctx, node, bc_type)
     if props.get('dofs'):
         dofs = sorted({int(d) for d in props['dofs'] if int(d) in (0, 1, 2)})
         if not dofs:
@@ -1964,6 +2013,22 @@ def _load_node_to_entry(ctx: dict, node: DesignNode, geometry_id: str = None) ->
                              '(disponibles: force, pressure, gravity, heat_flux, convection, heat_source, '
                              'species_flux, exchange, species_source, point_source, recharge, well, leakage).')
 
+    if ctx.get('shell'):                          # shells: whole surface / an edge / a point (mm)
+        if load_type == 'pressure':
+            entry['pressure'] = mag * _unit(PRESSURE_UNITS, props.get('unit'), node, 'Pa')
+            if props.get('face_set'):
+                entry['face_set'] = props['face_set']
+            return entry
+        f = mag * _unit(FORCE_UNITS, props.get('unit'), node, 'N')
+        entry['force'] = [f * dx, f * dy, f * dz]
+        if props.get('at_point'):
+            try:
+                entry['point'] = [float(props.get(k)) / 1000.0 for k in ('x', 'y', 'z')]
+            except (TypeError, ValueError):
+                raise GraphSpecError(f'"{node.label}": la fuerza puntual necesita el punto x, y, z (mm).')
+        else:
+            entry['node_set'] = props.get('face_set') or props.get('node_set') or 'x1'
+        return entry
     faces = _faces(ctx, node)
     if load_type == 'pressure':
         if not faces and not props.get('face_set'):

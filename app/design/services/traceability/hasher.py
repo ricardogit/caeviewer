@@ -159,6 +159,9 @@ def canonical_inputs(spec: dict) -> dict:
         s['cae_mesh'] = _cae_mesh_identity(s.pop('mesh_id'))
     if s.get('mesh_source') == 'domain_2d' and isinstance(s.get('domain_2d'), dict):
         s['domain_2d'] = domain_2d_identity(s['domain_2d'])
+    if s.get('mesh_source') == 'shell':               # FASE 11.7: shell element version
+        from app.design.services.fem.shell_run import SHELL_KERNEL_VERSION
+        s['shell_kernel'] = SHELL_KERNEL_VERSION
     for e in (s.get('bcs') or []) + (s.get('loads') or []):     # forcings (tide, river, wind) by content
         for holder in (e, e.get('wind') if isinstance(e.get('wind'), dict) else None):
             if holder and holder.get('forcing_dataset'):

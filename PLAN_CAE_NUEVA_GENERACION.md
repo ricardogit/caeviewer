@@ -1524,15 +1524,22 @@ malla, el límite por espesor, el ROM POD, la topología, Monte Carlo, la simili
   **espesor como parámetro** (gauge) — chapa, plásticos, fundición fina; acople lámina–sólido por RBE / tie.
 - Hexaedros: no prioritario (T10 + adaptatividad cubren la precisión); revisar si llegan casos de contacto o
   plasticidad que lo pidan.
-- **Estado (2026-11-26)**: malla hecha; láminas pendientes. Eliminación de slivers propia (intercambios 2-3,
+- **Estado (2026-11-26)**: malla hecha; láminas MITC3 hechas (ver abajo). Eliminación de slivers propia (intercambios 2-3,
   retirada de aristas con anillos de 3 a 7 tets, recolocación de nodos interiores, aceptados solo si sube el diedro
   mínimo local): tets < 5° en las piezas de ejemplo 1291 → 680 (Cuerpo 418 → 178, impelente y árbol → 0), sin tocar el
   contorno; lo que queda descansa sobre triángulos aguja de caras CAD más estrechas que el elemento, que se listan
   («caras estrechas»). Plantillas de tamaño por rasgo (agujeros, redondeos, chaflanes / escalones) clasificados desde
   la geometría en Gmsh: placa con agujero a h 10 mm, pico −8,5 % → +1,35 % frente a una malla uniforme h 2 con 14×
   menos tets. Ensamblajes mallados sólido a sólido con tamaño y caché por sólido. Hito `validate_mesh_ng.py`.
-  Pendiente: láminas MITC + superficie media + espesor como parámetro, reparación de slivers de contorno (topología
-  virtual de caras estrechas), mallado de sólidos en paralelo.
+  Pendiente: reparación de slivers de contorno (topología virtual de caras estrechas), mallado de sólidos en paralelo.
+- **Láminas (2026-11-26)**: triángulo MITC3 plano, 6 GDL por nodo (membrana CST, flexión Reissner–Mindlin, cortante
+  MITC3, rotación de taladro penalizada respecto a la rotación de membrana). Placa y panel cilíndrico paramétricos en el
+  grafo con el espesor como parámetro (aparece en la exploración); apoyos de lámina (empotrado, articulado, simetría,
+  diafragma), fuerza en un borde o en un punto, presión, gravedad. Hito `validate_shells.py`: patch tests exactos,
+  placa de Kirchhoff −0,11 % (apoyada) / −0,25 % (empotrada) a 64 × 64 sin bloqueo, Scordelis–Lo 0,989 a 32 × 32,
+  cilindro pellizcado 0,996 a 64 × 64, estudio del grafo por la cola = local bit a bit. Pendiente: MITC6, superficie
+  media de piezas CAD de pared delgada, acoplamiento lámina–sólido (RBE / tie), láminas en ensamblajes, dinámica y
+  exportación.
 
 ### 11.8 Modelos sustitutos con aprendizaje (`app/design/services/learn/`)
 

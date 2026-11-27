@@ -232,6 +232,11 @@ class FEMKernel:
             from app.design.services.fem import sw_run
             return sw_run.run(solver_spec, lambda pct, msg: self._emit(socketio, run_id, pct, msg, t_start),
                               int(solver_spec.get('tier', 1)), check_tier_limits)
+        # 0b. shells (FASE 11.7): MITC3 triangles, 6 DOF per node
+        if solver_spec.get('mesh_source') == 'shell':
+            from app.design.services.fem import shell_run
+            return shell_run.run(solver_spec, lambda pct, msg: self._emit(socketio, run_id, pct, msg, t_start),
+                                 int(solver_spec.get('tier', 1)), check_tier_limits)
 
         # 1. Build mesh
         if mesh is None:

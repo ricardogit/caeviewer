@@ -167,7 +167,10 @@ MATERIAL = {
 # ── GEOMETRY ─────────────────────────────────────────────────────────────────
 
 GEOMETRY = {
-    'fields': {'shape': enum('Forma', ['beam', 'domain_2d']),
+    'fields': {'shape': enum('Forma', ['beam', 'domain_2d', 'shell_plate', 'shell_cylinder']),
+               # FASE 11.7: shells (gauge = thickness_mm)
+               'thickness_mm': pos('Espesor de la lámina', 'mm'), 'radius_mm': pos('Radio', 'mm'),
+               'angle_deg': num('Ángulo abierto', '°', gt=0, le=360), 'n_div_y': integer('Divisiones (ancho)', ge=1, le=2000),
                'length_mm': pos('Longitud', 'mm'), 'width_mm': pos('Ancho', 'mm'), 'height_mm': pos('Alto', 'mm'),
                'n_div': integer('Divisiones', ge=1, le=2000), 'element_order': enum('Orden de elemento', [1, 2, '1', '2']),
                'mesh_size_mm': pos('Tamaño de elemento', 'mm'), 'tier': integer('Tier', ge=0, le=3),
@@ -200,6 +203,8 @@ BC_TYPES = ['fixed', 'pinned', 'roller_x', 'roller_y', 'roller_z', 'symmetry', '
 BC = {
     'discriminator': 'bc_type', 'default': 'fixed',
     'fields': {'value': num('Valor', 'm'), 'keep_solid': boolean('Mantener sólido (topología)'),
+               'shell_support': enum('Apoyo de lámina', ['clamped', 'hinged', 'symmetry_x', 'symmetry_y', 'symmetry_z',
+                                                         'diaphragm_x', 'diaphragm_y', 'diaphragm_z']),
                'dofs': {'type': 'list', 'label': 'Grados de libertad'}},
     'variants': {
         **{t: {} for t in ('fixed', 'pinned', 'roller_x', 'roller_y', 'roller_z', 'symmetry', 'coast')},
@@ -231,7 +236,8 @@ LOAD = {
     'discriminator': 'load_type', 'default': 'force',
     'fields': {'magnitude': num('Magnitud')},
     'variants': {
-        'force': {'fields': {**DIR, 'unit': enum('Unidad', FORCE_UNITS)}},
+        'force': {'fields': {**DIR, 'unit': enum('Unidad', FORCE_UNITS), 'at_point': boolean('En un punto'),
+                             'x': num('x', 'mm'), 'y': num('y', 'mm'), 'z': num('z', 'mm')}},
         'remote_force': {'fields': {**DIR, 'unit': enum('Unidad', FORCE_UNITS),
                                     'coupling': enum('Acoplamiento', ['rigid', 'distributing']),
                                     **{k: num(k, 'N·m') for k in ('moment_x', 'moment_y', 'moment_z')}}},
