@@ -30,6 +30,34 @@ const MORPH_CONSTRAINT = { hole: 'Agujero', flat: 'Planitud', straight: 'Rectitu
 
 /** One summary row per morph constraint with the deviation measured on the morphed mesh (FASE 11.5). */
 /** FASE 11.6: rows of a run on the as-built geometry (scan) or of a shape compensation. */
+// FASE 11.7: sliver removal, feature size templates, narrow CAD faces, assemblies meshed solid by solid
+export function meshNgRows(m) {
+  if (!m) return [];
+  const rows = [];
+  const sl = m.slivers;
+  if (sl?.before && sl.before.lt_5 !== sl.after?.lt_5) {
+    rows.push(['Eliminación de slivers', `${sl.before.lt_5} → ${sl.after.lt_5} el. < 5° (< 10°: `
+      + `${sl.before.lt_10} → ${sl.after.lt_10}) · ${sl.edge_removals || 0} aristas retiradas, `
+      + `${sl.flips_23 || 0} intercambios 2-3, ${sl.relocated || 0} nodos recolocados`]);
+  }
+  const t = m.templates;
+  if (t) {
+    rows.push(['Plantillas por rasgo', `${t.hole} agujeros · ${t.fillet} redondeos · ${t.chamfer} chaflanes → `
+      + `${t.refined} caras afinadas${t.min_size ? `, tamaño mín. ${fmt(t.min_size)} ${m.units || 'mm'}` : ''}`]);
+  }
+  if (m.narrow_faces?.length) {
+    const scale = m.units === 'm' ? 1 : 1e3;
+    rows.push(['Caras estrechas', m.narrow_faces.slice(0, 4).map((f) => `#${f.face} (${fmt(f.width_m * scale)} `
+      + `${m.units || 'mm'}, ${f.needles} triángulos aguja)`).join(' · ')
+      + (m.narrow_faces.length > 4 ? ` · +${m.narrow_faces.length - 4}` : '')]);
+  }
+  if (m.solids?.length > 1) {
+    rows.push(['Mallado por sólido', m.solids.map((x) => `${x.solid}: ${fmt(x.mesh_size)} → `
+      + `${(x.n_elements || 0).toLocaleString()} el.${x.cache_hit ? ' (caché)' : ''}`).join(' · ')]);
+  }
+  return rows;
+}
+
 export function twinRows(s) {
   const out = [];
   const ab = s.mesh?.as_built;
@@ -342,6 +370,7 @@ export function SummaryRows({ header }) {
         ['Calidad de malla', `diedro mín. ${fmt(q.dihedral_min_deg)}° · ${q.n_dihedral_lt_5} el. < 5° · `
           + `η mín. ${fmt(q.mean_ratio_min)} (media ${fmt(q.mean_ratio_mean)})`],
         ...(fixes.length ? [['Reparación de malla', `${fixes.join(' · ')} (${r.rounds} rondas)`]] : []),
+        ...meshNgRows(s.mesh),
       ];
     })() : []),
     ...(s.mesh?.morph ? [

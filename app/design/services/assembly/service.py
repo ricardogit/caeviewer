@@ -105,9 +105,9 @@ def _study_mesh(graph_id):
     spec = graph_to_solver_spec(graph_id)
     src = spec.get('mesh_source') or ('inline' if 'nodes' in spec else 'cantilever')
     if src == 'geometry':
-        from app.design.services.fem.cad_mesh import is_cached
+        from app.design.services.fem.cad_mesh import is_cached, mesh_options
         p = spec.get('mesh_params') or {}
-        if not is_cached(spec['geometry_id'], p.get('mesh_size'), int(p.get('order', 2))):
+        if not is_cached(spec['geometry_id'], p.get('mesh_size'), int(p.get('order', 2)), **mesh_options(p)):
             raise AssemblyError('La malla de la geometría todavía no existe: simula el estudio una vez (o genera la '
                                 'malla) y vuelve a revisar las parejas.', 409)
     if src == 'domain_2d':

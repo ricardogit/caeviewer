@@ -161,6 +161,7 @@ def graph_to_solver_spec(graph_id: str, overrides: dict | None = None) -> dict:
             spec['mesh_params'] = {'order': int(props.get('element_order', 2))}
             if props.get('mesh_size_mm'):
                 spec['mesh_params']['mesh_size'] = float(props['mesh_size_mm'])
+            _mesh_options(spec['mesh_params'], props)
         elif mesh_id:
             spec['mesh_source'] = 'cae_mesh'
             spec['mesh_id'] = mesh_id
@@ -1180,6 +1181,32 @@ def _morph_extras(spec: dict, ctx: dict, props: dict) -> None:
         spec['morph']['keep_clearances'] = True
         if props.get('morph_clearance_tol_mm') not in (None, ''):
             spec['morph']['clearance_tol'] = float(props['morph_clearance_tol_mm']) * 1e-3
+
+
+def _mesh_options(mp: dict, props: dict):
+    """FASE 11.7 CAD mesh options of the GEOMETRY node: feature size templates (`mesh_templates` + optional counts
+    `mesh_fillet_per_90` / `mesh_hole_per_360` / `mesh_chamfer_across`, 0 = that feature off) → mesh_params
+    `templates` (normalised: the hash sees the counts actually used), and `solid_mesh_sizes` [{solid, mesh_size_mm}]
+    → `solid_sizes` {solid index: size mm} (assemblies, meshed solid by solid)."""
+    from app.design.services.fem.mesh_templates import TemplateError, normalise
+    if props.get('mesh_templates'):
+        over = {k: props[f'mesh_{k}'] for k in ('fillet_per_90', 'hole_per_360', 'chamfer_across')
+                if props.get(f'mesh_{k}') not in (None, '')}
+        try:
+            mp['templates'] = normalise(over or True, mp.get('order', 2))
+        except (TemplateError, TypeError, ValueError) as e:
+            raise GraphSpecError(f'GEOMETRY: {e}') from e
+    sizes = {}
+    for row in props.get('solid_mesh_sizes') or []:
+        try:
+            idx, size = int(row['solid']), float(row['mesh_size_mm'])
+        except (KeyError, TypeError, ValueError) as e:
+            raise GraphSpecError('GEOMETRY: cada tamaño por sólido necesita «solid» y «mesh_size_mm».') from e
+        if size <= 0:
+            raise GraphSpecError(f'GEOMETRY: el tamaño de elemento del sólido {idx} debe ser positivo.')
+        sizes[str(idx)] = size
+    if sizes:
+        mp['solid_sizes'] = sizes
 
 
 def _as_built_faces(ctx: dict, props: dict, key: str, what: str) -> list:

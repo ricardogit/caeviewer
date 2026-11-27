@@ -407,9 +407,9 @@ def export_deck(run_id):
     if source in ('inline', 'graph', 'domain_2d'):
         return jsonify({'error': f'Malla «{source}»: la exportación necesita una malla paramétrica, CAD o CAE.'}), 422
     if source == 'geometry':
-        from app.design.services.fem.cad_mesh import is_cached
+        from app.design.services.fem.cad_mesh import is_cached, mesh_options
         p = spec.get('mesh_params') or {}
-        if not is_cached(spec['geometry_id'], p.get('mesh_size'), int(p.get('order', 2))):
+        if not is_cached(spec['geometry_id'], p.get('mesh_size'), int(p.get('order', 2)), **mesh_options(p)):
             return jsonify({'error': 'La malla CAD de este run ya no está en caché: vuelve a simular el estudio '
                                      'y exporta ese run.'}), 409
     try:

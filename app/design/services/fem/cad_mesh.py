@@ -25,7 +25,7 @@ from app.design.services.fem.mesh import FEMMesh, _gmsh_lock, gmsh_extract
 
 logger = logging.getLogger(__name__)
 
-MESHER_VERSION = 7          # 7 = assemblies (several solids, contact faces are not defects); bump when meshing options change (invalidates the cache); 5 = repair loop, HXT;
+MESHER_VERSION = 8          # 8 = sliver removal (fem/sliver.py); 7 = assemblies (several solids, contact faces are not defects); bump when meshing options change (invalidates the cache); 5 = repair loop, HXT;
 #                             6 = wall-thickness size limit
 DEFAULT_TARGET_TETS = 15_000
 REGULAR_TET = 1.0 / (6.0 * np.sqrt(2.0))   # volume of a regular tet of edge 1
@@ -104,47 +104,80 @@ def thin_wall_sizes(th: dict, h: float, layers: int, volume: float) -> tuple[dic
     return sizes, info
 
 
-def estimate_size(geometry_id, mesh_size=None, order: int = 2) -> dict:
+def estimate_size(geometry_id, mesh_size=None, order: int = 2, templates=None, solid_sizes=None) -> dict:
     """Pre-meshing estimate (for the tier check before enqueueing).
 
     Two regimes, take the larger: fine meshes are volume-driven; coarse meshes are
     driven by curvature refinement (local size 2πr/12 on curved faces). Factors
-    calibrated on the example parts (±20 %); the worker re-checks the exact size.
+    calibrated on the example parts (±20 %); the worker re-checks the exact size. Assemblies: per solid with its own
+    size (``solid_sizes``); feature templates are not estimated.
     """
     geo, faces, solids = _load(geometry_id)
-    h = float(mesh_size) if mesh_size else default_mesh_size(geo, solids)
+    h0 = float(mesh_size) if mesh_size else default_mesh_size(geo, solids)
     opts = MESH_OPTS[order]
-    vol_tets = 1.8 * solid_volume(solids) / (REGULAR_TET * h ** 3)
+    hs = {s['index']: _solid_h(h0, solid_sizes, s['index']) for s in solids} if len(solids) > 1 else {}
+    vol_tets = 1.8 * sum(abs(s['area'] or 0.0) / (REGULAR_TET * hs.get(s['index'], h0) ** 3) for s in solids)
     surf_tris = 0.0
     for f in faces:
+        h = hs.get(f.get('solid'), h0)
         hf = max(h * opts['min_factor'], min(h, 2 * np.pi * f['radius'] / opts['curvature'])) \
             if f.get('radius') else h
         surf_tris += abs(f['area'] or 0.0) / (0.433 * hf * hf)     # equilateral triangles
     n_tets = int(max(vol_tets, 9.0 * surf_tris)) + 1
     n_nodes = int(n_tets * (1.6 if order == 2 else 0.22)) + 1
-    return {'n_elements': n_tets, 'n_nodes': n_nodes, 'n_dof': 3 * n_nodes, 'mesh_size': h, 'estimated': True}
+    return {'n_elements': n_tets, 'n_nodes': n_nodes, 'n_dof': 3 * n_nodes, 'mesh_size': h0, 'estimated': True}
 
 
-def _cache_path(geo, h: float, order: int):
+def _solid_h(h: float, solid_sizes, index) -> float:
+    """Element size of one solid of an assembly: ``solid_sizes`` {solid index: size} overrides the study size."""
+    v = (solid_sizes or {}).get(str(index), (solid_sizes or {}).get(index))
+    return float(v) if v else h
+
+
+def _cache_path(geo, h: float, order: int, templates=None, solid=None):
+    from app.design.services.fem.mesh_templates import normalise
     from app.geometry.storage import data_dir
     import gmsh
-    key = hashlib.sha256(json.dumps({
-        'digest': geo.digest, 'sha256': geo.sha256, 'h': round(h, 9), 'order': order,
-        'gmsh': gmsh.GMSH_API_VERSION, 'mesher': MESHER_VERSION,
-    }, sort_keys=True).encode()).hexdigest()[:24]
+    key = {'digest': geo.digest, 'sha256': geo.sha256, 'h': round(h, 9), 'order': order,
+           'gmsh': gmsh.GMSH_API_VERSION, 'mesher': MESHER_VERSION}
+    tpl = normalise(templates, order)
+    if tpl:
+        key['templates'] = tpl
+    if solid is not None:
+        key['solid'] = int(solid)
+    key = hashlib.sha256(json.dumps(key, sort_keys=True).encode()).hexdigest()[:24]
     return data_dir() / 'meshes' / str(geo.id) / f'{key}.npz'
 
 
-def cached_stats(geometry_id, mesh_size=None, order: int = 2) -> dict | None:
-    """Exact size of an already-cached mesh, or None."""
-    geo, _, solids = _load(geometry_id)
+def _parts(geo, faces, solids, h: float, order: int, templates=None, solid_sizes=None) -> list[dict]:
+    """Meshing units: the whole part, or (assembly, several solids) one batch item per solid — its own repair loop,
+    size and cache entry, so changing one solid's size re-meshes only that solid."""
+    if len(solids) <= 1:
+        return [{'solid': None, 'h': h, 'path': _cache_path(geo, h, order, templates),
+                 'occ': {'faces': faces, 'solids': solids, 'scale': geo.scale}}]
+    out = []
+    for s in sorted(solids, key=lambda s: s['index']):
+        hs = _solid_h(h, solid_sizes, s['index'])
+        out.append({'solid': int(s['index']), 'h': hs, 'path': _cache_path(geo, hs, order, templates, s['index']),
+                    'occ': {'faces': [f for f in faces if f.get('solid') == s['index']], 'solids': [s],
+                            'scale': geo.scale}})
+    return out
+
+
+def cached_stats(geometry_id, mesh_size=None, order: int = 2, templates=None, solid_sizes=None) -> dict | None:
+    """Exact size of an already-cached mesh (every solid of an assembly cached), or None."""
+    geo, faces, solids = _load(geometry_id)
     h = float(mesh_size) if mesh_size else default_mesh_size(geo, solids)
-    path = _cache_path(geo, h, order)
-    if not path.exists():
+    parts = _parts(geo, faces, solids, h, order, templates, solid_sizes)
+    if not all(p['path'].exists() for p in parts):
         return None
-    with np.load(path, allow_pickle=False) as z:
-        meta = json.loads(str(z['meta']))
-    return {k: meta[k] for k in ('n_nodes', 'n_elements', 'n_dof', 'mesh_size')} | {'estimated': False}
+    tot = {'n_nodes': 0, 'n_elements': 0, 'n_dof': 0}
+    for p in parts:
+        with np.load(p['path'], allow_pickle=False) as z:
+            meta = json.loads(str(z['meta']))
+        for k in tot:
+            tot[k] += meta[k]
+    return {**tot, 'mesh_size': h, 'estimated': False}
 
 
 def _save(path, mesh: FEMMesh, meta: dict):
@@ -189,21 +222,26 @@ def _apply_plan(gmsh, h: float, opts: dict, plan: dict):
     hmin = h * opts['min_factor']
     targets = plan['targets']
     thin = plan.get('thin') or {}
+    feat = plan.get('features') or {}                    # feature templates (fem/mesh_templates.py)
     gmsh.option.setNumber('Mesh.MeshSizeMax', h)
-    gmsh.option.setNumber('Mesh.MeshSizeMin', min([hmin] + list(targets.values()) + list(thin.values())))
+    gmsh.option.setNumber('Mesh.MeshSizeMin', min([hmin] + list(targets.values()) + list(thin.values())
+                                                  + list(feat.values())))
     gmsh.option.setNumber('Mesh.MeshSizeFromCurvature', 0 if (targets or thin) else opts['curvature'])
     for grp in plan['compounds']:
         gmsh.model.mesh.setCompound(2, sorted(grp))
     for sf in sorted(plan['meshadapt']):
         gmsh.model.mesh.setAlgorithm(2, sf, 1)          # MeshAdapt: meshes in 3-D, robust to bad pcurves
-    if not (targets or thin):
+    if not (targets or thin or feat):
         return
     fld = gmsh.model.mesh.field
     fields = []
     for _, sf in gmsh.model.getEntities(2):
-        r = face_radius(gmsh, sf)
-        size = max(hmin, min(h, 2 * np.pi * r / opts['curvature'])) if r else h
-        size = min(size, thin.get(sf, h))                # wall-thickness limit
+        if targets or thin:                              # curvature as per-face fields (see the docstring)
+            r = face_radius(gmsh, sf)
+            size = max(hmin, min(h, 2 * np.pi * r / opts['curvature'])) if r else h
+        else:                                            # global curvature sizing still on
+            size = h
+        size = min(size, thin.get(sf, h), feat.get(sf, h))   # wall-thickness limit, feature template
         if size < h:
             c = fld.add('Constant')
             fld.setNumbers(c, 'SurfacesList', [sf])
@@ -230,13 +268,19 @@ def _apply_plan(gmsh, h: float, opts: dict, plan: dict):
 def _attempt(brep, occ, h: float, order: int, algo: int, scale_m: float, report: dict, plan: dict):
     from app.design.services.fem.mesh_repair import (straighten_invalid_t10, surface_fidelity,
                                                      surface_intersections, surface_thickness)
+    from app.design.services.fem.sliver import narrow_faces, remove_slivers
     from app.design.services.fem.tet_batch import canonicalize
     from app.geometry.gmsh_bridge import gmsh_session, gmsh_signatures, import_brep, match_faces
     with gmsh_session('fem', heal=False) as gmsh:
         import_brep(brep)
+        if plan.get('solid') is not None:                # assembly batch: this solid only
+            _isolate_solid(gmsh, occ['solids'][0])
         bridge = match_faces(occ, gmsh_signatures(), strict=True)
         report['bridge'] = {k: bridge[k] for k in ('matched', 'grouped_by_solid', 'max_dev')}
         report['tag_to_face'] = {int(t): int(f) for f, t in bridge['face_to_tag'].items()}
+        if plan.get('templates') and plan.get('features') is None:
+            from app.design.services.fem.mesh_templates import feature_sizes
+            plan['features'], plan['features_info'] = feature_sizes(gmsh, h, plan['templates'])
         _apply_plan(gmsh, h, MESH_OPTS[order], plan)
         gmsh.option.setNumber('Mesh.Algorithm3D', algo)
         gmsh.option.setNumber('Mesh.Optimize', 1)
@@ -269,11 +313,27 @@ def _attempt(brep, occ, h: float, order: int, algo: int, scale_m: float, report:
         nodes, tets, faces = gmsh_extract(gmsh, surfaces, allow_empty=bool(plan['compounds']))
         report['absorbed_faces'] = sorted(int(n[2:]) for n in surfaces if n not in faces)
         nodes = nodes * scale_m
+        tets = canonicalize(nodes, tets, reorder_mids=False)
         if order == 2:
             # curved mid nodes fold some boundary elements (4 corners on the surface): straighten those only
-            tets = canonicalize(nodes, tets, reorder_mids=False)
             nodes, report['straightened_t10'] = straighten_invalid_t10(nodes, tets)
-        return FEMMesh(nodes, tets, face_sets=faces, mids_known=True)
+        nodes, tets, faces, report['slivers'] = remove_slivers(nodes, tets, faces)
+        report['narrow_faces'] = [{**f, 'face': int(f['face'][2:])} for f in narrow_faces(nodes, faces, h * scale_m)
+                                  if f['face'].startswith('F_')][:20]
+        return FEMMesh(nodes, tets, face_sets=faces, canonical=True)
+
+
+def _isolate_solid(gmsh, sig: dict):
+    """Keep only the Gmsh volume of the OCC solid ``sig`` (nearest centre of mass, then volume)."""
+    c = np.asarray(sig['centroid'], float)
+    vols = [v for _, v in gmsh.model.getEntities(3)]
+    d = [np.linalg.norm(np.asarray(gmsh.model.occ.getCenterOfMass(3, v)) - c)
+         + abs(gmsh.model.occ.getMass(3, v) - abs(sig['area'] or 0)) ** (1 / 3) for v in vols]
+    keep = vols[int(np.argmin(d))]
+    others = [(3, v) for v in vols if v != keep]
+    if others:
+        gmsh.model.occ.remove(others, recursive=True)
+        gmsh.model.occ.synchronize()
 
 
 def _add_compound(plan: dict, a: int, b: int):
@@ -304,54 +364,128 @@ def _update_plan(plan: dict, pairs: dict, h: float, tries: dict, unfaithful: lis
             plan['targets'][c] = h * 0.5 if t is None else max(h / 8, t * 0.5)
 
 
-def is_cached(geometry_id, mesh_size=None, order: int = 2) -> bool:
+def is_cached(geometry_id, mesh_size=None, order: int = 2, templates=None, solid_sizes=None) -> bool:
     """True when mesh_geometry would read the cache (no Gmsh run): the web process may then build the mesh."""
-    geo, _, solids = _load(geometry_id)
+    geo, faces, solids = _load(geometry_id)
     h = float(mesh_size) if mesh_size else default_mesh_size(geo, solids)
-    return _cache_path(geo, h, order).exists()
+    return all(p['path'].exists() for p in _parts(geo, faces, solids, h, order, templates, solid_sizes))
 
 
-def mesh_geometry(geometry_id, mesh_size=None, order: int = 2, progress=None) -> tuple[FEMMesh, dict]:
-    """Mesh a ready geometry (cached). ``mesh_size`` in geometry units (mm).
+def mesh_options(mesh_params: dict) -> dict:
+    """Keyword arguments of mesh_geometry / is_cached / cached_stats from a spec's ``mesh_params``."""
+    p = mesh_params or {}
+    return {k: p[k] for k in ('templates', 'solid_sizes') if p.get(k)}
+
+
+def mesh_geometry(geometry_id, mesh_size=None, order: int = 2, progress=None, templates=None,
+                  solid_sizes=None) -> tuple[FEMMesh, dict]:
+    """Mesh a ready geometry (cached). ``mesh_size`` in geometry units (mm), ``templates`` = feature size templates
+    (mesh_templates), ``solid_sizes`` {solid index: size} for assemblies.
 
     Rounds in fresh Gmsh sessions (a failed 3-D pass leaves the session unusable): 2-D self-intersections and
     3-D errors naming two surfaces update the repair plan (local sizes, compounds — see mesh_repair); other
-    3-D errors move to the next 3-D algorithm."""
+    3-D errors move to the next 3-D algorithm. Assemblies are meshed as a batch, solid by solid (``_parts``):
+    non-matching interfaces (the study joins the bodies with ties / connectors, fem/connectors.py), one repair loop
+    and cache entry per solid, every failing solid reported at once."""
     if order not in (1, 2):
         raise CADMeshError('El orden de elemento debe ser 1 (T4) o 2 (T10).')
     geo, faces, solids = _load(geometry_id)
     if not solids:
         raise CADMeshError('La geometría no tiene sólidos que mallar.')
-    # several solids (assembly): each one is meshed on its own (non-matching interfaces); the study joins them
-    # with ties / connectors (fem/connectors.py), the kernel refuses bodies left unsupported
     h = float(mesh_size) if mesh_size else default_mesh_size(geo, solids)
-    path = _cache_path(geo, h, order)
-    if path.exists():
-        mesh, meta = _read(path)
-        return mesh, {**meta, 'cache_hit': True}
-
+    parts = _parts(geo, faces, solids, h, order, templates, solid_sizes)
     from app.geometry.storage import abs_path
     scale_m = UNIT_TO_M.get(geo.units or 'mm', 1e-3)
-    occ = {'faces': faces, 'solids': solids, 'scale': geo.scale}
-    with _gmsh_lock:
-        mesh, report, secs = mesh_brep(str(abs_path(geo.brep_uri)), occ, h, order, scale_m, progress,
-                                       label=f'{geo.id}', units=geo.units)
-    meta = {'geometry_id': str(geo.id), 'geometry_name': geo.name, 'geometry_version': geo.version,
-            'mesh_size': h, 'units': geo.units, 'order': order, 'element_type': mesh.element_type,
-            'n_nodes': mesh.n_nodes, 'n_elements': mesh.n_elements, 'n_dof': mesh.n_dof_structural,
-            'n_face_sets': len(mesh.face_sets), 'mesh_seconds': secs, **report}
-    _save(path, mesh, meta)
-    return mesh, {**meta, 'cache_hit': False}
+    base = {'geometry_id': str(geo.id), 'geometry_name': geo.name, 'geometry_version': geo.version,
+            'mesh_size': h, 'units': geo.units, 'order': order}
+    done, errors = [], []
+    for k, p in enumerate(parts):
+        if p['path'].exists():
+            mesh, meta = _read(p['path'])
+            done.append((p, mesh, {**meta, 'cache_hit': True}))
+            continue
+        step = _solid_progress(progress, p['solid'], k, len(parts))
+        try:
+            with _gmsh_lock:
+                mesh, report, secs = mesh_brep(str(abs_path(geo.brep_uri)), p['occ'], p['h'], order, scale_m,
+                                               step or progress, label=f'{geo.id}', units=geo.units,
+                                               templates=templates, solid=p['solid'])
+        except CADMeshError as e:
+            if p['solid'] is None:
+                raise
+            errors.append(f'sólido {p["solid"]}: {e}')
+            continue
+        meta = {**base, 'mesh_size': p['h'], 'solid': p['solid'], 'element_type': mesh.element_type,
+                'n_nodes': mesh.n_nodes, 'n_elements': mesh.n_elements, 'n_dof': mesh.n_dof_structural,
+                'n_face_sets': len(mesh.face_sets), 'mesh_seconds': secs, **report}
+        _save(p['path'], mesh, meta)
+        done.append((p, mesh, {**meta, 'cache_hit': False}))
+    if errors:
+        raise CADMeshError(f'{len(errors)} de {len(parts)} sólidos no se pudieron mallar — ' + ' | '.join(errors))
+    if len(done) == 1:
+        return done[0][1], done[0][2]
+    return _merge_parts(done, base)
+
+
+def _solid_progress(progress, solid, k: int, n: int):
+    if not progress or solid is None:
+        return None
+    return lambda msg: progress(f'Sólido {solid} ({k + 1}/{n}): {msg}')
+
+
+def _merge_parts(done: list, base: dict) -> tuple[FEMMesh, dict]:
+    """One mesh + one report from the per-solid batch items (face sets keep their global CAD face numbers)."""
+    from app.design.services.fem.connectors import body_labels, merge_meshes
+    from app.design.services.fem.mesh_repair import tet_quality
+    mesh = merge_meshes([(m, '') for _, m, _ in done])
+    metas = [mt for _, _, mt in done]
+    rep = [mt.get('repair') or {} for mt in metas]
+    sl = [mt.get('slivers') or {} for mt in metas]
+
+    def ssum(key, sub):
+        return sum((s.get(key) or {}).get(sub, 0) for s in sl)
+    slivers = {'before': {'lt_5': ssum('before', 'lt_5'), 'lt_10': ssum('before', 'lt_10')},
+               'after': {'lt_5': ssum('after', 'lt_5'), 'lt_10': ssum('after', 'lt_10')},
+               **{k: sum(s.get(k, 0) for s in sl) for k in ('flips_23', 'edge_removals', 'relocated')}}
+    tpl = [mt['templates'] for mt in metas if mt.get('templates')]
+    meta = {**base, 'element_type': mesh.element_type, 'n_nodes': mesh.n_nodes, 'n_elements': mesh.n_elements,
+            'n_dof': mesh.n_dof_structural, 'n_face_sets': len(mesh.face_sets),
+            'mesh_seconds': round(sum(mt.get('mesh_seconds', 0) for mt in metas if not mt['cache_hit']), 3),
+            'cache_hit': all(mt['cache_hit'] for mt in metas),
+            'solids': [{'solid': p['solid'], 'mesh_size': p['h'], 'n_elements': mt['n_elements'],
+                        'n_nodes': mt['n_nodes'], 'cache_hit': mt['cache_hit'], 'mesh_seconds': mt.get('mesh_seconds'),
+                        'rounds': (mt.get('repair') or {}).get('rounds'),
+                        'dihedral_min_deg': (mt.get('quality') or {}).get('dihedral_min_deg')}
+                       for p, _, mt in done],
+            'repair': {'rounds': sum(r.get('rounds', 0) for r in rep),
+                       'local_size_curves': sum(r.get('local_size_curves', 0) for r in rep),
+                       'meshadapt_faces': sorted(f for r in rep for f in r.get('meshadapt_faces', [])),
+                       'compounds': [c for r in rep for c in r.get('compounds', [])]},
+            'absorbed_faces': sorted(f for mt in metas for f in mt.get('absorbed_faces', [])),
+            'straightened_t10': sum(mt.get('straightened_t10', 0) for mt in metas),
+            'slivers': slivers,
+            'narrow_faces': [f for mt in metas for f in mt.get('narrow_faces', [])][:20],
+            'quality': tet_quality(mesh.nodes, mesh.elements),
+            'n_bodies': int(body_labels(mesh.elements, mesh.n_nodes)[1])}
+    if tpl:
+        meta['templates'] = {**{k: sum(t.get(k, 0) for t in tpl) for k in ('hole', 'fillet', 'chamfer', 'refined')},
+                             'min_size': min((t['min_size'] for t in tpl if t.get('min_size')), default=None),
+                             'templates': tpl[0].get('templates'),
+                             'faces': [f for t in tpl for f in t.get('faces', [])][:200]}
+    return mesh, meta
 
 
 def mesh_brep(brep: str, occ: dict, h: float, order: int, scale_m: float, progress=None, label: str = '',
-              units: str = 'mm') -> tuple[FEMMesh, dict, float]:
+              units: str = 'mm', templates=None, solid: int | None = None) -> tuple[FEMMesh, dict, float]:
     """The meshing loop on a BREP + its OCC signatures (no DB): → (mesh, report, seconds). Caller holds the
-    Gmsh lock."""
+    Gmsh lock. ``templates`` = feature size templates (mesh_templates.normalise), ``solid`` = mesh only that OCC
+    solid index (``occ`` then holds its faces and solid only; see ``mesh_assembly``)."""
     from app.design.services.fem.mesh_repair import tet_quality
+    from app.design.services.fem.mesh_templates import normalise
     from app.geometry.gmsh_bridge import FaceBridgeError
     report: dict = {'attempts': []}
-    plan: dict = {'targets': {}, 'compounds': [], 'meshadapt': set(), 'failed_faces': [], 'thin': None}
+    plan: dict = {'targets': {}, 'compounds': [], 'meshadapt': set(), 'failed_faces': [], 'thin': None,
+                  'templates': normalise(templates, order), 'features': None, 'solid': solid}
     tries: dict = {}
     algos = list(ALGORITHMS_3D)
     t0 = time.perf_counter()
@@ -400,6 +534,12 @@ def mesh_brep(brep: str, occ: dict, h: float, order: int, scale_m: float, progre
     if plan.get('thin'):
         report['thickness'] = {**plan['thin_info'],
                                'thin_faces': sorted(tag_to_face.get(sf, -sf) for sf in plan['thin'])}
+    if plan.get('features_info'):
+        fi = plan['features_info']
+        report['templates'] = {**{k: v for k, v in fi.items() if k != 'faces'},
+                               'faces': [{**{k: v for k, v in f.items() if k != 'surface'},
+                                          'face': tag_to_face.get(f['surface'], -f['surface'])}
+                                         for f in fi['faces']][:200]}
     report['quality'] = tet_quality(mesh.nodes, mesh.elements)
     from app.design.services.fem.connectors import body_labels
     report['n_bodies'] = int(body_labels(mesh.elements, mesh.n_nodes)[1])

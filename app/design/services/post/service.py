@@ -41,9 +41,9 @@ def face_sets(run, rd: RunData) -> tuple[dict | None, dict]:
         if src == 'inline':
             fs = {k: np.asarray(v, np.int64) for k, v in (spec.get('face_sets') or {}).items()}
         elif src == 'geometry':
-            from app.design.services.fem.cad_mesh import is_cached
+            from app.design.services.fem.cad_mesh import is_cached, mesh_options
             p = spec.get('mesh_params') or {}
-            if not is_cached(spec['geometry_id'], p.get('mesh_size'), int(p.get('order', 2))):
+            if not is_cached(spec['geometry_id'], p.get('mesh_size'), int(p.get('order', 2)), **mesh_options(p)):
                 return None, {}
             from app.design.services.fem.kernel import FEMKernel
             mesh, _ = FEMKernel()._build_mesh({**spec, 'morph': None})

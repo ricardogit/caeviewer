@@ -1674,9 +1674,9 @@ class FEMKernel:
             return FEMMesh.generate_ring(**kw, order=int(p.get('order', 2))), {}
 
         if source == 'geometry':
-            from app.design.services.fem.cad_mesh import mesh_geometry
+            from app.design.services.fem.cad_mesh import mesh_geometry, mesh_options
             return mesh_geometry(spec['geometry_id'], mesh_size=p.get('mesh_size'),
-                                 order=int(p.get('order', 2)), progress=progress)
+                                 order=int(p.get('order', 2)), progress=progress, **mesh_options(p))
 
         if source == 'cae_mesh':
             return FEMMesh.from_cae_mesh_id(spec['mesh_id']), {}

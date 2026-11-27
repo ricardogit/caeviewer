@@ -1524,6 +1524,15 @@ malla, el límite por espesor, el ROM POD, la topología, Monte Carlo, la simili
   **espesor como parámetro** (gauge) — chapa, plásticos, fundición fina; acople lámina–sólido por RBE / tie.
 - Hexaedros: no prioritario (T10 + adaptatividad cubren la precisión); revisar si llegan casos de contacto o
   plasticidad que lo pidan.
+- **Estado (2026-11-26)**: malla hecha; láminas pendientes. Eliminación de slivers propia (intercambios 2-3,
+  retirada de aristas con anillos de 3 a 7 tets, recolocación de nodos interiores, aceptados solo si sube el diedro
+  mínimo local): tets < 5° en las piezas de ejemplo 1291 → 680 (Cuerpo 418 → 178, impelente y árbol → 0), sin tocar el
+  contorno; lo que queda descansa sobre triángulos aguja de caras CAD más estrechas que el elemento, que se listan
+  («caras estrechas»). Plantillas de tamaño por rasgo (agujeros, redondeos, chaflanes / escalones) clasificados desde
+  la geometría en Gmsh: placa con agujero a h 10 mm, pico −8,5 % → +1,35 % frente a una malla uniforme h 2 con 14×
+  menos tets. Ensamblajes mallados sólido a sólido con tamaño y caché por sólido. Hito `validate_mesh_ng.py`.
+  Pendiente: láminas MITC + superficie media + espesor como parámetro, reparación de slivers de contorno (topología
+  virtual de caras estrechas), mallado de sólidos en paralelo.
 
 ### 11.8 Modelos sustitutos con aprendizaje (`app/design/services/learn/`)
 

@@ -182,7 +182,13 @@ GEOMETRY = {
                'as_built_max_distance_mm': pos('Distancia máxima (puntos atípicos)', 'mm'),
                'as_built_radius_mm': pos('Radio de suavizado', 'mm'),
                'as_built_landmarks': {'type': 'list', 'label': 'Puntos de referencia del escaneo'},
-               'as_built_constraints': {'type': 'list', 'label': 'Restricciones de la geometría fabricada'}},
+               'as_built_constraints': {'type': 'list', 'label': 'Restricciones de la geometría fabricada'},
+               # FASE 11.7: feature size templates, per-solid sizes of an assembly
+               'mesh_templates': boolean('Plantillas de tamaño por rasgo'),
+               'mesh_fillet_per_90': integer('Elementos por 90° de redondeo', ge=0, le=16),
+               'mesh_hole_per_360': integer('Elementos por vuelta de agujero', ge=0, le=96),
+               'mesh_chamfer_across': integer('Elementos a lo ancho de un chaflán', ge=0, le=8),
+               'solid_mesh_sizes': {'type': 'list', 'label': 'Tamaño de elemento por sólido'}},
 }
 
 # ── BC ───────────────────────────────────────────────────────────────────────

@@ -317,8 +317,48 @@ floor h/8) get a Constant size field and the part is re-meshed; budget `THIN_BUD
 all wall sizes are scaled by one factor (report `thickness` {faces, min_thickness, min_size, layers_min, scale,
 budget_limited, estimated_tets, thin_faces}). Hito (`--no-thin` = reference): tets ×1.4–1.8 (árbol unchanged), walls
 1.4–2.0 layers (Cuerpo 3.8 mm walls at h 9.7: 0.4 → 1.4 layers; impeller 1.6 mm blades 1.5 layers), measurement 1–6 s.
-Slivers remain (min dihedral ≲ 1° on Cuerpo/Pedestal; no sliver
-removal yet). Tests `tests/test_cad_mesh.py`.
+Slivers: see the 11.7 block below. Tests `tests/test_cad_mesh.py`.
+
+**Next-generation mesh (FASE 11.7, `MESHER_VERSION 8`):**
+- **Sliver removal** (`fem/sliver.py`, DB-free, after the T10 straightening in `cad_mesh._attempt`, every CAD / CAE
+  tetra mesh): tets with min dihedral < 10° are candidates; 2-3 flips, **edge removal** (interior edge with a closed
+  ring of 3…7 tets → best fan triangulation of the ring), relocation of interior corner nodes (batched pattern search);
+  each accepted only when the local **min dihedral** grows ≥ 0.25° and no new T10 is invalid (a mean-ratio criterion
+  made the count worse: 418 → 433; Gmsh Relocate3D 418 → 403, Netgen 652). Boundary nodes / faces never change (face
+  sets identical, new edges straight, orphan mids dropped); memo of failed flips per (key, tets), cleared on
+  relocation; `np.cross` replaced by explicit products (5× faster on the tiny arrays). Report `slivers` {before,
+  after (lt_5, lt_10, min_deg), flips_23, edge_removals, relocated, seconds}; `narrow_faces` [{face, width_m (2A/P),
+  needles}] = CAD faces narrower than h meshed with needle triangles (what is left stands on those, or is a cap on a CAD
+  edge between two almost coplanar faces: not removable without moving the edge). Example parts, < 5°: Cuerpo
+  418 → 178 (24 s on 82K tets; 105 left on needles of 0.26 mm × 500 mm strips #119/#43/#118), Cuerpo con soporte
+  429 → 184, Pedestal 350 → 277 (0.003 mm face #253), Pedestalx 85 → 41, impeller 4 → 0, árbol 5 → 0.
+- **Feature size templates** (`fem/mesh_templates.py`, inside the Gmsh session): hole = concave cylinder (centre of
+  curvature outside the solid, `isInside`) spanning ≥ 180° → 2πr / `hole_per_360`; fillet = cylinder / torus spanning
+  ≤ 100° → r·π/2 / `fillet_per_90`; chamfer = plane / cone with 2·area / perimeter < h (chamfers, shaft shoulders —
+  annulus = R − r —, strips) → width / `chamfer_across`. Defaults T4 3 / 16 / 2, T10 2 / 12 / 1; 0 = off; clamped to
+  [h/8, h]; Constant fields per face combined with curvature and wall thickness (smallest wins; global curvature
+  stays on when there is no repair plan). B-spline blends are not classified. Report `templates` {hole, fillet,
+  chamfer, refined, min_size, faces}.
+- **Assemblies meshed solid by solid** (`cad_mesh._parts` / `mesh_geometry`): one batch item per solid
+  (`_isolate_solid` removes the other Gmsh volumes; bridge on that solid's faces), own repair loop, size
+  (`solid_sizes` {index: mm}) and cache entry (key + solid index + templates) → changing one size re-meshes one solid;
+  every failing solid reported at once; `_merge_parts` (global face numbers kept) → report `solids` [{solid,
+  mesh_size, n_elements, cache_hit, …}] + aggregated repair / slivers / quality. `estimate_size` per solid size.
+- Spec `mesh_params.templates` (normalised counts, hashed) / `solid_sizes`; `cad_mesh.mesh_options(p)` passes them
+  at every call site (kernel, sizing, export / assembly / post `is_cached`). Graph GEOMETRY `mesh_templates`,
+  `mesh_fillet_per_90`, `mesh_hole_per_360`, `mesh_chamfer_across`, `solid_mesh_sizes` [{solid, mesh_size_mm}]
+  (`graph_to_solver_spec._mesh_options`; schema; not exploration parameters). UI `CadGeometryFields.jsx`
+  (`MeshTemplateFields`, `SolidSizeFields` when the geometry has > 1 solid), Results rows «Eliminación de slivers /
+  Plantillas por rasgo / Caras estrechas / Mallado por sólido» (`meshNgRows`). Tests `tests/test_mesh_ng.py`,
+  `MeshNg.test.jsx`.
+- Hito `python validate_mesh_ng.py [--quick] [--server …] [--server-only]` (~4 min): jiggled cube T4 / T10 tets < 10°
+  22 → 0, volume 3e-16, boundary identical, deterministic; jiggled T10 cantilever 122 → 0, deflection −0.81 / −0.82 %
+  vs Timoshenko (unchanged); CAD plate 200 × 100 × 10 mm with a Ø 20 hole, h 10: peak σ vs a uniform h 2 mesh −8.5 %
+  without templates → +1.35 % with 48 per turn, 7.9K tets vs 109K (Heywood is +1.6 % off that reference: 3-D plate);
+  two stacked blocks at 5 / 2.5 mm, one size changed → only that solid re-meshed, same sizes → all from the cache and
+  identical, auto-tied = one block −0.16 %; server: GEOMETRY node 201 / out-of-range count 422 on its field.
+  `validate_cad_mesh.py` prints the sliver line per part. Not done: shells (MITC, mid-surface, gauge), boundary
+  sliver repair (surface edge flips / virtual topology for narrow faces), parallel meshing of the solids, hexahedra.
 
 **Geometric parameters / RBF mesh morphing (`fem/morph.py`):** change the geometry without re-meshing. GEOMETRY node
 `morphs` [{label, kind normal|translate, entity_ids (CAD) | face_set (parametric beam), dx dy dz, amount_mm}] +

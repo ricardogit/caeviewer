@@ -1,4 +1,4 @@
-"""Hito: CAD mesher robustness on the example parts (cad_mesh.mesh_brep, MESHER_VERSION 6).
+"""Hito: CAD mesher robustness on the example parts (cad_mesh.mesh_brep, MESHER_VERSION 8).
 
     python validate_cad_mesh.py [--dir data/face_bridge_spike] [--order 2] [--part Cuerpo]
 
@@ -10,6 +10,8 @@ Gmsh 4.15.2): 6 of 7 parts mesh (before: 4, all with straight T10), volumes −0
 reported (faces #20 / #34 overlap the coincident cylinder face 63: a double sheet in the B-rep).
 Wall-thickness limit (MESHER_VERSION 6; ``--no-thin`` = reference without it): tets ×1.4–1.8 (Cuerpo 47K → 83K,
 impeller 27K → 47K, árbol unchanged), thin walls get 1.4–2.0 T10 layers (target 2, budget 3× the uniform count).
+Sliver removal (FASE 11.7, 2026-11-26): tets < 5° Cuerpo 418 → 178, Cuerpo con soporte 429 → 184, Pedestal 350 → 277,
+Pedestalx 85 → 41, impeller 4 → 0, árbol 5 → 0; the check requires no part to get worse.
 """
 import argparse
 import json
@@ -46,7 +48,8 @@ try:
                invalid_t10=int(mr.invalid_t10(mesh.nodes, mesh.elements).sum()) if order == 2 else 0,
                missing_faces=len(gm['surfaces']) - len(mesh.face_sets) - len(rep['absorbed_faces']),
                straightened=rep.get('straightened_t10', 0), repair=rep['repair'], quality=rep['quality'],
-               thickness=rep.get('thickness'))
+               thickness=rep.get('thickness'), slivers=rep.get('slivers'),
+               narrow=[(f['face'], round(f['width_m'] * 1e3, 3), f['needles']) for f in rep.get('narrow_faces', [])][:4])
 except cm.CADMeshError as e:
     out.update(ok=False, cad_error=str(e))
 print('RESULT ' + json.dumps(out))
@@ -77,8 +80,9 @@ def main():
         if not res['ok']:
             print(f'· {p}: CAD reportado — {res["cad_error"][:160]}')
             continue
+        sv = res.get('slivers') or {'before': {'lt_5': 0}, 'after': {'lt_5': 0}}
         ok = (abs(res['volume_err']) < 2e-3 and res['deterministic'] and not res['invalid_t10']
-              and res['missing_faces'] == 0)
+              and res['missing_faces'] == 0 and sv['after']['lt_5'] <= sv['before']['lt_5'])
         fails += not ok
         q, rp = res['quality'], res['repair']
         mark = '✓' if ok else '✗'
@@ -86,6 +90,11 @@ def main():
               f'determinista {res["deterministic"]} · T10 enderezados {res["straightened"]} · diedro mín. '
               f'{q["dihedral_min_deg"]:.2f}° ({q["n_dihedral_lt_5"]} < 5°) · rondas {rp["rounds"]}, curvas '
               f'{rp["local_size_curves"]}, MeshAdapt {rp["meshadapt_faces"]}, compuestos {rp["compounds"]}')
+        sv = res.get('slivers')
+        if sv:
+            print(f'     slivers < 5°: {sv["before"]["lt_5"]} → {sv["after"]["lt_5"]} (< 10°: {sv["before"]["lt_10"]} → '
+                  f'{sv["after"]["lt_10"]}) · intercambios 2-3 {sv["flips_23"]}, aristas retiradas {sv["edge_removals"]}, '
+                  f'nodos recolocados {sv["relocated"]}' + (f' · caras estrechas {res["narrow"]}' if res['narrow'] else ''))
         th = res.get('thickness')
         if th:
             print(f'     paredes delgadas: {th["faces"]} caras, t mín. {th["min_thickness"]:.2f} mm, tamaño mín. '

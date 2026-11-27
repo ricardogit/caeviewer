@@ -14,10 +14,11 @@ def estimate_problem_size(spec: dict) -> dict | None:
     p = spec.get('mesh_params') or {}
 
     if source == 'geometry' and spec.get('geometry_id'):
-        from app.design.services.fem.cad_mesh import cached_stats, estimate_size
+        from app.design.services.fem.cad_mesh import cached_stats, estimate_size, mesh_options
         order = int(p.get('order', 2))
-        return (cached_stats(spec['geometry_id'], p.get('mesh_size'), order)
-                or estimate_size(spec['geometry_id'], p.get('mesh_size'), order))
+        opts = mesh_options(p)
+        return (cached_stats(spec['geometry_id'], p.get('mesh_size'), order, **opts)
+                or estimate_size(spec['geometry_id'], p.get('mesh_size'), order, **opts))
 
     if source == 'cantilever':
         L = float(p.get('length', 0.05)); W = float(p.get('width', 0.01)); H = float(p.get('height', 0.01))
