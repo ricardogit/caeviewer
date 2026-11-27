@@ -388,9 +388,37 @@ membrane and pure-bending patch tests on a ±30 % distorted mesh exact (1e-14 / 
 a/t 1000 at n 64: simply supported −0.11 %, clamped −0.25 % (orders 2.1 / 2.5), no shear locking (a/t 1000 = 10 000 to
 1e-6); Scordelis–Lo 0.989 at 32 × 32 (monotone); pinched cylinder 0.996 at 64 × 64 (5.8 s); deflection ∝ t⁻³, mass =
 ρAt; server (app in process + worker): graph Scordelis–Lo study through the queue = local bit for bit, thickness listed
-as an exploration parameter, topology → 422. Tests `tests/test_shell.py`, `ShellFields.test.jsx`. Not done: MITC6,
-mid-surface extraction of thin-walled CAD parts, shell–solid coupling, shells in assemblies / dynamics / export,
-non-linear shells, offsets / composites.
+as an exploration parameter, topology → 422. Tests `tests/test_shell.py`, `ShellFields.test.jsx`.
+**CAD mid-surface** (`fem/midsurface.py`, DB-free, caller holds `_gmsh_lock`): the user picks the CAD faces of **one
+side** of the wall; Gmsh meshes the whole solid in 2-D (reference faces share their boundary nodes with the side faces;
+assemblies: `isolate` keeps that solid), reference triangles oriented outward (`_face_orientation`), thickness per
+triangle by a ray along −n_out (`_ray_hits` on **all** the solid's triangles, then the reference subset; < 50 % hits →
+MidSurfaceError) unless given, nodes moved by −t/2 along the area-weighted normal, triangles wound with the normal
+towards the reference side (positive pressure pushes on that side into the wall). Node sets `F_<i>` = every CAD face
+touching the patch (side faces = the edges: supports / edge loads go there as on a solid). Spec `shell` {shape
+midsurface, faces, mesh_size (model units), thickness m | None} + `geometry_id` → `shell_run._midsurface` (cache
+`DATA_DIR/meshes/<geo>/shell_<key>.npz`, key = digest, sha256, faces, h, t, gmsh, `MIDSURFACE_VERSION`); per-triangle
+thickness everywhere (mass = Σ A t, summary `shell.volume_m3`, thickness min / median / max). **Shell–solid coupling**
+(`fem/shell_solid.py`): the **other solids** of the geometry are meshed with tets (`mesh_geometry(only_solids=…)`,
+`mesh_params`) and tied automatically: solid boundary nodes (T10 mids too) within ½ t_local (1 + 2 %) of the shell's
+boundary polyline → u_s = Σ w_k(u_k + θ_k × (x_s − p)), w linear along the segment, p = the edge point (a lever
+x_s − x_k along the edge put drilling moments on the end nodes: patch test 3 % off); elimination z = Tq, Kq = TᵀKT,
+supported solid DOFs keep their support, no interface → error. BC / load names (str or list) go to the part that has
+them (shell sets win; several → union `@a+b`); gravity on both; moments only on shell edges. Results: nodes = solid +
+shell (`shell.node_offset`), surface = solid boundary + shell triangles, element_type `MITC3 + T10`, reactions only at
+prescribed DOFs, `shell.coupling` {solid_nodes, solid_n_elements, solid_volume_m3}; inline `shell.solid` {nodes,
+elements, face_sets} for tests. `SHELL_KERNEL_VERSION` 2; hasher: geometry identity + `midsurface`; sizing None (known
+once meshed). Graph: CAD GEOMETRY + `shell_face_ids` (entity ids of the reference side) + optional `thickness_mm`
+(empty = measured), `mesh_size_mm` → `_cad_shell`; shell BC / LOAD on CAD faces via `entity_ids` (`_faces`). UI
+`CadShellFields` (switch «Modelar como lámina», FaceSelector, thickness) in `CadGeometryFields`, `useShellShape` →
+'shell_cad' (support kind without edge selector, load faces from the FaceSelector), Results rows «Superficie media /
+Acoplamiento lámina–sólido». Hito sections 7–8 of `validate_shells.py`: plate 200 × 40 × 4 mid-surface at z 2 mm,
+thickness measured 4.0000, cantilever +0.01 % vs T10 (21.5K tets); tube Ø100 × 3 internal pressure (R 48.505, t
+2.990 measured on a 6 mm faceted mesh) u −0.89 %, σvM +0.76 % vs membrane theory; coupling patch test (ν = 0) exact
+6e-10 / σ 2e-11; CAD block (T10, 2.5K tets) + 4 mm plate as shell (616 triangles), 61 coupled nodes: tip −0.19 % vs
+the fused part all T10 (34K tets), 4 s, repeated from the cache bit for bit. Not done: MITC6, mid-surface of parts
+with varying-side walls (ribs, T-junctions between shells), shells in dynamics / export, non-linear shells, offsets /
+composites.
 
 **Geometric parameters / RBF mesh morphing (`fem/morph.py`):** change the geometry without re-meshing. GEOMETRY node
 `morphs` [{label, kind normal|translate, entity_ids (CAD) | face_set (parametric beam), dx dy dz, amount_mm}] +

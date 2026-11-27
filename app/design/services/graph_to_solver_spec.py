@@ -167,6 +167,9 @@ def graph_to_solver_spec(graph_id: str, overrides: dict | None = None) -> dict:
             if props.get('mesh_size_mm'):
                 spec['mesh_params']['mesh_size'] = float(props['mesh_size_mm'])
             _mesh_options(spec['mesh_params'], props)
+            if props.get('shell_face_ids'):             # FASE 11.7: mid-surface shell of a thin-walled solid
+                spec['mesh_source'] = 'shell'
+                spec['shell'] = _cad_shell(spec['geometry_id'], geom_node)
         elif mesh_id:
             spec['mesh_source'] = 'cae_mesh'
             spec['mesh_id'] = mesh_id
@@ -1396,6 +1399,21 @@ def _shell_geometry(node) -> dict:
     return out
 
 
+def _cad_shell(geometry_id: str, node) -> dict:
+    """GEOMETRY CAD + ``shell_face_ids`` (FASE 11.7): the faces of one side of the wall → spec['shell'] midsurface;
+    ``thickness_mm`` given or None (measured), ``mesh_size_mm`` the shell size; the other solids are tetrahedra."""
+    p = node.properties or {}
+    names = _face_names({'geometry_id': geometry_id}, p['shell_face_ids'], f'"{node.label}" (caras de la lámina)')
+    out = {'shape': 'midsurface', 'faces': sorted(int(n[2:]) for n in names), 'thickness': None}
+    if p.get('thickness_mm') not in (None, ''):
+        if float(p['thickness_mm']) <= 0:
+            raise GraphSpecError(f'"{node.label}": el espesor de la lámina debe ser > 0.')
+        out['thickness'] = float(p['thickness_mm']) / 1000.0
+    if p.get('mesh_size_mm'):
+        out['mesh_size'] = float(p['mesh_size_mm'])
+    return out
+
+
 def _shell_bc(ctx: dict, node, bc_type: str) -> dict:
     """Support of a shell edge: ``shell_support`` (clamped, hinged, symmetry_x/y/z, diaphragm_x/y/z) or explicit
     ``dofs`` 0..5; 'fixed' = clamped, 'pinned' = hinged. Target = ``face_set`` / ``node_set`` = an edge name."""
@@ -1409,9 +1427,9 @@ def _shell_bc(ctx: dict, node, bc_type: str) -> dict:
         dofs = SHELL_SUPPORTS[kind]
     else:
         raise GraphSpecError(f'"{node.label}": apoyo de lámina desconocido ({", ".join(SHELL_SUPPORTS)}).')
-    edge = props.get('face_set') or props.get('node_set') or 'x0'
+    edge = _faces(ctx, node) or props.get('face_set') or props.get('node_set') or 'x0'
     return {'shell_dofs': dofs, 'dofs': [d for d in dofs if d < 3], 'values': [0.0] * len([d for d in dofs if d < 3]),
-            'node_set': edge if isinstance(edge, str) else edge[0], 'label': node.label}
+            'node_set': edge, 'label': node.label}
 
 
 def _bc_node_to_entry(ctx: dict, node: DesignNode, geometry_id: str = None) -> dict:
@@ -2016,8 +2034,9 @@ def _load_node_to_entry(ctx: dict, node: DesignNode, geometry_id: str = None) ->
     if ctx.get('shell'):                          # shells: whole surface / an edge / a point (mm)
         if load_type == 'pressure':
             entry['pressure'] = mag * _unit(PRESSURE_UNITS, props.get('unit'), node, 'Pa')
-            if props.get('face_set'):
-                entry['face_set'] = props['face_set']
+            fs = _faces(ctx, node) or props.get('face_set')
+            if fs:
+                entry['face_set'] = fs
             return entry
         f = mag * _unit(FORCE_UNITS, props.get('unit'), node, 'N')
         entry['force'] = [f * dx, f * dy, f * dz]
@@ -2027,7 +2046,7 @@ def _load_node_to_entry(ctx: dict, node: DesignNode, geometry_id: str = None) ->
             except (TypeError, ValueError):
                 raise GraphSpecError(f'"{node.label}": la fuerza puntual necesita el punto x, y, z (mm).')
         else:
-            entry['node_set'] = props.get('face_set') or props.get('node_set') or 'x1'
+            entry['node_set'] = _faces(ctx, node) or props.get('face_set') or props.get('node_set') or 'x1'
         return entry
     faces = _faces(ctx, node)
     if load_type == 'pressure':

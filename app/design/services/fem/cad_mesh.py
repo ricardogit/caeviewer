@@ -378,7 +378,7 @@ def mesh_options(mesh_params: dict) -> dict:
 
 
 def mesh_geometry(geometry_id, mesh_size=None, order: int = 2, progress=None, templates=None,
-                  solid_sizes=None) -> tuple[FEMMesh, dict]:
+                  solid_sizes=None, only_solids=None) -> tuple[FEMMesh, dict]:
     """Mesh a ready geometry (cached). ``mesh_size`` in geometry units (mm), ``templates`` = feature size templates
     (mesh_templates), ``solid_sizes`` {solid index: size} for assemblies.
 
@@ -386,7 +386,8 @@ def mesh_geometry(geometry_id, mesh_size=None, order: int = 2, progress=None, te
     3-D errors naming two surfaces update the repair plan (local sizes, compounds — see mesh_repair); other
     3-D errors move to the next 3-D algorithm. Assemblies are meshed as a batch, solid by solid (``_parts``):
     non-matching interfaces (the study joins the bodies with ties / connectors, fem/connectors.py), one repair loop
-    and cache entry per solid, every failing solid reported at once."""
+    and cache entry per solid, every failing solid reported at once. ``only_solids`` = mesh only those solid
+    indices of an assembly (FASE 11.7: the others are shells)."""
     if order not in (1, 2):
         raise CADMeshError('El orden de elemento debe ser 1 (T4) o 2 (T10).')
     geo, faces, solids = _load(geometry_id)
@@ -394,6 +395,11 @@ def mesh_geometry(geometry_id, mesh_size=None, order: int = 2, progress=None, te
         raise CADMeshError('La geometría no tiene sólidos que mallar.')
     h = float(mesh_size) if mesh_size else default_mesh_size(geo, solids)
     parts = _parts(geo, faces, solids, h, order, templates, solid_sizes)
+    if only_solids is not None:
+        keep = {int(i) for i in only_solids}
+        parts = [p for p in parts if p['solid'] is not None and p['solid'] in keep]
+        if not parts:
+            raise CADMeshError('No queda ningún sólido que mallar con tetraedros.')
     from app.geometry.storage import abs_path
     scale_m = UNIT_TO_M.get(geo.units or 'mm', 1e-3)
     base = {'geometry_id': str(geo.id), 'geometry_name': geo.name, 'geometry_version': geo.version,

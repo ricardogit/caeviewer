@@ -69,12 +69,14 @@ export function ShellGeometryFields({ props, setProp }) {
   );
 }
 
-/** The study's shell geometry shape ('shell_plate' | 'shell_cylinder') or null. */
+/** The study's shell kind: 'shell_plate' | 'shell_cylinder' (parametric), 'shell_cad' (CAD mid-surface) or null. */
 export function useShellShape() {
   const nodes = useDesignStore((s) => s.graphData.nodes);
   return useMemo(() => {
-    const g = nodes.find((n) => n.data?.node_type === 'GEOMETRY' && SHELL_SHAPES.includes(n.data?.properties?.shape));
-    return g ? g.data.properties.shape : null;
+    const g = nodes.find((n) => n.data?.node_type === 'GEOMETRY');
+    const p = g?.data?.properties || {};
+    if (p.geometry_id && p.shell_face_ids !== undefined) return 'shell_cad';
+    return SHELL_SHAPES.includes(p.shape) ? p.shape : null;
   }, [nodes]);
 }
 
@@ -104,8 +106,12 @@ export function ShellSupportFields({ props, setProp, shape }) {
           {SHELL_SUPPORTS.map(([k, lbl]) => <MenuItem key={k} value={k}>{lbl}</MenuItem>)}
         </Select>
       </FormControl>
-      <EdgeSelect shape={shape} value={props.face_set} def="x0" label="Borde"
-        onChange={(v) => setProp('face_set', v)} />
+      {SHELL_EDGES[shape] ? (
+        <EdgeSelect shape={shape} value={props.face_set} def="x0" label="Borde"
+          onChange={(v) => setProp('face_set', v)} />
+      ) : (
+        <Typography sx={{ color: '#777', fontSize: 11 }}>Caras CAD: las caras laterales de la pared (sus bordes).</Typography>
+      )}
     </Box>
   );
 }
@@ -132,9 +138,36 @@ export function ShellLoadFields({ props, setProp, shape }) {
         <Box sx={{ display: 'flex', gap: 1 }}>
           {['x', 'y', 'z'].map((k) => <Num key={k} k={k} label={`${k} [mm]`} props={props} setProp={setProp} />)}
         </Box>
-      ) : (
+      ) : !SHELL_EDGES[shape] ? null : (
         <EdgeSelect shape={shape} value={props.face_set} def="x1" label="Borde cargado (fuerza total repartida)"
           onChange={(v) => setProp('face_set', v)} />
+      )}
+    </Box>
+  );
+}
+
+/** GEOMETRY with CAD: model a thin-walled solid as a shell (mid-surface of the faces of one side of the wall). The
+ *  other solids of an assembly stay tetrahedral and are coupled to the shell edges that touch them. */
+export function CadShellFields({ props, setProp, FaceSelector }) {
+  const on = props.shell_face_ids !== undefined;
+  return (
+    <Box data-testid="cad-shell" sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
+      <FormControlLabel sx={{ color: '#ccc', '& .MuiTypography-root': { fontSize: 12 } }}
+        control={<Switch size="small" checked={on}
+          onChange={(e) => setProp('shell_face_ids', e.target.checked ? [] : undefined)} />}
+        label="Modelar como lámina (superficie media)" />
+      {on && (
+        <>
+          <Typography sx={{ color: '#888', fontSize: 11 }}>
+            Caras de un lado de la pared (la lámina se coloca a medio espesor; los demás sólidos se mallan con
+            tetraedros y se acoplan a sus bordes):
+          </Typography>
+          <FaceSelector entityIds={props.shell_face_ids} onChange={(ids) => setProp('shell_face_ids', ids)} required />
+          <Num k="thickness_mm" label="Espesor t [mm] (vacío = medido)" props={props} setProp={setProp} />
+          <Typography sx={{ color: '#777', fontSize: 11 }}>
+            Apoyos y cargas de borde: sobre las caras laterales de la pared; presión: sobre las caras elegidas.
+          </Typography>
+        </>
       )}
     </Box>
   );

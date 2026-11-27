@@ -666,7 +666,7 @@ export default function NodePanel({ node, graphId, onClose }) {
             <>
               {typeSelect}
               {shellShape && <ShellLoadFields props={props} setProp={setProp} shape={shellShape} />}
-              {lt !== 'gravity' && !shellShape && (
+              {lt !== 'gravity' && (!shellShape || (shellShape === 'shell_cad' && !props.at_point)) && (
                 <FaceSelector entityIds={props.entity_ids} onChange={ids => setProp('entity_ids', ids)}
                   required={lt === 'pressure'} />
               )}

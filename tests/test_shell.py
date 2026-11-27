@@ -164,3 +164,113 @@ def test_schema_fields():
     assert validate('GEOMETRY', {'shape': 'shell_plate', 'thickness_mm': 2, 'n_div_y': 8}, 'save') == []
     assert validate('GEOMETRY', {'shape': 'shell_plate', 'thickness_mm': -2}, 'save')[0]['key'] == 'thickness_mm'
     assert validate('BC', {'bc_type': 'fixed', 'shell_support': 'bogus'}, 'save')[0]['key'] == 'shell_support'
+
+
+# ── CAD mid-surface and shell–solid coupling ─────────────────────────────────
+
+def _coupled_spec(nu=0.0):
+    from app.design.services.fem.mesh import FEMMesh
+    L, B, t = 0.1, 0.04, 0.004
+    m = FEMMesh.generate_grid(np.linspace(0, L, 4), np.linspace(0, B, 3), np.linspace(0, t, 3), order=2)
+    X, T, ns = sh.plate(L, B, 4, 2)
+    X[:, 0] += L
+    X[:, 2] = t / 2
+    return {'mesh_source': 'shell', 'tier': 2, 'physics': ['structural'],
+            'material': {'type': 'linear_elastic_isotropic', 'E': 2.1e11, 'nu': nu, 'rho': 7850.0},
+            'shell': {'nodes': X, 'tris': T, 'node_sets': {f'e_{k}': v for k, v in ns.items()}, 'thickness': t,
+                      'solid': {'nodes': m.nodes, 'elements': m.elements, 'face_sets': dict(m.face_sets)}},
+            'bcs': [{'face_set': 'x0', 'dofs': [0, 1, 2], 'values': [0, 0, 0]}],
+            'loads': [{'node_set': 'e_x1', 'force': [1000.0, 0, 0]}]}
+
+
+def test_coupling_patch_test_exact():
+    from app.design.services.fem.kernel import FEMKernel
+    r = FEMKernel().solve_sync(_coupled_spec())
+    s = r['summary']
+    X = np.asarray(r['nodes'])
+    u = np.asarray(r['displacement']).reshape(-1, 3)
+    eps = 1000.0 / (0.04 * 0.004 * 2.1e11)
+    assert np.abs(u[:, 0] - eps * X[:, 0]).max() < 1e-9 * eps * 0.2
+    assert np.abs(u[:, 1:]).max() < 1e-8 * eps * 0.2
+    assert np.allclose(r['von_mises_nodal'], 1000.0 / (0.04 * 0.004), rtol=1e-8)
+    assert s['shell']['coupling']['solid_nodes'] == 5 * 5                       # whole x = L face, T10 mids too
+    assert s['shell']['reaction_N'][0] == pytest.approx(-1000.0) and s['equilibrium_error'] < 1e-10
+    assert s['shell']['volume_m3'] == pytest.approx(2 * 0.1 * 0.04 * 0.004)
+    assert len(X) == s['shell']['node_offset'] + 15 and s['element_type'].startswith('MITC3 + ')
+
+
+def test_coupling_bending_and_errors():
+    from app.design.services.fem.kernel import FEMKernel
+    spec = _coupled_spec(0.3)
+    spec['loads'] = [{'node_set': 'e_x1', 'force': [0, 0, -10.0]}]
+    s = FEMKernel().solve_sync(spec)['summary']
+    I = 0.04 * 0.004 ** 3 / 12
+    beam = 10.0 * 0.2 ** 3 / (3 * 2.1e11 * I)
+    assert 0.9 * beam < s['max_displacement_m'] < 1.1 * beam and s['equilibrium_error'] < 1e-8
+    X, T, ns, t = shell_run.build(spec)
+    from app.design.services.fem.mesh import FEMMesh
+    so = spec['shell']['solid']
+    solid = FEMMesh(so['nodes'], so['elements'], face_sets=so['face_sets'])
+    with pytest.raises(sh.ShellError, match='momentos'):
+        shell_run.translate({**spec, 'loads': [{'face_set': 'z1', 'moment': [0, 1, 0]}]}, X, ns, solid)
+    b, l, ns2, _, sb, sl = shell_run.translate({**spec, 'loads': [{'face_set': ['z1'], 'pressure': 1.0},
+                                                                  {'node_set': ['e_x1', 'e_y0'], 'force': [1, 0, 0]}]},
+                                               X, ns, solid)
+    assert sb == [{'face_set': ['x0'], 'dofs': [0, 1, 2], 'values': [0, 0, 0]}] and not b
+    assert sl == [{'pressure': 1.0, 'face_set': ['z1']}] and l[0]['node_set'] == '@e_x1+e_y0'
+    assert set(ns2['@e_x1+e_y0']) == set(ns['e_x1']) | set(ns['e_y0'])
+    far = dict(spec['shell'], nodes=spec['shell']['nodes'] + [0.01, 0, 0])
+    with pytest.raises(sh.ShellError, match='interfaz'):
+        FEMKernel().solve_sync({**spec, 'shell': far})
+
+
+def test_midsurface_plate_measured_thickness(tmp_path):
+    import gmsh
+    from app.gmsh_init import initialize
+    from app.geometry.gmsh_bridge import gmsh_session, gmsh_signatures, import_brep
+    from app.design.services.fem import cad_mesh as cm
+    from app.design.services.fem.midsurface import MidSurfaceError, mid_surface
+    initialize()
+    try:
+        gmsh.option.setNumber('General.Terminal', 0)
+        gmsh.model.add('p')
+        gmsh.model.occ.addBox(0, 0, 0, 100, 30, 3)
+        gmsh.model.occ.synchronize()
+        gmsh.write(str(tmp_path / 'p.brep'))
+    finally:
+        gmsh.finalize()
+    brep = str(tmp_path / 'p.brep')
+    with gmsh_session('sig'):
+        import_brep(brep)
+        gm = gmsh_signatures()
+    occ = {'faces': [{**f, 'solid': f['volume_tag']} for f in gm['surfaces']], 'solids': gm['volumes'],
+           'scale': gm['scale']}
+    top = [f['index'] for f in occ['faces'] if abs(f['centroid'][2] - 3) < 1e-9][0]
+    with cm._gmsh_lock:
+        m = mid_surface(brep, occ, [top], 6.0, 1e-3)
+        with pytest.raises(MidSurfaceError):
+            mid_surface(brep, occ, [], 6.0, 1e-3)
+        given = mid_surface(brep, occ, [top], 6.0, 1e-3, thickness=2.0)
+    assert np.allclose(m['nodes'][:, 2], 0.0015, atol=1e-12) and np.allclose(m['thickness'], 0.003)
+    assert len(m['report']['edges']) == 4 and m['report']['measured'] and m['report']['area_m2'] == pytest.approx(3e-3)
+    assert np.allclose(given['nodes'][:, 2], 0.002) and not given['report']['measured']
+    R, _, _ = sh.frames(m['nodes'], m['tris'])
+    assert np.all(R[:, 2, 2] > 0.999)                                   # normal towards the reference side
+
+
+def test_graph_cad_shell_and_hash(monkeypatch):
+    from app.design.services import graph_to_solver_spec as g
+    from app.design.services.traceability import hasher
+    monkeypatch.setattr(g, '_face_names', lambda ctx, ids, what: [f'F_{i}' for i in ids])
+    assert g._cad_shell('geo', _Node({'shell_face_ids': [7, 3], 'thickness_mm': 2.5, 'mesh_size_mm': 4})) == \
+        {'shape': 'midsurface', 'faces': [3, 7], 'thickness': 0.0025, 'mesh_size': 4.0}
+    assert g._cad_shell('geo', _Node({'shell_face_ids': [3]}))['thickness'] is None
+    with pytest.raises(g.GraphSpecError, match='espesor'):
+        g._cad_shell('geo', _Node({'shell_face_ids': [3], 'thickness_mm': 0}))
+    monkeypatch.setattr(hasher, '_geometry_identity', lambda gid: {'sha256': 'abc'})
+    c = hasher.canonical_inputs({'mesh_source': 'shell', 'geometry_id': 'geo', 'material': {'E': 1.0, 'nu': 0.3},
+                                 'shell': {'shape': 'midsurface', 'faces': [3], 'thickness': None}})
+    from app.design.services.fem.midsurface import MIDSURFACE_VERSION
+    assert c['geometry'] == {'sha256': 'abc'} and c['midsurface'] == MIDSURFACE_VERSION and 'geometry_id' not in c
+    from app.design.services.fem.sizing import estimate_problem_size
+    assert estimate_problem_size({'mesh_source': 'shell', 'shell': {'shape': 'midsurface'}}) is None

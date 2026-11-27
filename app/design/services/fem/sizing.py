@@ -50,6 +50,8 @@ def estimate_problem_size(spec: dict) -> dict | None:
 
     if source == 'shell' and spec.get('shell'):                  # FASE 11.7: exact (structured or inline)
         s = spec['shell']
+        if s.get('shape') == 'midsurface':                      # CAD mid-surface: known once meshed
+            return None
         if s.get('nodes') is not None:
             n, m = len(s['nodes']), len(s.get('tris') or [])
         elif s.get('shape') == 'cylinder':

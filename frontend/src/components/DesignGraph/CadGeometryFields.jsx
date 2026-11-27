@@ -6,6 +6,8 @@ import React, { useEffect, useState } from 'react';
 import axios from 'axios';
 import { FormControl, FormControlLabel, InputLabel, MenuItem, Select, Stack, Switch, TextField, Typography }
   from '@mui/material';
+import FaceSelector from './FaceSelector';
+import { CadShellFields } from './ShellFields';
 
 const inputStyle = { style: { color: '#fff' } };
 const labelStyle = { style: { color: '#888' } };
@@ -131,6 +133,7 @@ export default function CadGeometryFields({ props, setProp }) {
             FormHelperTextProps={helperStyle}
           />
           <MeshTemplateFields props={props} setProp={setProp} />
+          <CadShellFields props={props} setProp={setProp} FaceSelector={FaceSelector} />
           {nSolids > 1 && <SolidSizeFields props={props} setProp={setProp} nSolids={nSolids} />}
           <Typography variant="caption" sx={{ color: '#666' }}>
             Las condiciones de frontera y cargas se aplican sobre caras de esta geometría.

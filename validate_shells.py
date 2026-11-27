@@ -11,6 +11,10 @@
 5. Espesor como parámetro: flecha ∝ t⁻³ en placa delgada, masa = ρ A t.
 6. ``--server``: estudio del grafo (GEOMETRY ``shell_cylinder``, apoyos de lámina, gravedad) por la cola de trabajos
    (worker en marcha) = la solución local; el espesor aparece como parámetro de exploración; topología → 422.
+7. Superficie media de piezas CAD (Gmsh OCC): placa 200 × 40 × 4 mm en voladizo (espesor medido) frente a la pieza
+   mallada en T10; tubo Ø100 × 3 con presión interior frente a la membrana (σθ = pR/t, u = pR²(1 − ν²)/(E t)).
+8. Acoplamiento lámina–sólido: patch test de la interfaz (tracción uniforme exacta); ensamblaje CAD bloque (T10) +
+   chapa (lámina de su superficie media) con interfaz automática frente a todo sólido T10.
 """
 import argparse
 import os
@@ -168,6 +172,195 @@ def section_5():
           f'flecha ×8 al dividir t por 2: {r1:+.2e} / {r2:+.2e} (cortante de Mindlin), masa = ρ A t exacta {mass_ok}')
 
 
+def _cad(d):
+    import gmsh
+    from app.gmsh_init import initialize
+    initialize()
+    try:
+        gmsh.option.setNumber('General.Terminal', 0)
+        occ = gmsh.model.occ
+        gmsh.model.add('plate')
+        occ.addBox(0, 0, 0, 200, 40, 4)
+        occ.synchronize()
+        gmsh.write(str(d / 'plate.brep'))
+        gmsh.model.add('tube')
+        a = occ.addCylinder(0, 0, 0, 0, 0, 200, 50)
+        b = occ.addCylinder(0, 0, -1, 0, 0, 202, 47)
+        occ.cut([(3, a)], [(3, b)])
+        occ.synchronize()
+        gmsh.write(str(d / 'tube.brep'))
+        gmsh.model.add('asm')
+        occ.addBox(0, 0, 0, 40, 40, 20)
+        occ.addBox(40, 0, 8, 160, 40, 4)
+        occ.synchronize()
+        gmsh.write(str(d / 'asm.brep'))
+        gmsh.model.add('fused')
+        occ.fuse([(3, occ.addBox(0, 0, 0, 40, 40, 20))], [(3, occ.addBox(40, 0, 8, 160, 40, 4))])
+        occ.synchronize()
+        gmsh.write(str(d / 'fused.brep'))
+    finally:
+        gmsh.finalize()
+
+
+def _sig(brep):
+    from app.geometry.gmsh_bridge import gmsh_session, gmsh_signatures, import_brep
+    with gmsh_session('sig'):
+        import_brep(brep)
+        gm = gmsh_signatures()
+    return {'faces': [{**f, 'solid': f['volume_tag']} for f in gm['surfaces']], 'solids': gm['volumes'],
+            'scale': gm['scale']}
+
+
+def _plane(o, axis, value, solid=None):
+    return [f['index'] for f in o['faces'] if f['surface_type'] == 'plane' and abs(f['centroid'][axis] - value) < 1e-6
+            and abs(f['bbox'][axis] - f['bbox'][axis + 3]) < 1e-6 and (solid is None or f['solid'] == solid)]
+
+
+def _solid_tip(brep, o, h, clamp, tip, P):
+    """All-solid T10 reference: clamp face fixed, total force −P z on the tip face → mean tip deflection."""
+    from app.design.services.fem import cad_mesh as cm
+    from app.design.services.fem.kernel import FEMKernel
+    with cm._gmsh_lock:
+        m, _, _ = cm.mesh_brep(brep, o, h, 2, 1e-3)
+    spec = {'mesh_source': 'inline', 'nodes': m.nodes, 'elements': m.elements, 'face_sets': dict(m.face_sets),
+            'physics': ['structural'], 'tier': 2, 'material': {'type': 'linear_elastic_isotropic', **ISO, 'rho': 7850.0},
+            'bcs': [{'face_set': f'F_{clamp}', 'dofs': [0, 1, 2], 'values': [0, 0, 0]}],
+            'loads': [{'face_set': f'F_{tip}', 'force': [0, 0, -P]}]}
+    r = FEMKernel().solve_sync(spec)
+    u = np.asarray(r['displacement']).reshape(-1, 3)
+    return float(-u[np.unique(m.face_sets[f'F_{tip}']), 2].mean()), m.n_elements
+
+
+def section_7(d, quick):
+    print('── 7. Superficie media de piezas CAD ──')
+    from app.design.services.fem import cad_mesh as cm
+    from app.design.services.fem.midsurface import mid_surface
+    brep = str(d / 'plate.brep')
+    o = _sig(brep)
+    top, x0, x1 = _plane(o, 2, 4.0)[0], _plane(o, 0, 0.0)[0], _plane(o, 0, 200.0)[0]
+    with cm._gmsh_lock:
+        m = mid_surface(brep, o, [top], 5.0, 1e-3)
+    X, T, ns = m['nodes'], m['tris'], m['node_sets']
+    P = 100.0
+    r = sh.solve(X, T, m['thickness'], ISO, [{'node_set': f'F_{x0}', 'dofs': [0, 1, 2, 3, 4, 5]}],
+                 [{'node_set': f'F_{x1}', 'force': [0, 0, -P]}], ns)
+    w_sh = float(-r['u6'][ns[f'F_{x1}'], 2].mean())
+    w_so, n_so = _solid_tip(brep, o, 4.0 if quick else 2.0, x0, x1, P)
+    rep = m['report']
+    check(np.abs(X[:, 2] - 0.002).max() < 1e-12 and abs(rep['thickness_median_m'] - 0.004) < 1e-9
+          and abs(w_sh / w_so - 1) < 0.02,
+          f"placa 200 × 40 × 4: superficie media en z = 2 mm, espesor medido {rep['thickness_median_m'] * 1e3:.4f} mm, "
+          f"bordes {len(rep['edges'])}; flecha lámina {w_sh * 1e3:.4f} mm ({len(T)} triángulos) vs T10 "
+          f"{w_so * 1e3:.4f} mm ({n_so:,} tets): {(w_sh / w_so - 1) * 100:+.2f} %")
+    brep = str(d / 'tube.brep')
+    o = _sig(brep)
+    outer = [f['index'] for f in o['faces'] if f['surface_type'] == 'cylinder' and max(abs(f['bbox'][0]),
+                                                                                       abs(f['bbox'][3])) > 49]
+    with cm._gmsh_lock:
+        m = mid_surface(brep, o, outer, 6.0, 1e-3)
+    X, T, ns = m['nodes'], m['tris'], m['node_sets']
+    ends = [k for k in ns if k.startswith('F_') and int(k[2:]) not in outer]
+    ns['px'] = np.array([int(np.argmin(np.linalg.norm(X - [0.0485, 0, 0.1], axis=1)))])
+    ns['py'] = np.array([int(np.argmin(np.linalg.norm(X - [0, 0.0485, 0.1], axis=1)))])
+    ns['mx'] = np.array([int(np.argmin(np.linalg.norm(X - [-0.0485, 0, 0.1], axis=1)))])
+    p = 1e6                                     # 3 in-plane point supports: no rigid rotation about any z-parallel axis
+    r = sh.solve(X, T, m['thickness'], ISO, [{'node_set': e, 'dofs': [2, 3, 4]} for e in ends]
+                 + [{'node_set': 'px', 'dofs': [1]}, {'node_set': 'mx', 'dofs': [1]}, {'node_set': 'py', 'dofs': [0]}],
+                 [{'pressure': -p}], ns)
+    rad = np.linalg.norm(X[:, :2], axis=1)
+    Rm, t = float(np.median(rad)), float(np.median(m['thickness']))
+    ur = (r['u6'][:, :2] * X[:, :2] / rad[:, None]).sum(1)
+    mid = np.abs(X[:, 2] - 0.1) < 0.04                       # away from the clamped-end boundary layers
+    u_th = p * Rm ** 2 * (1 - ISO['nu'] ** 2) / (ISO['E'] * t)
+    s_th = p * Rm / t * np.sqrt(1 - ISO['nu'] + ISO['nu'] ** 2)       # σθ = pR/t, σz = νσθ (ends held)
+    c = X[T].mean(1)
+    vm = float(np.median(r['vm_el'][np.abs(c[:, 2] - 0.1) < 0.04]))
+    eu, es = float(np.median(ur[mid]) / u_th - 1), vm / s_th - 1
+    check(abs(eu) < 0.01 and abs(es) < 0.01 and abs(t - 0.003) < 3e-5,
+          f'tubo Ø100 × 3 con presión interior: R medio {Rm * 1e3:.3f} mm, t medido {t * 1e3:.4f} mm; '
+          f'u radial {eu:+.2%}, σvM {es:+.2%} vs membrana (extremos sin movimiento axial)')
+
+
+def section_8(d, quick):
+    print('── 8. Acoplamiento lámina–sólido ──')
+    from types import SimpleNamespace
+    import app.geometry.storage as storage
+    from app.design.services.fem import cad_mesh as cm
+    from app.design.services.fem.kernel import FEMKernel
+    from app.design.services.fem.mesh import FEMMesh
+    # interface patch test (ν = 0): solid bar 100 × 40 × 4 + shell strip 100 × 40 at mid-thickness, pulled at the end
+    L, B, t = 0.1, 0.04, 0.004
+    m = FEMMesh.generate_grid(np.linspace(0, L, 6), np.linspace(0, B, 5), np.linspace(0, t, 3), order=2)
+    Xs, T, ns = sh.plate(L, B, 6, 4)
+    Xs[:, 0] += L
+    Xs[:, 2] = t / 2
+    mat0 = {'type': 'linear_elastic_isotropic', 'E': ISO['E'], 'nu': 0.0, 'rho': 7850.0}
+    P = 1000.0
+    spec = {'mesh_source': 'shell', 'tier': 2, 'physics': ['structural'], 'material': mat0,
+            'shell': {'nodes': Xs, 'tris': T, 'node_sets': {f'e_{k}': v for k, v in ns.items()}, 'thickness': t,
+                      'solid': {'nodes': m.nodes, 'elements': m.elements, 'face_sets': dict(m.face_sets)}},
+            'bcs': [{'face_set': 'x0', 'dofs': [0, 1, 2], 'values': [0, 0, 0]}],
+            'loads': [{'node_set': 'e_x1', 'force': [P, 0, 0]}]}
+    r = FEMKernel().solve_sync(spec)
+    s = r['summary']
+    X = np.asarray(r['nodes'])
+    u = np.asarray(r['displacement']).reshape(-1, 3)
+    eps = P / (B * t * ISO['E'])
+    err = float(np.abs(u - np.column_stack([eps * X[:, 0], 0 * X[:, :2]])).max() / (eps * 2 * L))
+    vm = np.asarray(r['von_mises_nodal'])
+    s_err = float(np.abs(vm / (P / (B * t)) - 1).max())
+    check(err < 1e-8 and s_err < 1e-8 and s['equilibrium_error'] < 1e-10,
+          f'patch test de la interfaz (tracción uniforme, ν = 0): u lineal {err:.1e}, σ uniforme {s_err:.1e} en '
+          f"sólido y lámina, {s['shell']['coupling']['solid_nodes']} nodos del sólido acoplados, "
+          f"reacción {s['shell']['reaction_N'][0]:.6f} N vs −{P:.0f}")
+    brep = str(d / 'asm.brep')
+    o = _sig(brep)
+    s_block = [x for x in o['solids'] if abs(x['centroid'][0] - 20) < 1e-6][0]['index']
+    s_plate = [x for x in o['solids'] if x['index'] != s_block][0]['index']
+    top = _plane(o, 2, 12.0, s_plate)[0]
+    clamp = _plane(o, 0, 0.0, s_block)[0]
+    tip = _plane(o, 0, 200.0, s_plate)[0]
+    geo = SimpleNamespace(id='asm', name='bloque+chapa', version=1, digest='e' * 64, sha256='f' * 64,
+                          scale=o['scale'], units='mm', brep_uri='asm.brep')
+    saved = cm._load, storage.data_dir, storage.abs_path
+    cm._load = lambda gid: (geo, o['faces'], o['solids'])
+    storage.data_dir = lambda: d
+    storage.abs_path = lambda uri: d / uri
+    P = 200.0
+    try:
+        spec = {'mesh_source': 'shell', 'geometry_id': 'asm', 'tier': 2, 'physics': ['structural'],
+                'mesh_params': {'mesh_size': 4.0, 'order': 2},
+                'shell': {'shape': 'midsurface', 'faces': [top], 'mesh_size': 5.0, 'thickness': None},
+                'material': {'type': 'linear_elastic_isotropic', **ISO, 'rho': 7850.0},
+                'bcs': [{'face_set': [f'F_{clamp}'], 'dofs': [0, 1, 2], 'values': [0, 0, 0]}],
+                'loads': [{'node_set': [f'F_{tip}'], 'force': [0, 0, -P]}]}
+        t0 = time.perf_counter()
+        res = FEMKernel().solve_sync(spec)
+        secs = time.perf_counter() - t0
+        res2 = FEMKernel().solve_sync(spec)                  # mid-surface + solid mesh from the cache
+    finally:
+        cm._load, storage.data_dir, storage.abs_path = saved
+    s = res['summary']
+    off = s['shell']['node_offset']
+    X = np.asarray(res['nodes'])
+    u = np.asarray(res['displacement']).reshape(-1, 3)
+    tipn = off + np.flatnonzero(np.abs(X[off:, 0] - 0.2) < 1e-9)
+    w_mix = float(-u[tipn, 2].mean())
+    fb = str(d / 'fused.brep')
+    of = _sig(fb)
+    w_ref, n_ref = _solid_tip(fb, of, 3.0 if quick else 2.0, _plane(of, 0, 0.0)[0], _plane(of, 0, 200.0)[0], P)
+    cp = s['shell']['coupling']
+    same = res2['summary']['result_hash'] == s['result_hash'] and res2['summary']['mesh']['midsurface']['cache_hit']
+    vol = s['shell']['volume_m3'] / (40 * 40 * 20 + 160 * 40 * 4) / 1e-9 - 1
+    check(abs(w_mix / w_ref - 1) < 0.02 and s['equilibrium_error'] < 1e-8 and cp['solid_nodes'] > 0 and same
+          and abs(vol) < 1e-3,
+          f"ensamblaje bloque (T10, {cp['solid_n_elements']:,} tets) + chapa 4 mm (lámina, "
+          f"{s['n_elements'] - cp['solid_n_elements']} triángulos), {cp['solid_nodes']} nodos acoplados: flecha "
+          f"{w_mix * 1e3:.4f} mm vs todo sólido T10 {w_ref * 1e3:.4f} mm ({n_ref:,} tets) {(w_mix / w_ref - 1) * 100:+.2f} %, "
+          f"equilibrio {s['equilibrium_error']:.1e}, volumen {vol:+.1e}, {secs:.1f} s; repetido desde la caché = "
+          f'bit a bit {same}')
+
+
 def section_6(keep):
     print('── 6. Estudio del grafo por la cola (app en proceso + worker) ──')
     import logging
@@ -245,6 +438,13 @@ def main():
     section_3(a.quick)
     section_4(a.quick)
     section_5()
+    import tempfile
+    from pathlib import Path
+    with tempfile.TemporaryDirectory() as tmp:
+        dd = Path(tmp)
+        _cad(dd)
+        section_7(dd, a.quick)
+        section_8(dd, a.quick)
     if a.server:
         section_6(a.keep)
     print(f'({time.perf_counter() - t0:.0f} s)')

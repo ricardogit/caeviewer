@@ -32,15 +32,28 @@ const MORPH_CONSTRAINT = { hole: 'Agujero', flat: 'Planitud', straight: 'Rectitu
 /** FASE 11.6: rows of a run on the as-built geometry (scan) or of a shape compensation. */
 // FASE 11.7: sliver removal, feature size templates, narrow CAD faces, assemblies meshed solid by solid
 /** FASE 11.7: summary rows of a shell (MITC3) run. */
-export function shellRows(sh) {
+export function shellRows(sh, mesh) {
   if (!sh) return [];
   const f = (x, d = 3) => Number(x).toPrecision(d);
-  const rows = [['Lámina MITC3', `espesor ${f(sh.thickness_m * 1e3)} mm · área ${f(sh.area_m2)} m²`
+  const varies = sh.thickness_min_m != null && sh.thickness_max_m - sh.thickness_min_m > 1e-3 * sh.thickness_m;
+  const rows = [['Lámina MITC3', `espesor ${varies ? `${f(sh.thickness_min_m * 1e3)}…${f(sh.thickness_max_m * 1e3)}`
+    + ` (mediana ${f(sh.thickness_m * 1e3)})` : f(sh.thickness_m * 1e3)} mm · área ${f(sh.area_m2)} m²`
     + (sh.mass_kg ? ` · masa ${f(sh.mass_kg)} kg` : '')],
   ['Esfuerzos de lámina', `|N| máx. ${f(sh.max_membrane_N_m / 1e3)} N/mm · |M| máx. ${f(sh.max_moment_N)} N·mm/mm · `
     + `giro máx. ${f(sh.max_rotation_rad * 1e3)} mrad`]];
   (sh.points || []).forEach((p) => rows.push([`Fuerza puntual${p.label ? ` «${p.label}»` : ''}`,
     `nodo ${p.node} (a ${f(p.distance_m * 1e3)} mm del punto)`]));
+  const ms = mesh?.midsurface;
+  if (ms) {
+    rows.push(['Superficie media', `${ms.faces.length} cara(s) de referencia · espesor `
+      + `${ms.measured ? `medido (${Math.round(ms.ray_hits * 100)} % de rayos)` : 'dado'} · ${ms.edges.length} bordes`
+      + `${ms.cache_hit ? ' · caché' : ''}`]);
+  }
+  const c = sh.coupling;
+  if (c) {
+    rows.push(['Acoplamiento lámina–sólido', `${c.solid_nodes} nodos del sólido unidos a bordes de la lámina · `
+      + `${c.solid_n_elements} elementos sólidos`]);
+  }
   return rows;
 }
 
@@ -386,7 +399,7 @@ export function SummaryRows({ header }) {
         ...meshNgRows(s.mesh),
       ];
     })() : []),
-    ...shellRows(s.shell),
+    ...shellRows(s.shell, s.mesh),
     ...(s.mesh?.morph ? [
       ['Morphing', `${s.mesh.morph.amounts_m.map(a => `${fmt(a * 1e3)} mm`).join(' · ')} → volumen `
         + `${s.mesh.morph.volume_change >= 0 ? '+' : ''}${fmt(100 * s.mesh.morph.volume_change)} %, `

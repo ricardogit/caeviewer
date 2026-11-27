@@ -54,8 +54,11 @@ class RunData:
         return bool(self.dynamic and self.dynamic['kind'] == 'modes')
 
     def volume_m3(self) -> float:
-        if self.elements.ndim == 2 and self.elements.shape[1] == 3:       # shell (FASE 11.7): area × gauge
-            t = (self.summary.get('shell') or {}).get('thickness_m')
+        sh = self.summary.get('shell') or {}
+        if sh.get('volume_m3') is not None:                                 # shells (+ coupled solids), FASE 11.7
+            return float(sh['volume_m3'])
+        if self.elements.ndim == 2 and self.elements.shape[1] == 3:
+            t = sh.get('thickness_m')
             return float(tri_areas(self.nodes, self.elements).sum() * t) if t else 0.0
         return float(np.sum(tet_volumes(self.nodes, self.elements)))
 

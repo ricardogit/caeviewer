@@ -1524,7 +1524,7 @@ malla, el límite por espesor, el ROM POD, la topología, Monte Carlo, la simili
   **espesor como parámetro** (gauge) — chapa, plásticos, fundición fina; acople lámina–sólido por RBE / tie.
 - Hexaedros: no prioritario (T10 + adaptatividad cubren la precisión); revisar si llegan casos de contacto o
   plasticidad que lo pidan.
-- **Estado (2026-11-26)**: malla hecha; láminas MITC3 hechas (ver abajo). Eliminación de slivers propia (intercambios 2-3,
+- **Estado (2026-11-26)**: hecho (malla, láminas MITC3, superficie media y acoplamiento lámina–sólido; ver abajo). Eliminación de slivers propia (intercambios 2-3,
   retirada de aristas con anillos de 3 a 7 tets, recolocación de nodos interiores, aceptados solo si sube el diedro
   mínimo local): tets < 5° en las piezas de ejemplo 1291 → 680 (Cuerpo 418 → 178, impelente y árbol → 0), sin tocar el
   contorno; lo que queda descansa sobre triángulos aguja de caras CAD más estrechas que el elemento, que se listan
@@ -1537,9 +1537,14 @@ malla, el límite por espesor, el ROM POD, la topología, Monte Carlo, la simili
   grafo con el espesor como parámetro (aparece en la exploración); apoyos de lámina (empotrado, articulado, simetría,
   diafragma), fuerza en un borde o en un punto, presión, gravedad. Hito `validate_shells.py`: patch tests exactos,
   placa de Kirchhoff −0,11 % (apoyada) / −0,25 % (empotrada) a 64 × 64 sin bloqueo, Scordelis–Lo 0,989 a 32 × 32,
-  cilindro pellizcado 0,996 a 64 × 64, estudio del grafo por la cola = local bit a bit. Pendiente: MITC6, superficie
-  media de piezas CAD de pared delgada, acoplamiento lámina–sólido (RBE / tie), láminas en ensamblajes, dinámica y
-  exportación.
+  cilindro pellizcado 0,996 a 64 × 64, estudio del grafo por la cola = local bit a bit.
+- **Superficie media y acoplamiento lámina–sólido (2026-11-26)**: en una geometría CAD se eligen las caras de un lado
+  de la pared; la lámina se coloca a medio espesor con el espesor medido por rayos (o dado), en caché. Los demás sólidos
+  del ensamblaje se mallan con tetraedros y se unen automáticamente a los bordes de la lámina que los tocan (enlace
+  rígido por nodo interpolado a lo largo del borde). Hito: placa CAD en voladizo +0,01 % frente a T10, tubo con presión
+  interior −0,89 % / +0,76 % frente a la membrana, patch test de la interfaz exacto, bloque T10 + chapa como lámina
+  −0,19 % frente a la pieza entera en T10. **FASE 11.7 cerrada.** Pendiente (fuera de 11.7): MITC6, uniones en T entre
+  láminas, láminas en dinámica y exportación, láminas no lineales / compuestas.
 
 ### 11.8 Modelos sustitutos con aprendizaje (`app/design/services/learn/`)
 
