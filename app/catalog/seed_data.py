@@ -151,11 +151,15 @@ CATALOG = [
         'slug': 'openfoam', 'name': 'OpenFOAM', 'category': 'open_source', 'icon': 'air',
         'license': 'GPL-3.0', 'url': 'https://openfoam.org',
         'description': 'Toolbox CFD de volúmenes finitos (no FEM): flujo incompresible/compresible, '
-                       'turbulencia, transferencia de calor y multifase.',
-        'integration_level': 'reference', 'availability': 'available', 'availability_note': None,
+                       'turbulencia, transferencia de calor y multifase. Contraste del módulo de transporte propio: '
+                       'Resultados → «Contrastar con OpenFOAM» resuelve el mismo transporte con scalarTransportFoam '
+                       'en el worker y compara las concentraciones.',
+        'integration_level': 'integrated', 'availability': 'available',
+        'availability_note': 'Contraste: transporte de especies con velocidad uniforme',
         'capabilities': {'analysis': ['cfd', 'thermal', 'transient', 'multiphysics'], 'method': ['fvm'],
-                         'deployment': ['desktop', 'hpc', 'cloud']},
-        'sort_order': 200,
+                         'deployment': ['desktop', 'hpc', 'cloud'],
+                         'formats': {'in': ['polyMesh'], 'out': ['volScalarField']}},
+        'launch': {'mode': 'design'}, 'sort_order': 200,
     },
     {
         'slug': 'su2', 'name': 'SU2', 'category': 'open_source', 'icon': 'flight',

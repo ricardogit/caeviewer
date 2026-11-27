@@ -384,13 +384,16 @@ def run_report(run_id):
 
 def _external_contrast(run_id, solver: str):
     """FASE 11.11 / 10.8: solve a kernel run's model again with an external solver → 202 {run_id, job_id}; the new
-    run (purpose ``ccx`` | ``mf6``, parent = this run) holds that solver's fields and the contrast with the kernel."""
+    run (purpose ``ccx`` | ``mf6`` | ``foam``, parent = this run) holds that solver's fields and the contrast."""
     from app.design.models.simulation import SimulationRun
     from app.jobs import enqueue
     if solver == 'calculix':
         from app.design.services.ccx import service as svc
         from app.design.services.fem.export_deck import ExportError
         errors, purpose, kind, name = (ExportError, svc.CCXError), 'ccx', 'ccx.solve', 'CalculiX'
+    elif solver == 'openfoam':
+        from app.design.services.foam import service as svc
+        errors, purpose, kind, name = (svc.FoamError, ValueError), 'foam', 'foam.solve', 'OpenFOAM'
     else:
         from app.design.services.mf6 import service as svc
         errors, purpose, kind, name = (svc.MF6Error, ValueError), 'mf6', 'mf6.solve', 'MODFLOW 6'
@@ -434,6 +437,18 @@ def calculix_contrast(run_id):
 def modflow_contrast(run_id):
     """FASE 10.8: contrast of a groundwater run with MODFLOW 6 (job ``mf6.solve``); body {settings: {cells, refine}}."""
     return _external_contrast(run_id, 'modflow')
+
+
+@bp.route('/<string:run_id>/openfoam', methods=['POST'])
+def openfoam_contrast(run_id):
+    """FASE 10.8: contrast of a species-transport run with OpenFOAM scalarTransportFoam (job ``foam.solve``)."""
+    return _external_contrast(run_id, 'openfoam')
+
+
+@bp.route('/openfoam/status', methods=['GET'])
+def openfoam_status():
+    from app.design.services.foam import service as foam
+    return jsonify(foam.available())
 
 
 @bp.route('/calculix/status', methods=['GET'])

@@ -166,6 +166,13 @@ def mf6_solve(ctx, payload):
     return solve(payload['run_id'], progress=lambda p, m: ctx.progress(p, m, force=True))
 
 
+@handler('foam.solve', queue='solve')
+def foam_solve(ctx, payload):
+    """FASE 10.8: OpenFOAM scalarTransportFoam contrast of a species-transport kernel run (local or Docker)."""
+    from app.design.services.foam.service import solve
+    return solve(payload['run_id'], progress=lambda p, m: ctx.progress(p, m, force=True))
+
+
 @handler('twin.deviation', queue='solve')
 def twin_deviation(ctx, payload):
     """FASE 11.6: align a scan with the nominal study mesh and measure the deviation per face (may mesh CAD)."""

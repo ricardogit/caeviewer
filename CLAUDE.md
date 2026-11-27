@@ -1053,6 +1053,44 @@ positive pushes inward), `gravity` (uses material rho). Solid elements have tran
   688 cells, |Δh| max 4.3e-3 / RMS 1.3e-3 of the range, CalculiX on a Darcy run and MODFLOW on a structural run → 422.
   Tests `tests/test_mf6.py`, `CalculixTools.test.jsx`. Not done: DISV / DISU (non-prismatic domains), unconfined layers,
   time-varying conditions, MT3D / GWT transport.
+- **OpenFOAM contrast** (FASE 10.8, `app/design/services/foam/`): `POST /api/design/solver/<run>/openfoam` on a done
+  species-transport run → SimulationRun `purpose='foam'` + job `foam.solve` (queue solve), same `_external_contrast`
+  route helper (422 `openfoam_unsupported`). `case.py` (DB-free): `poly_mesh` = the study tets (corners; T10 mids
+  dropped) as an OpenFOAM polyMesh (tets oriented positively, faces outward of the owner, internal faces sorted by
+  (owner, neighbour), boundary triangles grouped per face set used by a condition, rest `walls`); one case per species:
+  uniform U (velocity from a run → CaseError: a cell-averaged nodal field is not discretely solenoidal),
+  `concentration` → fixedValue, `species_flux` → fixedGradient q/D (refused on faces the flow crosses: FV adds φc
+  there, the kernel's natural term does not), free → zeroGradient, `species_source` / `point_source` → fvOptions
+  semiImplicitSource (specific / absolute, selectionMode points), **decay → `scalarCodedSource` `eqn -= fvm::Sp(λ, T)`**
+  (ESI's semiImplicitSource adds fvm::SuSp(Sp, T) on the right-hand side: a sink is lagged explicitly → a steady closed
+  box was singular, PBiCGStab NaN; coded sources compile with wmake ~10 s and are refused as root → the Docker
+  command copies the case to an unprivileged user's home, `su - foam`, copies back); exchange, reactions between
+  species, porous media, histories, CN / theta, dt_growth → CaseError. Schemes: linearUpwind grad(T), laplacian
+  Gauss linear corrected, **gradients leastSquares** (Gauss linear: 1.4e-2 on a linear profile; leastSquares 1e-12),
+  **GAMG / GaussSeidel** (PBiCGStab / DILU broke down to NaN on a 48K-cell box at any tolerance); steady =
+  steadyState pseudo-iterations (relTol 0.05, `residualControl` T 1e-10, ≤ `STEADY_MAX_ITER` 2000; one step with 60
+  non-orthogonal correctors took 235 s on 48K cells), transient = backward (BDF2) | Euler, Δt = t_end / n_steps, 3
+  correctors, written at the kernel's output steps. `to_nodes` = per-node least-squares linear fit of the surrounding
+  cell centres (2-ring where rank-deficient; exact for linear fields), mids = edge mean. `service.py`: `command()`
+  `FOAM_COMMAND` → `scalarTransportFoam -case` on PATH → Docker `FOAM_DOCKER_IMAGE` (opencfd/openfoam-default:2406,
+  `available()` checks the image is pulled), `FOAM_TIMEOUT_S`, `FOAM_KEEP_WORKDIR`; `build_result` → the kernel's
+  transport result dict (fields `c<s>` (+ series), `dc<s>` = OpenFOAM − kernel), summary `openfoam` {version, wall_s,
+  cells, scheme, dt, cases [wall_s, steady_iterations, steady_converged, linear_iterations]} (not converged → warning,
+  converged false) + `contrast` {kind transport, species [max_abs_dc, rel_max, rel_rms at the cell centroids (kernel
+  by its shape functions), mass_kernel (exact ∫ of its T10 field) / mass_foam (Σ cV), rel_mass, transient mass ratios
+  vs each code's own initial mass, cells within `SOURCE_EXCLUSION` 3 mean edges of a point source left out, probes
+  (nodal fields at the point, max |Δc| along the curve)]}. UI: Results button `solverFor` transport → OpenFOAM, rows
+  `foamRows`; catalog card `openfoam` → integrated. **Not in the worker image** (the worker needs Docker or OpenFOAM
+  on PATH). Hito `python validate_openfoam.py [--no-server] [--quick]` (~3 min): linear profile kernel 2e-15 /
+  OpenFOAM 3.5e-11; advection–diffusion–decay vs the exponential (20 / 40 elements) kernel 5.2e-5 → 1.3e-5, OpenFOAM
+  4.3e-4 → 1.2e-4 (order 1.8), kernel ↔ OpenFOAM 5.3e-4 → 1.6e-4, mass −4.2e-4 → −6.1e-5; volume source parabola
+  OpenFOAM 1.0e-3 → 1.8e-4 (order 2.5); closed box point source + decay λ∫c dV = q to 1e-12 in both, field away from
+  the source 1.4e-2 → 9.0e-3; Ogata–Banks (BDF2 both) kernel ↔ OpenFOAM 2.1e-3 → 1.2e-3, probe 0.8680 / 0.8681
+  (analytic 0.8679); Gaussian pulse with decay m(T)/m(0) vs e^(−λT) +1.7e-5 in both; refusals; server: channel tracer
+  (uniform v, decay, BDF2, probes) through the queue 806 cells 14 s, |Δc| 2.0e-3 / RMS 6.2e-4 of the range, mass
+  −1.8e-5, MODFLOW on a transport run and OpenFOAM on a structural run → 422. Tests `tests/test_foam.py`,
+  `CalculixTools.test.jsx`. Not done: velocity from a fluid run (needs a conservative face flux), interFoam / pimpleFoam
+  flow contrast, exchange / reactions / porous transport.
 - **Shallow water 2-D** (FASE 10.3, `fem/shallow_water.py` + `fem/sw_run.py`): depth-averaged equations on the Mapa
   mode triangle mesh (GEOMETRY `domain_2d`), cell-centred finite volumes, unknowns (H, Hu, Hv) per triangle. HLL flux
   (HLLC-style tangential upwinding), MUSCL on (η, u, v) with LSQ gradients (boundary ghosts weighted 1e-3: exact for

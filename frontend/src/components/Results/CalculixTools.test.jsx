@@ -3,7 +3,7 @@ import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react';
 import axios from 'axios';
-import CalculixButton, { calculixRows, modflowRows, solverFor } from './CalculixTools';
+import CalculixButton, { calculixRows, modflowRows, foamRows, solverFor } from './CalculixTools';
 import useResultsStore from '../../stores/resultsStore';
 
 vi.mock('axios');
@@ -84,5 +84,33 @@ describe('CalculiX contrast (FASE 11.11)', () => {
     expect(setAgainst).not.toHaveBeenCalled();
     rerender(<CalculixButton run={{ run_id: 'm1', status: 'done', purpose: 'mf6', parent_run_id: 'k2' }} />);
     expect(screen.queryByTestId('ccx-compare')).toBeNull();
+  });
+
+  it('OpenFOAM: rows per species, transport runs launch /openfoam, the foam run shows no button', async () => {
+    const rows = foamRows({ openfoam: { version: '2406', solver: 'scalarTransportFoam', wall_s: 13.3, cells: 806,
+      scheme: 'backward', dt: 0.5, cases: [{ steady_iterations: null }] },
+    contrast: { kind: 'transport', species: [{ species: 'Trazador', unit: 'mg/L', max_abs_dc: 0.002, rel_max: 0.002,
+      rel_rms: 6.2e-4, rel_mass: -1.8e-5, excluded_near_sources: 0,
+      probes: [{ label: 'x300', c_kernel: 0.94021, c_foam: 0.94153, max_abs_dc_curve: 0.0015 }] }] } });
+    expect(rows[0][1]).toBe('OpenFOAM 2406 scalarTransportFoam · 13.3 s · 806 celdas · backward Δt 0.500 s');
+    expect(rows[1][0]).toBe('Contraste Trazador');
+    expect(rows[1][1]).toContain('0.200 % del rango');
+    expect(rows[2][0]).toBe('Sonda x300');
+    expect(rows[2][1]).toMatch(/^c 0\.9402[01] \(kernel\) \/ 0\.9415[23] \(OpenFOAM\)/);
+    expect(foamRows({ modflow: {} })).toEqual([]);
+    expect(solverFor({ physics: ['transport'] })).toBe('openfoam');
+    const open = vi.fn();
+    const setAgainst = vi.fn();
+    useResultsStore.setState({ open, setAgainst, listRuns: vi.fn() });
+    axios.post.mockResolvedValue({ data: { run_id: 'f1' } });
+    axios.get.mockResolvedValue({ data: { status: 'done' } });
+    const { rerender } = render(<CalculixButton run={{ run_id: 't1', status: 'done', purpose: 'run', physics: ['transport'] }} />);
+    expect(screen.getByTestId('ccx-btn').textContent).toBe('Contrastar con OpenFOAM');
+    fireEvent.click(screen.getByTestId('ccx-btn'));
+    await waitFor(() => expect(open).toHaveBeenCalledWith('f1'));
+    expect(axios.post).toHaveBeenCalledWith('/api/design/solver/t1/openfoam');
+    expect(setAgainst).not.toHaveBeenCalled();
+    rerender(<CalculixButton run={{ run_id: 'f1', status: 'done', purpose: 'foam', parent_run_id: 't1' }} />);
+    expect(screen.queryByTestId('ccx-btn')).toBeNull();
   });
 });

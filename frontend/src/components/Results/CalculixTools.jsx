@@ -1,10 +1,11 @@
 /**
  * CalculixTools — contrast of a kernel run with an external solver on the worker: CalculiX (FASE 11.11, structural
- * static / modal: job ccx.solve) or MODFLOW 6 (FASE 10.8, groundwater / Darcy: job mf6.solve).
+ * static / modal: job ccx.solve), MODFLOW 6 (FASE 10.8, groundwater / Darcy: job mf6.solve) or OpenFOAM
+ * scalarTransportFoam (FASE 10.8, species transport with uniform velocity: job foam.solve).
  *
  * On a normal run: «Contrastar con CalculiX | MODFLOW 6» → POST /solver/<run>/calculix | modflow, waits for the
  * external run and opens it compared with the kernel run (same mesh → node by node). On an external run: «Comparar con
- * el kernel». `calculixRows(summary)` / `modflowRows(summary)` = the Results summary rows.
+ * el kernel». `calculixRows` / `modflowRows` / `foamRows` (summary) = the Results summary rows.
  */
 import React, { useState } from 'react';
 import axios from 'axios';
@@ -50,14 +51,38 @@ export function modflowRows(s) {
   return rows;
 }
 
+export function foamRows(s) {
+  if (!s?.openfoam) return [];
+  const o = s.openfoam;
+  const cases = Array.isArray(o.cases) ? o.cases : [];
+  const its = cases.map((c) => c.steady_iterations).filter((x) => x != null);
+  const rows = [['Solver externo', `OpenFOAM ${o.version || ''} ${o.solver} · ${f(o.wall_s)} s · ${o.cells} celdas · `
+    + `${o.scheme}${o.dt ? ` Δt ${f(o.dt)} s` : ''}${its.length ? ` · ${its.join(' / ')} iteraciones` : ''}`]];
+  const k = s.contrast;
+  if (k?.kind === 'transport') {
+    (k.species || []).forEach((sp) => {
+      rows.push([`Contraste ${sp.species}`, `|Δc| máx ${f(sp.max_abs_dc)} ${sp.unit} (${f(sp.rel_max * 100)} % del `
+        + `rango) · RMS ${f(sp.rel_rms * 100)} %`
+        + (sp.rel_mass != null ? ` · masa ${f(sp.rel_mass * 100)} %` : '')
+        + (sp.excluded_near_sources ? ` · ${sp.excluded_near_sources} celdas junto a fuentes excluidas` : '')]);
+      (sp.probes || []).forEach((p) => rows.push([`Sonda ${p.label || ''}`, `c ${f(p.c_kernel, 5)} (kernel) / `
+        + `${f(p.c_foam, 5)} (OpenFOAM)`
+        + (p.max_abs_dc_curve != null ? ` · máx |Δc| en la curva ${f(p.max_abs_dc_curve)}` : '')]));
+    });
+  }
+  return rows;
+}
+
 const SOLVERS = {
   calculix: { path: 'calculix', label: 'CalculiX', tip: 'Resuelve el mismo modelo con CalculiX (mismo mazo que «Exportar») y lo compara nodo a nodo' },
   modflow: { path: 'modflow', label: 'MODFLOW 6', tip: 'Resuelve el mismo acuífero con MODFLOW 6 (rejilla estructurada sobre la caja del estudio) y compara las cargas' },
+  openfoam: { path: 'openfoam', label: 'OpenFOAM', tip: 'Resuelve el mismo transporte con OpenFOAM scalarTransportFoam (volúmenes finitos sobre los tetraedros del estudio) y compara las concentraciones' },
 };
 
 export function solverFor(run) {
   const ph = run?.physics || [];
   if (ph.includes('darcy')) return 'modflow';
+  if (ph.includes('transport')) return 'openfoam';
   if (!ph.length || ph.every((p) => p === 'structural')) return 'calculix';
   return null;
 }
@@ -68,7 +93,7 @@ export default function CalculixButton({ run }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
   if (!run || run.status !== 'done') return null;
-  if (run.purpose === 'mf6') return null;                // its field «MODFLOW − kernel» is the comparison
+  if (run.purpose === 'mf6' || run.purpose === 'foam') return null;   // their «… − kernel» field is the comparison
   if (run.purpose === 'ccx') {
     return run.parent_run_id ? (
       <Button size="small" variant="outlined" startIcon={<Science />} sx={{ fontSize: 10, py: 0.25 }}

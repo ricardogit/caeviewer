@@ -1339,7 +1339,7 @@ Estrategia por escala:
   GWT / MT3D-USGS. Plantilla de entrada generada desde el grafo, job en la cola (worker Docker), lectura de
   resultados a campos del visor, entrada en `solver_catalog`. Sirven para contrastar el módulo propio en los hitos.
 
-**Estado (2026-11-27): MODFLOW 6 hecho** (el resto pendiente). `app/design/services/mf6/`: Resultados → «Contrastar con
+**Estado (2026-11-27): MODFLOW 6 y OpenFOAM (transporte) hechos** (el resto pendiente). `app/design/services/mf6/`: Resultados → «Contrastar con
 MODFLOW 6» (o `POST /api/design/solver/<run>/modflow`) vuelve a resolver un run de flujo subterráneo (10.6) en el worker
 (job `mf6.solve`; mf6 local, `MF6_COMMAND` o la imagen Docker `caeviewer-mf6`; la imagen de los workers trae `modflow6`
 de conda-forge). Rejilla DIS sobre la caja del estudio (las líneas de la malla estructurada), cargas impuestas y goteo
@@ -1350,8 +1350,21 @@ en los centros de celda. Solo acuíferos confinados prismáticos alineados con l
 es aproximada para la recarga en la cara), goteo RMS 1.6e-3 (máximo en la arista carga / goteo, singular), pozo puntual
 campo lejano 1.9e-3, Theis en losa kernel −0.4…−0.8 % / MODFLOW +0.5…+1.0 %; por la cola acuífero 1000 × 50 × 50 m
 con río, lago, lluvia y pozo: |Δh| máx 4.3e-3 del rango.
-Pendiente: TELEMAC-2D/3D + WAQTEL, Delft3D FM, OpenFOAM (scalarTransportFoam / interFoam), MT3D / GWT (transporte en
-acuífero), MODFLOW con DISV / DISU para dominios no prismáticos, acuíferos libres, condiciones variables en el tiempo.
+**OpenFOAM** (`app/design/services/foam/`): Resultados → «Contrastar con OpenFOAM» (`POST /api/design/solver/<run>/openfoam`,
+job `foam.solve`) vuelve a resolver un run de transporte de especies (10.1) con `scalarTransportFoam` (OpenFOAM v2406,
+imagen Docker opencfd/openfoam-default:2406 o `FOAM_COMMAND`): la malla del estudio como polyMesh (cada tetraedro una
+celda), velocidad uniforme, concentración impuesta / flujo / cara libre, fuentes en fvOptions y el decaimiento como
+sumidero implícito compilado (`scalarCodedSource`: el semiImplicitSource de ESI lo retrasa y el caso estacionario sin
+cara fija quedaba singular), gradientes por mínimos cuadrados (Gauss linear dejaba 1.4e-2 en un perfil lineal), GAMG
+(PBiCGStab daba NaN), estacionario por iteraciones con control de residuo; contraste por especie en los centroides
+(máx / RMS / masa, sondas). Hito `validate_openfoam.py`: perfil lineal exacto en ambos; advección–difusión–decaimiento
+vs la exponencial: OpenFOAM orden 1.8, kernel ↔ OpenFOAM 5.3e-4 → 1.6e-4; fuente puntual en caja cerrada λ∫c dV = q a
+1e-12 en ambos; Ogata–Banks kernel ↔ OpenFOAM 2.1e-3 → 1.2e-3; pulso con decaimiento masa e^(−λT) +1.7e-5 en ambos;
+por la cola canal con trazador 2.0e-3 del rango. Solo velocidad uniforme (la de un run no es solenoidal en celdas),
+sin intercambio / reacciones entre especies / medio poroso / históricos.
+Pendiente: TELEMAC-2D/3D + WAQTEL, Delft3D FM, OpenFOAM interFoam / velocidad de un run de fluido, MT3D / GWT
+(transporte en acuífero), MODFLOW con DISV / DISU para dominios no prismáticos, acuíferos libres, condiciones variables
+en el tiempo.
 
 ### 10.9 Orden de implementación
 

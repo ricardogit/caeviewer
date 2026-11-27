@@ -7,7 +7,7 @@ import { parsePack } from '../utils/romPack';
 
 const API = '/api/design/solver';
 const POST = '/api/design/post';
-export const FIELD_RUN_PURPOSES = ['run', 'reproduce', 'adaptive', 'compensation', 'env_rom', 'env_mc', 'ccx', 'mf6'];
+export const FIELD_RUN_PURPOSES = ['run', 'reproduce', 'adaptive', 'compensation', 'env_rom', 'env_mc', 'ccx', 'mf6', 'foam'];
 
 const useResultsStore = create((set, get) => ({
   runs: [],
