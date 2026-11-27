@@ -1610,6 +1610,19 @@ sólido no traslada apoyos y cargas a caras (hay que elegirlas en la nueva versi
   instanciable sobre otra geometría con mapeo de caras; ejecución en lote sobre varias geometrías / variantes.
 - SDK Python ligero sobre la API REST (crear estudio, lanzar, esperar, leer resultados) para usuarios avanzados.
 
+**Estado (2026-11-26): hecho.** Plantillas (`app/design/services/templates/`, tablas `study_templates` /
+`study_batches`): copia del estudio con parámetros declarados (los candidatos de la exploración, con rango) y los grupos
+de caras CAD de sus condiciones con sus firmas; al aplicarla a otra pieza cada grupo se empareja por posición relativa a
+la caja envolvente, normal, tipo de superficie, área y radio (asignación húngara; grupo ambiguo o con cambio de tipo →
+no se asigna y hay que elegir las caras, `face_map`). Lotes = un estudio + un run por variante (pieza y / o valores),
+con las comprobaciones de siempre; métricas al terminar. SDK `sdk/caeviewer.py` (solo biblioteca estándar). UI
+SolverPanel → «Plantillas». Hito `validate_templates.py`: 5 piezas de una familia (L 150…400 mm) con todas las caras en
+su sitio, piezas simétricas detectadas como ambiguas, cada variante del lote = el estudio hecho a mano bit a bit,
+alargamiento vs 1-D ≤ 2.4 %, SDK por HTTP con lote de longitudes vs Timoshenko ≤ 0.63 %.
+Pendiente: emparejado por topología (adyacencia de caras) además de geometría, plantillas de subgrafo (insertar una
+parte de una plantilla en un estudio existente), lotes que reutilizan runs con el mismo hash, elección manual de caras
+ambiguas en la UI (hoy API / SDK).
+
 ### 11.11 Adaptadores externos (contraste)
 
 - **CalculiX** como solver ejecutable desde la cola (worker Docker, conda-forge): mazo .inp de la exportación,

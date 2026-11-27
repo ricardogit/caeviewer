@@ -6,6 +6,7 @@ from app.design.models.simulation import SimulationRun
 from app.design.models.result import FieldResult
 from app.design.models.validation import ExperimentalRecord, SimExperimentCorrelation
 from app.design.models.twin import TwinScan
+from app.design.models.templates import StudyBatch, StudyTemplate
 
 __all__ = [
     'DesignGraph', 'DesignNode', 'DesignEdge',
@@ -15,4 +16,5 @@ __all__ = [
     'FieldResult',
     'ExperimentalRecord', 'SimExperimentCorrelation',
     'TwinScan',
+    'StudyTemplate', 'StudyBatch',
 ]

@@ -262,6 +262,7 @@ src/
 | `/api/design/post` | `post_routes.py` | Hot spots, run comparison, dashboard, history, HTML report (FASE 11.2) |
 | `/api/design/explore` | `explore_routes.py` | DOE, sensitivities, sizing / shape / Pareto optimization, promotion (FASE 11.3) |
 | `/api/design/frame` | `frame_routes.py` | Frames: section catalog / properties, «paso a sólido» (FASE 11.9) |
+| `/api/design/templates` | `template_routes.py` | Study templates, face mapping, batches (FASE 11.10) |
 | `/api/design/twin` | `twin_routes.py` | Scans, deviation, as-built / compensated versions, shape compensation (FASE 11.6) |
 | `/api/cae` | `cae_routes.py` | Mesh CRUD, field data, download |
 | `/api/cae` | `ai_routes.py` | AI analysis |
@@ -1606,6 +1607,55 @@ through the queue = local bit for bit, section dim as exploration parameter, top
 (the Geometry stays `pending` without the OCC worker; there is no geometry DELETE, so each run leaves one row).
 Not done: superelements in harmonic / transient, buckling / P-Δ, other interior loads on components, CAD face picking
 for interfaces in the UI, BC / LOAD transfer to faces in «paso a sólido».
+
+## Study Templates, Batches and the Python SDK (FASE 11.10)
+
+`app/design/services/templates/` + API `/api/design/templates` (`template_routes.py`), tables `study_templates` /
+`study_batches` (`app/design/models/templates.py`, migration `d4f6b8c0e2a3`).
+- **Template** (`service.create_template(graph_id, name, description, parameters)`): the study's nodes / edges with node
+  ids replaced by the creation order (`n<i>`), `parameters` = exploration candidates of the source
+  (`explore.params.candidates`, ids `n<i>:<path>`, label, units, default, optional `range`) and, for CAD studies
+  (`kind 'cad'`: a GEOMETRY with `geometry_id`), the **slots** = every list of persistent face ids in a node's properties
+  (`find_slots`: keys `entity_ids`, `entity_ids_b`, `*_entity_ids`, `*_face_ids`, `*_anchor_ids`, nested lists too —
+  morph handles / constraints, as-built datums, connector sides) with the source faces' signatures; `meta.source_bbox`.
+- **Face mapping** (`facematch.py`, DB-free): cost per (source, target) face = 4·|Δ centroid| in **bbox-normalised**
+  coordinates + 2·angle(normals)/π (0.5 when only one is planar) + 3·(type differs) + 0.5·|ln area ratio| + 0.5·|ln radius
+  ratio| (area / radius relative to the bbox diagonal: a scaled part costs nothing); per slot a Hungarian assignment of
+  its k faces; accepted when the worst pair ≤ `MAX_COST` 2.5 (a type change alone is 3: a hole never maps onto a plane)
+  and no other face is within `AMBIGUITY` 0.15 (two holes symmetric about the source hole → `ambiguous`). A requirement
+  on the absolute cost only (e^(−cost) ≥ 0.35) rejected a hole that moved from 50 % to 33 % of the length although it
+  was the only cylinder: do not go back. `confidence` = e^(−cost/2) of the worst pair.
+- **Instantiate** (`instantiate(t, geometry_id, values, name, face_map)`, `POST /<t>/instantiate` 201 | 422 with
+  `match`): new study (version 1 of its own tree, `meta.template`), GEOMETRY pointed at the target (scans dropped), slots
+  rewritten, `values` written through `explore.params.overrides_for` (checked against the template range and the input
+  schema, mode save). An unmapped slot → `TemplateError` with the report, nothing created, unless `face_map` {slot id:
+  [entity ids of the new part]}. `POST /<t>/match {geometry_id}` = the report alone. Parametric templates: copy + values.
+- **Batch** (`run_batch`, `POST /<t>/batch {name, items [{label, geometry_id?, values?, face_map?}], launch}` ≤ 50):
+  instantiate + the plain run (`_launch` = `prepare_spec` + `_create_and_enqueue`: schema, compatibility matrix, tier)
+  per variant; a variant that cannot be built is recorded (`mapping_failed` | `invalid` | `rejected` + error) and the
+  others run. `GET /batches/<id>` (`refresh`) follows the runs and stores their metrics (`explore.evaluators.
+  metrics_from_rd`: max |u|, σvM, mass, safety factor, f1, wall time). `GET /`, `GET|DELETE /<t>`, `GET /batches`.
+- `samples.py` (tests / hito only): Gmsh plates with holes registered as **ready** geometries without pythonOCC
+  (signatures from Gmsh: outward plane normals by `isInside`, cylinder radii by curvature; BREP under
+  `DATA_DIR/geometry/samples/`).
+- **SDK** `sdk/caeviewer.py` (standard library only; numpy for `Run.surface()`): `Client(base_url)` (`login`,
+  `get/post/put/delete` for any route), `Study` (`add(node_type, label, **props)`, `connect`, `update`, `validate`,
+  `preflight`, `run`, `runs`, `new_version`, `dashboard`, `save_as_template`, `delete`), `Run` (`wait` → `RunFailed`,
+  `summary`, `results`, `hotspots`, `compare`, `surface` = the binpack decoded, `report`, `reproduce`), `Template`
+  (`match`, `instantiate`, `batch`), `Batch` (`wait`, `table`); API errors → `APIError(status, message, body)`.
+- UI: SolverPanel → «Plantillas» (`Solver/TemplatesPanel.jsx`, `stores/templateStore.js`: save the active study with
+  parameters, template chips, variants table — ready geometries, values in display units —, «Comprobar caras» per
+  geometry, «Lanzar lote», batch table with states / metrics / open the study). Tests `tests/test_templates.py`,
+  `TemplatesPanel.test.jsx`.
+- Hito `python validate_templates.py [--server …] [--keep]` (~1 min, worker needed): 5 plates (L 150…400 mm, hole
+  Ø 8…30 moved, other face order): clamped / loaded end, hole and top face all mapped (min confidence 43 %), symmetric
+  holes → ambiguous, no hole → 4 %; CAD batch through the queue: 4 variants = studies built by hand on each part **bit
+  for bit** (input, mesh and result hashes), elongation vs F/E ∫dx/A(x) +0.4…+2.4 % (clamp), mass ρV ≤ 0.14 %, the
+  symmetric part `mapping_failed` while the others run, face_map → 201, value outside the template range → 422; SDK over
+  HTTP (app served in process): beam study → run → wait −0.57 % vs Timoshenko, hot spots + surface pack, template with
+  the length → batch of 3 lengths −0.63 / −0.57 / −0.53 %, APIError 422. Sample geometries are deleted afterwards.
+- Not done: topological matching (face adjacency), inserting part of a template into an existing study, reusing runs
+  with the same hash in a batch, picking ambiguous faces in the UI (API / SDK `face_map` only).
 
 ## Unified Input Validation (FASE 11.15)
 

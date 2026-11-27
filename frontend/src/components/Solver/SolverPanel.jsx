@@ -26,6 +26,7 @@ import ValidationPanel from '../Validation/ValidationPanel';
 import EnvScenarioPanel from './EnvScenarioPanel';
 import ExplorePanel from './ExplorePanel';
 import LearnPanel from './LearnPanel';
+import TemplatesPanel from './TemplatesPanel';
 import TwinPanel from './TwinPanel';
 import useResultsStore from '../../stores/resultsStore';
 
@@ -152,6 +153,9 @@ export default function SolverPanel({ onClose }) {
           <ToggleButton value="learn" sx={{ fontSize: 11 }}>
             Aprendizaje
           </ToggleButton>
+          <ToggleButton value="templates" sx={{ fontSize: 11 }}>
+            Plantillas
+          </ToggleButton>
           <ToggleButton value="validation" sx={{ fontSize: 11 }}>
             Validación
           </ToggleButton>
@@ -173,6 +177,7 @@ export default function SolverPanel({ onClose }) {
         {mode === 'uncertainty' && <UncertaintyPanel graphId={activeGraphId} />}
         {mode === 'explore' && <ExplorePanel graphId={activeGraphId} />}
         {mode === 'learn' && <LearnPanel graphId={activeGraphId} />}
+        {mode === 'templates' && <TemplatesPanel graphId={activeGraphId} />}
         {mode === 'validation' && <ValidationPanel graphId={activeGraphId} />}
         {mode === 'twin' && <TwinPanel graphId={activeGraphId} />}
         {mode === 'env' && activeGraphId && <EnvScenarioPanel graphId={activeGraphId} />}
