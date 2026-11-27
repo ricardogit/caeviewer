@@ -56,6 +56,10 @@ class SimulationRun(BaseModel):
     parent = db.relationship('SimulationRun', remote_side='SimulationRun.id',
                              backref='children')
 
+    def _porous_transport(self) -> bool:
+        mat = (self.solver_config or {}).get('material') or {}
+        return mat.get('type') == 'scalar_transport' and bool(mat.get('porous'))
+
     def to_history_dict(self) -> dict:
         s = self.summary or {}
         return {
@@ -66,6 +70,7 @@ class SimulationRun(BaseModel):
             'status': self.status,
             'tier': self.tier,
             'physics': self.physics or [],
+            'porous_transport': self._porous_transport(),
             'created_at': self.created_at.isoformat() if self.created_at else None,
             'wall_time_s': self.wall_time,
             'converged': self.converged,

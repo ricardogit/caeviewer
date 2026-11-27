@@ -1052,7 +1052,41 @@ positive pushes inward), `gravity` (uses material rho). Solid elements have tran
   +0.5…+1.0 %; non-prismatic domain refused; server: graph aquifer 1000 × 50 × 50 m (river, lake, recharge, well) →
   688 cells, |Δh| max 4.3e-3 / RMS 1.3e-3 of the range, CalculiX on a Darcy run and MODFLOW on a structural run → 422.
   Tests `tests/test_mf6.py`, `CalculixTools.test.jsx`. Not done: DISV / DISU (non-prismatic domains), unconfined layers,
-  time-varying conditions, MT3D / GWT transport.
+  time-varying conditions (transport: GWT below).
+- **MODFLOW 6 GWT** (FASE 10.8, `app/design/services/mf6/gwt.py`, DB-free): the same `POST /<run>/modflow` on a done
+  **aquifer transport** run (material `scalar_transport` + `porous`, velocity `{run_id}` of a steady Darcy run) → one
+  simulation with the Darcy run's flow model (`model.build`) + one GWT model per species (GWF6-GWT6 exchanges: MODFLOW
+  computes its own flow). ADV `TVD`; DSP diffc = D, alh = alv = α_L, ath1 = ath2 = atv = α_T (XT3D: 11 s without it, 1.6e-5
+  apart); MST porosity (the transport's, else the Darcy run's — filled before `TransportModel`), FIRST_ORDER_DECAY on both
+  phases, R → SORPTION LINEAR with bulk density 1, K_d = (R − 1) n_e. Concentration BC on a face → the inflow
+  concentration of that face's GHB rows (AUXILIARY `conc<s>` + SSM): a **flux-type** inlet (the kernel fixes c on the face;
+  the two analytic solutions differ by 4e-2 at α_L/L 0.01); settings `inlet: 'fixed'` (or a face without GHB rows) → CNC
+  in the face's cells (½ cell inside, order 1). `point_source` / `species_source` → SRC; recharge / injection wells,
+  `species_flux`, `exchange`, reactions between species, histories, dt_growth, nodal initial arrays, uniform velocity →
+  ModelError (422 `modflow_unsupported`). TDIS t_end / n_steps (backward Euler: run the kernel with scheme `be` for a strict
+  contrast); IMS BICGSTAB with the closure **scaled by the problem's concentrations** (BC values, initial maximum,
+  sources·T/(n_e V)), relative rclose 1e-8: absolute 1e-12 on c ~ 50 hit the caps every step (560 s → 36 s on 13K cells ×
+  120 steps). `service.build_gwt_result` → the kernel's transport result dict: `c<s>` series (+ t = 0 from the initial
+  field) by trilinear interpolation, `dc<s>` = MODFLOW − kernel; summary `modflow` {model gwt, cells, grid, dt, advection,
+  porosity, α, inlet, n_cnc, n_src, notes, budget_discrepancy_pct of gwt0} + `contrast` {kind transport, species [max_abs_dc,
+  rel_max, rel_rms at the cell centres, mass_kernel (n_e R × exact ∫ of the T10 field, `kernel_integral`) / mass_mf6 (n_e R
+  Σ c V), rel_mass, mass ratios vs each code's own initial mass, cells within `WELL_EXCLUSION` cells of a point source or
+  well left out (`excluded_near_points`), probes]}. **Settings** of the POST ({cells, refine, inlet}) are read from the
+  contrast run's `solver_config.external.modflow` (before they were read from the kernel run's spec: never applied) and
+  enter its hash (`run_hash(parent, settings)`). `grid_lines` fallback for non-tensor meshes: per axis between extent / h
+  and 4 extent / h cells (one per distinct corner coordinate gave 617K cells for an unstructured 1.9K-tet beam). Run list
+  `porous_transport` → UI `solverFor` 'gwt' («Contrastar con MODFLOW 6 GWT»; other transport → OpenFOAM), `modflowRows`
+  (GWT header, «Entrada de concentración», per-species rows shared with `foamRows`). Hito `python validate_mf6_gwt.py
+  [--no-server] [--server-only] [--quick]` (~4 min): column with water entering at c = 1 (BE 2000 steps, 100 / 200 cells)
+  MODFLOW vs flux-type Ogata–Banks 2.6e-3 → 1.6e-3, kernel vs fixed-type 1.6e-3, code difference − analytic difference
+  1.9e-3 → 5.6e-4; CNC inlet kernel ↔ MODFLOW 7.5e-2 → 3.3e-2 → 1.4e-2 (order 1.2); Gaussian pulse R 2 + decay (0.2 m
+  section: MODFLOW has one cell across it) kernel ↔ MODFLOW 1.1e-2 → 2.0e-3, mass / e^(−λT) +4.8e-5 in both; 2-D
+  point-source plume RMS 1.0e-2 → 4.9e-3 (max 8.7e-2 next to the excluded cells), injected mass MODFLOW 2e-7, kernel 8e-5;
+  refusals; server: Darcy study 200 × 20 × 10 m with a pumping well → nitrate (R 1.5, decay 0.01/d, 60 d) on its velocity
+  → GWT 13.4K cells 36 s, |Δc| 3.1e-2 / RMS 1.4e-2 of the range, mass −3.8e-2 (inflow inlet; 1.8e-2 / +2.2e-2 with CNC),
+  OpenFOAM on that run and MODFLOW on a uniform-velocity transport → 422. Tests `tests/test_mf6.py`,
+  `CalculixTools.test.jsx`. Not done: reactions between species (GWT has no chain decay), unconfined / DISV flow under
+  GWT, sorption isotherms other than linear.
 - **OpenFOAM contrast** (FASE 10.8, `app/design/services/foam/`): `POST /api/design/solver/<run>/openfoam` on a done
   species-transport run → SimulationRun `purpose='foam'` + job `foam.solve` (queue solve), same `_external_contrast`
   route helper (422 `openfoam_unsupported`). `case.py` (DB-free): `poly_mesh` = the study tets (corners; T10 mids

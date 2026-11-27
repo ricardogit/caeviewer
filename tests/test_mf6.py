@@ -127,3 +127,101 @@ def test_linear_head_is_exact_in_both_codes(tmp_path):
     x = mesh.nodes[:, 0]
     away = (np.abs(x - 20) > 5) & (np.abs(x - 40) > 5)
     assert 'dh' in out['extra_fields'] and np.abs(out['extra_fields']['dh'][away]).max() < 1e-6
+
+
+# ── GWT (aquifer transport) ──────────────────────────────────────────────────────────────────────────────────────
+def _tspec(m, **kw):
+    s = {'mesh_source': 'inline', 'nodes': m.nodes.tolist(), 'elements': m.elements.tolist(),
+         'face_sets': {k: np.asarray(v).tolist() for k, v in m.face_sets.items()}, 'physics': ['transport'],
+         'material': {'type': 'scalar_transport', 'velocity': {'run_id': 'r'},
+                      'porous': {'porosity': 0.3, 'alpha_L': 2.0, 'alpha_T': 0.2},
+                      'species': [{'name': 'A', 'D': 1e-9, 'decay': 1e-7, 'retardation': 2.0},
+                                  {'name': 'B', 'D': 1e-9}]},
+         'bcs': [{'face_set': 'x0', 'concentration': 5.0, 'species': 'A'}],
+         'loads': [{'point_source': {'point': [30.0, 5.0, 5.0], 'rate': 1e-6}, 'species': 'B'}],
+         'time': {'t_end': 1e6, 'n_steps': 20, 'scheme': 'be', 'n_output': 4}}
+    s.update(kw)
+    return s
+
+
+def test_gwt_model_files_follow_the_transport_study():
+    from app.design.services.mf6 import gwt
+    m = _mesh()
+    model = gwt.build(m, _spec(m), _tspec(m))
+    f = model['files']
+    assert 'gwt6 gwt0.nam gwt0' in f['mfsim.nam'] and 'GWF6-GWT6 gwf_gwt1.exg gwf gwt1' in f['mfsim.nam']
+    assert 'ims6 gwt.ims gwt0 gwt1' in f['mfsim.nam']
+    assert 'AUXILIARY conc0 conc1' in f['gwf.ghb']
+    rows = [ln.split() for ln in f['gwf.ghb'].splitlines() if ln.strip()[:1].isdigit()]
+    assert {(r[5], r[6]) for r in rows if r[2] == '1'} == {('5', '0')}          # x0 rows (column 1): A enters at 5
+    assert {(r[5], r[6]) for r in rows if r[2] == '6'} == {('0', '0')}          # x1 outflow face
+    assert 'ghb AUX conc0' in f['gwt0.ssm'] and 'ghb AUX conc1' in f['gwt1.ssm']
+    mst = f['gwt0.mst']
+    assert 'FIRST_ORDER_DECAY' in mst and 'SORPTION LINEAR' in mst and 'decay_sorbed' in mst
+    assert 'distcoef\n    CONSTANT 0.3' in mst                                    # Kd = (R − 1) n_e with ρ_b 1
+    assert 'SORPTION' not in f['gwt1.mst'] and 'porosity\n    CONSTANT 0.3' in f['gwt1.mst']
+    assert 'alh\n    CONSTANT 2' in f['gwt0.dsp'] and 'ath1\n    CONSTANT 0.2' in f['gwt0.dsp']
+    assert 'SCHEME TVD' in f['gwt0.adv']
+    assert 'SRC6' in f['gwt1.nam'] and 'SRC6' not in f['gwt0.nam']
+    src = [ln.split() for ln in f['gwt1.src'].splitlines() if ln.strip()[:1].isdigit()]
+    assert len(src) == 1 and float(src[0][3]) == 1e-6
+    assert '1000000 20 1.0' in f['sim.tdis'] and 'FREQUENCY 5' in f['gwt0.oc']
+    fixed = gwt.build(m, _spec(m), _tspec(m), settings={'inlet': 'fixed'})
+    assert 'CNC6' in fixed['files']['gwt0.nam'] and fixed['n_cnc'] == 4
+    assert 'conc0' in fixed['files']['gwf.ghb'] and 'ghb AUX conc0' in fixed['files']['gwt0.ssm']
+
+
+def test_gwt_unsupported_inputs():
+    from app.design.services.mf6 import gwt
+    m = _mesh()
+    bad = [
+        {'material': {**_tspec(m)['material'], 'velocity': [1e-5, 0, 0]}},
+        {'material': {**_tspec(m)['material'], 'porous': None}},
+        {'time': None},
+        {'time': {'t_end': 1e6, 'n_steps': 20, 'dt_growth': 1.1}},
+        {'loads': [{'species_flux': 1e-6, 'face_set': 'x1', 'species': 'A'}]},
+        {'bcs': [{'face_set': 'x0', 'concentration': 1.0, 'history': [[0, 1], [1, 0]]}]},
+    ]
+    for kw in bad:
+        with pytest.raises(mm.ModelError):
+            gwt.build(m, _spec(m), _tspec(m, **kw))
+    inj = _spec(m, loads=[{'well': {'rate': -1e-4, 'point': [30.0, 5.0, 5.0]}}])
+    with pytest.raises(mm.ModelError, match='inyección'):
+        gwt.build(m, inj, _tspec(m))
+    with pytest.raises(svc.MF6Error):
+        svc.check(_tspec(m, time=None))
+    svc.check(_tspec(m))
+
+
+def test_kernel_integral_is_exact_for_quadratic_fields():
+    m = _mesh()
+    x = m.nodes[:, 0]
+    assert abs(svc.kernel_integral(m, x ** 2) - 60.0 ** 3 / 3 * 100.0) < 1e-6
+    assert abs(svc.kernel_integral(FEMMesh.generate_grid(np.linspace(0, 60, 7), np.linspace(0, 10, 3),
+                                                         np.linspace(0, 10, 3), order=1), np.ones(63)) - 6000.0) < 1e-9
+
+
+@pytest.mark.skipif(not svc.available()['available'], reason='MODFLOW 6 not available (mf6 / caeviewer-mf6)')
+def test_gwt_point_source_mass_is_exact(tmp_path):
+    """Stagnant column (equal heads on x0 / x1: nothing leaves), conservative tracer from a point source:
+    Σ n_e c V = q t in MODFLOW."""
+    import os
+    from app.design.services.mf6 import gwt
+    m = _mesh(nx=12)
+    sp = _tspec(m, bcs=[], loads=[{'point_source': {'point': [20.0, 5.0, 5.0], 'rate': 1e-6}, 'species': 'B'}],
+                time={'t_end': 2e5, 'n_steps': 10, 'scheme': 'be', 'n_output': 2})
+    sp['material']['species'] = [{'name': 'B', 'D': 1e-9}]
+    flow = _spec(m, bcs=[{'face_set': 'x0', 'hydraulic_head': 10.0}, {'face_set': 'x1', 'hydraulic_head': 10.0}])
+    model = gwt.build(m, flow, sp)
+    info = svc.run_mf6(model, str(tmp_path))
+    rec = mm.read_heads(os.path.join(str(tmp_path), 'gwt0.ucn'), model['grid'], b'CONCENTRATION')
+    assert [round(t) for t, _ in rec] == [100000, 200000]
+    V = np.einsum('i,j,k->ijk', *model['grid'].d)
+    assert abs(0.3 * float(np.sum(rec[-1][1] * V)) / (1e-6 * 2e5) - 1) < 1e-8
+    assert info['version']
+
+
+def test_contrast_hash_includes_the_settings():
+    assert svc.run_hash('abc') == svc.run_hash('abc', None) == svc.run_hash('abc', {})
+    assert svc.run_hash('abc', {'inlet': 'fixed'}) != svc.run_hash('abc')
+    assert svc.run_hash('abc', {'refine': 2, 'inlet': 'fixed'}) == svc.run_hash('abc', {'inlet': 'fixed', 'refine': 2})

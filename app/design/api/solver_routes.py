@@ -412,11 +412,14 @@ def _external_contrast(run_id, solver: str):
     body = request.get_json(silent=True) or {}
     if solver == 'modflow' and body.get('settings'):
         st = body['settings']
-        if not isinstance(st, dict) or not set(st) <= {'cells', 'refine'}:
-            return jsonify({'error': 'settings: {cells: [nx, ny, nz], refine: n}'}), 422
+        if (not isinstance(st, dict) or not set(st) <= {'cells', 'refine', 'inlet'}
+                or st.get('inlet', 'inflow') not in ('inflow', 'fixed')):
+            return jsonify({'error': "settings: {cells: [nx, ny, nz], refine: n, inlet: 'inflow' | 'fixed'}"}), 422
         spec['external'] = {'modflow': st}
     new = SimulationRun(id=_uuid.uuid4(), graph_id=run.graph_id, graph_version=run.graph_version,
-                        hash=svc.run_hash(run.hash), purpose=purpose, inputs=run.inputs, environment=run.environment,
+                        hash=(svc.run_hash(run.hash, (spec.get('external') or {}).get('modflow'))
+                              if solver == 'modflow' else svc.run_hash(run.hash)),
+                        purpose=purpose, inputs=run.inputs, environment=run.environment,
                         provenance=run.provenance, status='queued', tier=run.tier, physics=run.physics,
                         solver_config={**spec, 'external_solver': solver}, parent_run_id=run.id,
                         parameter_delta={})

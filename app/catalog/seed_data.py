@@ -85,12 +85,13 @@ CATALOG = [
         'slug': 'modflow6', 'name': 'MODFLOW 6', 'category': 'open_source', 'icon': 'water',
         'license': 'Dominio público (USGS)', 'url': 'https://www.usgs.gov/software/modflow-6-usgs-modular-hydrologic-model',
         'description': 'Modelo hidrogeológico del USGS (volúmenes finitos en rejilla). Contraste del módulo Darcy '
-                       'propio: Resultados → «Contrastar con MODFLOW 6» resuelve el mismo acuífero en el worker y '
-                       'compara las cargas.',
+                       'propio y del transporte en el acuífero (GWT): Resultados → «Contrastar con MODFLOW 6» '
+                       'resuelve el mismo acuífero (y el transporte sobre su flujo) en el worker y compara cargas y '
+                       'concentraciones.',
         'integration_level': 'integrated', 'availability': 'available',
-        'availability_note': 'Contraste: acuífero confinado prismático',
+        'availability_note': 'Contraste: acuífero confinado prismático (flujo y transporte GWT)',
         'capabilities': {'analysis': ['groundwater', 'transient'], 'method': ['fvm'], 'deployment': ['desktop'],
-                         'formats': {'in': ['mf6'], 'out': ['hds']}},
+                         'formats': {'in': ['mf6'], 'out': ['hds', 'ucn']}},
         'launch': {'mode': 'design'}, 'sort_order': 55,
     },
     {

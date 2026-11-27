@@ -113,4 +113,29 @@ describe('CalculiX contrast (FASE 11.11)', () => {
     rerender(<CalculixButton run={{ run_id: 'f1', status: 'done', purpose: 'foam', parent_run_id: 't1' }} />);
     expect(screen.queryByTestId('ccx-btn')).toBeNull();
   });
+
+  it('MODFLOW 6 GWT: aquifer transport runs launch /modflow, rows per species and inlet', async () => {
+    expect(solverFor({ physics: ['transport'], porous_transport: true })).toBe('gwt');
+    expect(solverFor({ physics: ['transport'], porous_transport: false })).toBe('openfoam');
+    const rows = modflowRows({ modflow: { version: '6.8.1', model: 'gwt', wall_s: 2.1, cells: 688, grid: [43, 4, 4],
+      scheme: 'backward Euler', dt: 3600, advection: 'TVD', inlet: 'inflow', budget_discrepancy_pct: 0 },
+    contrast: { kind: 'transport', species: [{ species: 'Nitrato', unit: 'mg/L', max_abs_dc: 0.4, rel_max: 0.04,
+      rel_rms: 0.01, rel_mass: -0.02, excluded_near_points: 3,
+      probes: [{ label: 'P1', c_kernel: 1.2345, c_mf6: 1.2222, max_abs_dc_curve: 0.05 }] }] } });
+    expect(rows[0][1]).toContain('MODFLOW 6 6.8.1 GWT');
+    expect(rows[0][1]).toContain('Δt 3.60e+3 s · advección TVD');
+    expect(rows[1][0]).toBe('Entrada de concentración');
+    expect(rows[1][1]).toMatch(/condición de flujo/);
+    expect(rows[2][0]).toBe('Contraste Nitrato');
+    expect(rows[2][1]).toContain('4.00 % del rango');
+    expect(rows[2][1]).toContain('3 celdas junto a fuentes excluidas');
+    expect(rows[3][1]).toMatch(/^c 1\.2345 \(kernel\) \/ 1\.2222 \(MODFLOW\)/);
+    useResultsStore.setState({ open: vi.fn(), setAgainst: vi.fn(), listRuns: vi.fn() });
+    axios.post.mockResolvedValue({ data: { run_id: 'g1' } });
+    axios.get.mockResolvedValue({ data: { status: 'done' } });
+    render(<CalculixButton run={{ run_id: 't2', status: 'done', purpose: 'run', physics: ['transport'], porous_transport: true }} />);
+    expect(screen.getByTestId('ccx-btn').textContent).toBe('Contrastar con MODFLOW 6 GWT');
+    fireEvent.click(screen.getByTestId('ccx-btn'));
+    await waitFor(() => expect(axios.post).toHaveBeenCalledWith('/api/design/solver/t2/modflow'));
+  });
 });

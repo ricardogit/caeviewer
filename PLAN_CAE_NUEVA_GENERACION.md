@@ -1339,7 +1339,7 @@ Estrategia por escala:
   GWT / MT3D-USGS. Plantilla de entrada generada desde el grafo, job en la cola (worker Docker), lectura de
   resultados a campos del visor, entrada en `solver_catalog`. Sirven para contrastar el módulo propio en los hitos.
 
-**Estado (2026-11-27): MODFLOW 6 y OpenFOAM (transporte) hechos** (el resto pendiente). `app/design/services/mf6/`: Resultados → «Contrastar con
+**Estado (2026-11-27): MODFLOW 6 (flujo y transporte GWT) y OpenFOAM (transporte) hechos** (el resto pendiente). `app/design/services/mf6/`: Resultados → «Contrastar con
 MODFLOW 6» (o `POST /api/design/solver/<run>/modflow`) vuelve a resolver un run de flujo subterráneo (10.6) en el worker
 (job `mf6.solve`; mf6 local, `MF6_COMMAND` o la imagen Docker `caeviewer-mf6`; la imagen de los workers trae `modflow6`
 de conda-forge). Rejilla DIS sobre la caja del estudio (las líneas de la malla estructurada), cargas impuestas y goteo
@@ -1362,9 +1362,21 @@ vs la exponencial: OpenFOAM orden 1.8, kernel ↔ OpenFOAM 5.3e-4 → 1.6e-4; fu
 1e-12 en ambos; Ogata–Banks kernel ↔ OpenFOAM 2.1e-3 → 1.2e-3; pulso con decaimiento masa e^(−λT) +1.7e-5 en ambos;
 por la cola canal con trazador 2.0e-3 del rango. Solo velocidad uniforme (la de un run no es solenoidal en celdas),
 sin intercambio / reacciones entre especies / medio poroso / históricos.
-Pendiente: TELEMAC-2D/3D + WAQTEL, Delft3D FM, OpenFOAM interFoam / velocidad de un run de fluido, MT3D / GWT
-(transporte en acuífero), MODFLOW con DISV / DISU para dominios no prismáticos, acuíferos libres, condiciones variables
-en el tiempo.
+**MODFLOW 6 GWT** (`app/design/services/mf6/gwt.py`): el mismo botón sobre un run de transporte en el acuífero (10.6:
+velocidad de un run de Darcy, medio poroso) monta en una simulación el flujo del run de Darcy (GWF) y un modelo GWT por
+especie: advección TVD, dispersión de Bear–Scheidegger con XT3D (α_L, α_T como el kernel), porosidad, retardo como
+adsorción lineal y decaimiento en las dos fases; concentración en una cara = agua que entra con esa concentración
+(condición de flujo; `inlet: 'fixed'` = CNC en las celdas de la cara), fuentes puntuales / volumétricas = SRC. Hito
+`validate_mf6_gwt.py`: columna con entrada de agua: MODFLOW vs Ogata–Banks de flujo 2.6e-3 → 1.6e-3, la diferencia entre
+códigos sigue a la que hay entre las dos soluciones analíticas (4.0e-2) a 5.6e-4; con CNC kernel ↔ MODFLOW orden 1.2
+(7.5e-2 → 1.4e-2); pulso con R = 2 y decaimiento kernel ↔ MODFLOW 1.1e-2 → 2.0e-3, masa e^(−λT) +4.8e-5 en ambos; pluma
+2-D de una fuente puntual RMS 1.0e-2 → 4.9e-3, masa inyectada exacta (2e-7); por la cola acuífero 200 × 20 × 10 m con
+pozo, nitrato con R y decaimiento: 13.4K celdas 36 s, 3.1e-2 del rango (1.8e-2 con CNC). Encontrado: la cola tardaba
+560 s (cierre absoluto 1e-12 sobre c ~ 50 → cierre escalado por la concentración: 36 s), los ajustes del POST nunca
+llegaban al job (se leían del run del kernel) y el hash no los incluía; la rejilla de una malla no estructurada tenía
+una celda por coordenada distinta (617K celdas para 1.9K tetraedros → tope de 4 celdas por arista media).
+Pendiente: TELEMAC-2D/3D + WAQTEL, Delft3D FM, OpenFOAM interFoam / velocidad de un run de fluido, MODFLOW con DISV / DISU
+para dominios no prismáticos, acuíferos libres, condiciones variables en el tiempo, reacciones entre especies en GWT.
 
 ### 10.9 Orden de implementación
 

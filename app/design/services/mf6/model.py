@@ -54,10 +54,13 @@ def grid_lines(mesh, box, cells=None, refine: int = 1) -> list:
         lines.append(u)
     tensor = len(corners) == np.prod([len(u) for u in lines]) and cells is None
     if not tensor:
-        if cells is None:            # as many cells per axis as distinct corner coordinates (or the mean edge)
-            X = mesh.nodes[mesh.elements[:, :2]]
-            h = float(np.linalg.norm(X[:, 1] - X[:, 0], axis=1).mean())
-            cells = [max(1, len(lines[a]) - 1, int(round((box[1, a] - box[0, a]) / h))) for a in range(3)]
+        if cells is None:            # one cell per distinct corner coordinate, between extent / h and 4 extent / h
+            X = mesh.nodes[mesh.elements[:, :2]]      # (an unstructured mesh has ~ a distinct coordinate per node:
+            h = float(np.linalg.norm(X[:, 1] - X[:, 0], axis=1).mean())    # uncapped that was 617K cells for 1.9K tets)
+            cells = []
+            for a in range(3):
+                e = (box[1, a] - box[0, a]) / h
+                cells.append(max(1, int(round(e)), min(len(lines[a]) - 1, int(np.ceil(4 * e)))))
         lines = [np.linspace(box[0, a], box[1, a], int(cells[a]) + 1) for a in range(3)]
     if refine > 1:
         lines = [np.concatenate([np.linspace(u[i], u[i + 1], refine + 1)[:-1] for i in range(len(u) - 1)] + [u[-1:]])
@@ -207,32 +210,33 @@ def build(mesh, spec: dict, settings: dict | None = None) -> dict:
         for idx, area, half, ax in face_cells(grid, mesh, b['face_set']):
             Kn = K[idx[:, 0], idx[:, 1], idx[:, 2], ax]
             for t, A, hh, kn in zip(idx, area, half, Kn):
-                ghb.append((tuple(t), float(b['hydraulic_head']), kn * A / hh, 'head'))
+                ghb.append((tuple(t), float(b['hydraulic_head']), kn * A / hh, 'head', b['face_set']))
     for ld in spec.get('loads') or []:
         if 'well' in ld:
             w = ld['well']
             q = -float(w.get('rate', 0.0))
             if w.get('point') is not None:
                 t = grid.cell_of(np.asarray(w['point'], float))
-                wel.append((t, q, 'well'))
+                wel.append((t, q, 'well', None))
                 wells.append(t)
             else:
                 parts = face_cells(grid, mesh, ld['face_set'])
                 At = sum(float(a.sum()) for _, a, _, _ in parts)
                 for idx, area, _, _ in parts:
                     for t, A in zip(idx, area):
-                        wel.append((tuple(t), q * A / At, 'well'))
+                        wel.append((tuple(t), q * A / At, 'well', ld['face_set']))
         elif 'recharge' in ld:
             for idx, area, _, _ in face_cells(grid, mesh, ld['face_set']):
                 for t, A in zip(idx, area):
-                    wel.append((tuple(t), float(ld['recharge']) * A, 'recharge'))
+                    wel.append((tuple(t), float(ld['recharge']) * A, 'recharge', ld['face_set']))
         elif 'leakage' in ld:
             C, he = float(ld['leakage'].get('conductance', 0.0)), float(ld['leakage'].get('head', 0.0))
             for idx, area, half, ax in face_cells(grid, mesh, ld['face_set']):
                 Kn = K[idx[:, 0], idx[:, 1], idx[:, 2], ax]
                 for t, A, hh, kn in zip(idx, area, half, Kn):
                     if C > 0:
-                        ghb.append((tuple(t), he, 1.0 / (1.0 / (C * A) + hh / (kn * A)), 'leakage'))
+                        ghb.append((tuple(t), he, 1.0 / (1.0 / (C * A) + hh / (kn * A)), 'leakage',
+                                    ld['face_set']))
         else:
             raise ModelError('MODFLOW 6: carga no reconocida (recarga, pozo o goteo).')
     if not ghb and med.Ss <= 0 and not spec.get('time'):
@@ -287,21 +291,39 @@ def build(mesh, spec: dict, settings: dict | None = None) -> dict:
                         f'  ss\n    CONSTANT {med.Ss:.15g}\n  sy\n    CONSTANT 0\nEND griddata\n'
                         'BEGIN period 1\n  TRANSIENT\nEND period\n')
 
-    def cid(t):
-        lay, row, col = grid.mf(*t)
-        return f'{lay} {row} {col}'
     if ghb:
-        f['gwf.ghb'] = (f'BEGIN options\n  BOUNDNAMES\nEND options\nBEGIN dimensions\n  MAXBOUND {len(ghb)}\n'
-                        'END dimensions\nBEGIN period 1\n'
-                        + '\n'.join(f'  {cid(t)} {h:.15g} {c:.15g} {nm}' for t, h, c, nm in ghb) + '\nEND period\n')
+        f['gwf.ghb'] = ghb_text(grid, ghb)
     if wel:
-        f['gwf.wel'] = (f'BEGIN options\n  BOUNDNAMES\nEND options\nBEGIN dimensions\n  MAXBOUND {len(wel)}\n'
-                        'END dimensions\nBEGIN period 1\n'
-                        + '\n'.join(f'  {cid(t)} {q:.15g} {nm}' for t, q, nm in wel) + '\nEND period\n')
+        f['gwf.wel'] = wel_text(grid, wel)
     f['gwf.oc'] = ('BEGIN options\n  HEAD FILEOUT gwf.hds\nEND options\nBEGIN period 1\n  SAVE HEAD ALL\n'
                    '  PRINT BUDGET LAST\nEND period\n')
     return {'files': f, 'grid': grid, 'wells': wells, 'notes': notes, 'transient': transient, 'n_ghb': len(ghb),
-            'n_wel': len(wel), 'h0': h0}
+            'n_wel': len(wel), 'h0': h0, 'ghb': ghb, 'wel': wel, 'box': box}
+
+
+def _cid(grid, t):
+    lay, row, col = grid.mf(*t)
+    return f'{lay} {row} {col}'
+
+
+def ghb_text(grid, rows, aux: list | None = None) -> str:
+    """GHB package; ``aux`` = per-row lists of auxiliary values (concentrations for GWT's SSM)."""
+    na = len(aux[0]) if aux else 0
+    opt = '  AUXILIARY ' + ' '.join(f'conc{i}' for i in range(na)) + '\n' if na else ''
+    return (f'BEGIN options\n{opt}  BOUNDNAMES\nEND options\nBEGIN dimensions\n  MAXBOUND {len(rows)}\n'
+            'END dimensions\nBEGIN period 1\n'
+            + '\n'.join(f'  {_cid(grid, r[0])} {r[1]:.15g} {r[2]:.15g}'
+                         + ''.join(f' {a:.15g}' for a in (aux[i] if na else [])) + f' {r[3]}'
+                         for i, r in enumerate(rows)) + '\nEND period\n')
+
+
+def wel_text(grid, rows, aux: list | None = None) -> str:
+    na = len(aux[0]) if aux else 0
+    opt = '  AUXILIARY ' + ' '.join(f'conc{i}' for i in range(na)) + '\n' if na else ''
+    return (f'BEGIN options\n{opt}  BOUNDNAMES\nEND options\nBEGIN dimensions\n  MAXBOUND {len(rows)}\n'
+            'END dimensions\nBEGIN period 1\n'
+            + '\n'.join(f'  {_cid(grid, r[0])} {r[1]:.15g}' + ''.join(f' {a:.15g}' for a in (aux[i] if na else []))
+                         + f' {r[2]}' for i, r in enumerate(rows)) + '\nEND period\n')
 
 
 def write(model: dict, workdir: str) -> None:
@@ -311,8 +333,9 @@ def write(model: dict, workdir: str) -> None:
 
 
 # ── output ───────────────────────────────────────────────────────────────────────────────────────────────────────
-def read_heads(path: str, grid: Grid) -> list:
-    """[(totim, H (nx, ny, nz))] from the binary head file (double precision, one record per layer)."""
+def read_heads(path: str, grid: Grid, text: bytes = b'HEAD') -> list:
+    """[(totim, H (nx, ny, nz))] from a binary head / concentration file (double precision, one record per layer;
+    ``text`` = the record label to keep: HEAD, CONCENTRATION)."""
     nx, ny, nz = grid.n
     out = {}
     with open(path, 'rb') as fh:
@@ -320,12 +343,12 @@ def read_heads(path: str, grid: Grid) -> list:
     pos = 0
     hdr = struct.Struct('<iidd16siii')
     while pos + hdr.size <= len(data):
-        kstp, kper, pertim, totim, text, ncol, nrow, ilay = hdr.unpack_from(data, pos)
+        kstp, kper, pertim, totim, label, ncol, nrow, ilay = hdr.unpack_from(data, pos)
         pos += hdr.size
         n = ncol * nrow
         vals = np.frombuffer(data, '<f8', n, pos)
         pos += 8 * n
-        if b'HEAD' not in text.upper():
+        if text not in label.upper():
             continue
         H = out.setdefault(totim, np.zeros((nx, ny, nz)))
         H[:, :, nz - ilay] = vals.reshape(nrow, ncol)[::-1].T

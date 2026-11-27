@@ -1,7 +1,8 @@
 /**
  * CalculixTools — contrast of a kernel run with an external solver on the worker: CalculiX (FASE 11.11, structural
  * static / modal: job ccx.solve), MODFLOW 6 (FASE 10.8, groundwater / Darcy: job mf6.solve) or OpenFOAM
- * scalarTransportFoam (FASE 10.8, species transport with uniform velocity: job foam.solve).
+ * scalarTransportFoam (FASE 10.8, species transport with uniform velocity: job foam.solve). Aquifer transport (velocity
+ * of a Darcy run, porous medium: `porous_transport` in the run list) goes to MODFLOW 6 GWT (same job mf6.solve).
  *
  * On a normal run: «Contrastar con CalculiX | MODFLOW 6» → POST /solver/<run>/calculix | modflow, waits for the
  * external run and opens it compared with the kernel run (same mesh → node by node). On an external run: «Comparar con
@@ -33,13 +34,35 @@ export function calculixRows(s) {
   return rows;
 }
 
+function transportContrastRows(k, cKey, name) {
+  const rows = [];
+  (k?.species || []).forEach((sp) => {
+    const excl = sp.excluded_near_sources ?? sp.excluded_near_points;
+    rows.push([`Contraste ${sp.species}`, `|Δc| máx ${f(sp.max_abs_dc)} ${sp.unit} (${f(sp.rel_max * 100)} % del `
+      + `rango) · RMS ${f(sp.rel_rms * 100)} %`
+      + (sp.rel_mass != null ? ` · masa ${f(sp.rel_mass * 100)} %` : '')
+      + (excl ? ` · ${excl} celdas junto a fuentes excluidas` : '')]);
+    (sp.probes || []).forEach((p) => rows.push([`Sonda ${p.label || ''}`, `c ${f(p.c_kernel, 5)} (kernel) / `
+      + `${f(p[cKey], 5)} (${name})`
+      + (p.max_abs_dc_curve != null ? ` · máx |Δc| en la curva ${f(p.max_abs_dc_curve)}` : '')]));
+  });
+  return rows;
+}
+
 export function modflowRows(s) {
   if (!s?.modflow) return [];
   const m = s.modflow;
-  const rows = [['Solver externo', `MODFLOW 6 ${m.version || ''} · ${f(m.wall_s)} s · ${m.cells} celdas `
-    + `(${m.grid.join(' × ')}) · ${m.scheme}`
+  const gwt = m.model === 'gwt';
+  const rows = [['Solver externo', `MODFLOW 6 ${m.version || ''}${gwt ? ' GWT' : ''} · ${f(m.wall_s)} s · ${m.cells} celdas `
+    + `(${m.grid.join(' × ')}) · ${m.scheme}${gwt && m.dt ? ` Δt ${f(m.dt)} s · advección ${m.advection}` : ''}`
     + (m.budget_discrepancy_pct != null ? ` · balance ${f(m.budget_discrepancy_pct, 2)} %` : '')]];
+  if (gwt) {
+    rows.push(['Entrada de concentración', m.inlet === 'fixed'
+      ? 'Concentración fija en las celdas de la cara (CNC, ½ celda dentro)'
+      : 'Agua que entra con la concentración dada (condición de flujo; el kernel la fija en la cara)']);
+  }
   const k = s.contrast;
+  if (k?.kind === 'transport') rows.push(...transportContrastRows(k, 'c_mf6', 'MODFLOW'));
   if (k?.kind === 'darcy') {
     rows.push(['Contraste con el kernel', `|Δh| máx ${f(k.max_abs_dh_m)} m (${f(k.rel_max * 100)} % del rango `
       + `${f(k.head_range_m)} m) · RMS ${f(k.rel_rms * 100)} %`
@@ -58,31 +81,21 @@ export function foamRows(s) {
   const its = cases.map((c) => c.steady_iterations).filter((x) => x != null);
   const rows = [['Solver externo', `OpenFOAM ${o.version || ''} ${o.solver} · ${f(o.wall_s)} s · ${o.cells} celdas · `
     + `${o.scheme}${o.dt ? ` Δt ${f(o.dt)} s` : ''}${its.length ? ` · ${its.join(' / ')} iteraciones` : ''}`]];
-  const k = s.contrast;
-  if (k?.kind === 'transport') {
-    (k.species || []).forEach((sp) => {
-      rows.push([`Contraste ${sp.species}`, `|Δc| máx ${f(sp.max_abs_dc)} ${sp.unit} (${f(sp.rel_max * 100)} % del `
-        + `rango) · RMS ${f(sp.rel_rms * 100)} %`
-        + (sp.rel_mass != null ? ` · masa ${f(sp.rel_mass * 100)} %` : '')
-        + (sp.excluded_near_sources ? ` · ${sp.excluded_near_sources} celdas junto a fuentes excluidas` : '')]);
-      (sp.probes || []).forEach((p) => rows.push([`Sonda ${p.label || ''}`, `c ${f(p.c_kernel, 5)} (kernel) / `
-        + `${f(p.c_foam, 5)} (OpenFOAM)`
-        + (p.max_abs_dc_curve != null ? ` · máx |Δc| en la curva ${f(p.max_abs_dc_curve)}` : '')]));
-    });
-  }
+  if (s.contrast?.kind === 'transport') rows.push(...transportContrastRows(s.contrast, 'c_foam', 'OpenFOAM'));
   return rows;
 }
 
 const SOLVERS = {
   calculix: { path: 'calculix', label: 'CalculiX', tip: 'Resuelve el mismo modelo con CalculiX (mismo mazo que «Exportar») y lo compara nodo a nodo' },
   modflow: { path: 'modflow', label: 'MODFLOW 6', tip: 'Resuelve el mismo acuífero con MODFLOW 6 (rejilla estructurada sobre la caja del estudio) y compara las cargas' },
+  gwt: { path: 'modflow', label: 'MODFLOW 6 GWT', tip: 'Resuelve el mismo acuífero (flujo del run de Darcy) y el transporte con MODFLOW 6 GWT y compara las concentraciones' },
   openfoam: { path: 'openfoam', label: 'OpenFOAM', tip: 'Resuelve el mismo transporte con OpenFOAM scalarTransportFoam (volúmenes finitos sobre los tetraedros del estudio) y compara las concentraciones' },
 };
 
 export function solverFor(run) {
   const ph = run?.physics || [];
   if (ph.includes('darcy')) return 'modflow';
-  if (ph.includes('transport')) return 'openfoam';
+  if (ph.includes('transport')) return run.porous_transport ? 'gwt' : 'openfoam';
   if (!ph.length || ph.every((p) => p === 'structural')) return 'calculix';
   return null;
 }
