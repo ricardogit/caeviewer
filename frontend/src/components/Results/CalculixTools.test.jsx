@@ -3,7 +3,7 @@ import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react';
 import axios from 'axios';
-import CalculixButton, { calculixRows, modflowRows, foamRows, solverFor } from './CalculixTools';
+import CalculixButton, { calculixRows, modflowRows, foamRows, telemacRows, solverFor } from './CalculixTools';
 import useResultsStore from '../../stores/resultsStore';
 
 vi.mock('axios');
@@ -137,5 +137,39 @@ describe('CalculiX contrast (FASE 11.11)', () => {
     expect(screen.getByTestId('ccx-btn').textContent).toBe('Contrastar con MODFLOW 6 GWT');
     fireEvent.click(screen.getByTestId('ccx-btn'));
     await waitFor(() => expect(axios.post).toHaveBeenCalledWith('/api/design/solver/t2/modflow'));
+  });
+
+  it('TELEMAC-2D: shallow-water runs launch /telemac (2-D only), rows for η, |u|, volume, species, probes', async () => {
+    expect(solverFor({ physics: ['shallow_water'], sw_layers: 1 })).toBe('telemac');
+    expect(solverFor({ physics: ['shallow_water'], sw_layers: 6 })).toBe(null);
+    expect(telemacRows({ modflow: {} })).toEqual([]);
+    const rows = telemacRows({ telemac: { version: '9.1', wall_s: 12.3, nodes: 300, n_steps: 720, dt_s: 30,
+      waqtel: true, volume_error: 1e-15, notes: ['Viscosidad turbulenta: mínimo 1e-6'] },
+    contrast: { kind: 'shallow_water', n_times: 13,
+      eta: { max_abs_m: 0.01, rel_max: 0.005, rel_rms: 0.001, scale_m: 2, scale_kind: 'range' },
+      speed: { max_abs_m_s: 0.02, rel_max: 0.04, rel_rms: 0.01, scale_m_s: 0.5 },
+      volume_kernel_final_m3: 1.234e9, volume_telemac_final_m3: 1.235e9, wet_mismatch_nodes_final: 2,
+      species: [{ species: 'Salinidad', unit: 'psu', max_abs_dc: 0.3, rel_max: 0.01, rel_rms: 0.002, rel_mass: 1e-4 }],
+      probes: [{ label: 'P', eta_range_kernel_m: 1.9, eta_range_telemac_m: 1.91, max_abs_deta_m: 0.01,
+        max_speed_kernel_m_s: 0.3, max_speed_telemac_m_s: 0.31 }] } });
+    expect(rows[0][1]).toContain('TELEMAC-2D 9.1');
+    expect(rows[0][1]).toContain('WAQTEL');
+    expect(rows[1][0]).toBe('Nota TELEMAC');
+    expect(rows[2][0]).toBe('Contraste η');
+    expect(rows[2][1]).toContain('0.500 % del rango 2.00 m');
+    expect(rows[3][1]).toContain('4.00 % de la velocidad máxima');
+    expect(rows[4][1]).toContain('2 nodos mojados en uno solo');
+    expect(rows[5][0]).toBe('Contraste Salinidad');
+    expect(rows[6][0]).toBe('Sonda P');
+    useResultsStore.setState({ open: vi.fn(), setAgainst: vi.fn(), listRuns: vi.fn() });
+    axios.post.mockResolvedValue({ data: { run_id: 'w1' } });
+    axios.get.mockResolvedValue({ data: { status: 'done' } });
+    render(<CalculixButton run={{ run_id: 's2', status: 'done', purpose: 'run', physics: ['shallow_water'], sw_layers: 1 }} />);
+    expect(screen.getByTestId('ccx-btn').textContent).toBe('Contrastar con TELEMAC-2D');
+    fireEvent.click(screen.getByTestId('ccx-btn'));
+    await waitFor(() => expect(axios.post).toHaveBeenCalledWith('/api/design/solver/s2/telemac'));
+    cleanup();
+    const { container } = render(<CalculixButton run={{ run_id: 's3', status: 'done', purpose: 'telemac', physics: ['shallow_water'] }} />);
+    expect(container.textContent).toBe('');
   });
 });

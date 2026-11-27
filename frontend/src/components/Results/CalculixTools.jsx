@@ -3,6 +3,7 @@
  * static / modal: job ccx.solve), MODFLOW 6 (FASE 10.8, groundwater / Darcy: job mf6.solve) or OpenFOAM
  * scalarTransportFoam (FASE 10.8, species transport with uniform velocity: job foam.solve). Aquifer transport (velocity
  * of a Darcy run, porous medium: `porous_transport` in the run list) goes to MODFLOW 6 GWT (same job mf6.solve).
+ * Shallow water (2-D domain of the Mapa mode) goes to TELEMAC-2D (job telemac.solve; decay through WAQTEL).
  *
  * On a normal run: «Contrastar con CalculiX | MODFLOW 6» → POST /solver/<run>/calculix | modflow, waits for the
  * external run and opens it compared with the kernel run (same mesh → node by node). On an external run: «Comparar con
@@ -85,16 +86,44 @@ export function foamRows(s) {
   return rows;
 }
 
+export function telemacRows(s) {
+  if (!s?.telemac) return [];
+  const t = s.telemac;
+  const rows = [['Solver externo', `TELEMAC-2D ${t.version || ''} · ${f(t.wall_s)} s · ${t.nodes} nodos · `
+    + `${t.n_steps} pasos de ${f(t.dt_s)} s${t.waqtel ? ' · WAQTEL (decaimiento)' : ''}`
+    + (t.volume_error != null ? ` · balance de volumen ${f(t.volume_error, 2)}` : '')]];
+  (t.notes || []).forEach((n) => rows.push(['Nota TELEMAC', n]));
+  const k = s.contrast;
+  if (k?.kind === 'shallow_water') {
+    rows.push(['Contraste η', `|Δη| máx ${f(k.eta.max_abs_m)} m (${f(k.eta.rel_max * 100)} % del `
+      + `${k.eta.scale_kind === 'range' ? 'rango' : 'calado'} ${f(k.eta.scale_m)} m) · RMS ${f(k.eta.rel_rms * 100)} % · `
+      + `${k.n_times} instantes, nodos mojados en ambos`]);
+    if (k.speed?.rel_max != null) {
+      rows.push(['Contraste |u|', `|Δu| máx ${f(k.speed.max_abs_m_s)} m/s (${f(k.speed.rel_max * 100)} % de la `
+        + `velocidad máxima ${f(k.speed.scale_m_s)} m/s) · RMS ${f(k.speed.rel_rms * 100)} %`]);
+    }
+    rows.push(['Volumen final', `${f(k.volume_kernel_final_m3, 6)} (kernel) / ${f(k.volume_telemac_final_m3, 6)} m³ `
+      + `(TELEMAC)${k.wet_mismatch_nodes_final ? ` · ${k.wet_mismatch_nodes_final} nodos mojados en uno solo` : ''}`]);
+    rows.push(...transportContrastRows(k, 'c_telemac', 'TELEMAC'));
+    (k.probes || []).forEach((p) => rows.push([`Sonda ${p.label || ''}`, `rango de η ${f(p.eta_range_kernel_m)} (kernel) / `
+      + `${f(p.eta_range_telemac_m)} m (TELEMAC) · máx |Δη| ${f(p.max_abs_deta_m)} m · |u| máx `
+      + `${f(p.max_speed_kernel_m_s)} / ${f(p.max_speed_telemac_m_s)} m/s`]));
+  }
+  return rows;
+}
+
 const SOLVERS = {
   calculix: { path: 'calculix', label: 'CalculiX', tip: 'Resuelve el mismo modelo con CalculiX (mismo mazo que «Exportar») y lo compara nodo a nodo' },
   modflow: { path: 'modflow', label: 'MODFLOW 6', tip: 'Resuelve el mismo acuífero con MODFLOW 6 (rejilla estructurada sobre la caja del estudio) y compara las cargas' },
   gwt: { path: 'modflow', label: 'MODFLOW 6 GWT', tip: 'Resuelve el mismo acuífero (flujo del run de Darcy) y el transporte con MODFLOW 6 GWT y compara las concentraciones' },
+  telemac: { path: 'telemac', label: 'TELEMAC-2D', tip: 'Resuelve el mismo dominio 2D con TELEMAC-2D (elementos finitos sobre los mismos nodos; decaimiento con WAQTEL) y compara niveles, velocidades y concentraciones' },
   openfoam: { path: 'openfoam', label: 'OpenFOAM', tip: 'Resuelve el mismo transporte con OpenFOAM scalarTransportFoam (volúmenes finitos sobre los tetraedros del estudio) y compara las concentraciones' },
 };
 
 export function solverFor(run) {
   const ph = run?.physics || [];
   if (ph.includes('darcy')) return 'modflow';
+  if (ph.includes('shallow_water')) return run.sw_layers > 1 ? null : 'telemac';
   if (ph.includes('transport')) return run.porous_transport ? 'gwt' : 'openfoam';
   if (!ph.length || ph.every((p) => p === 'structural')) return 'calculix';
   return null;
@@ -106,7 +135,7 @@ export default function CalculixButton({ run }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
   if (!run || run.status !== 'done') return null;
-  if (run.purpose === 'mf6' || run.purpose === 'foam') return null;   // their «… − kernel» field is the comparison
+  if (['mf6', 'foam', 'telemac'].includes(run.purpose)) return null;   // their «… − kernel» field is the comparison
   if (run.purpose === 'ccx') {
     return run.parent_run_id ? (
       <Button size="small" variant="outlined" startIcon={<Science />} sx={{ fontSize: 10, py: 0.25 }}

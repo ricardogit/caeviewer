@@ -384,7 +384,8 @@ def run_report(run_id):
 
 def _external_contrast(run_id, solver: str):
     """FASE 11.11 / 10.8: solve a kernel run's model again with an external solver → 202 {run_id, job_id}; the new
-    run (purpose ``ccx`` | ``mf6`` | ``foam``, parent = this run) holds that solver's fields and the contrast."""
+    run (purpose ``ccx`` | ``mf6`` | ``foam`` | ``telemac``, parent = this run) holds that solver's fields and the
+    contrast."""
     from app.design.models.simulation import SimulationRun
     from app.jobs import enqueue
     if solver == 'calculix':
@@ -394,6 +395,9 @@ def _external_contrast(run_id, solver: str):
     elif solver == 'openfoam':
         from app.design.services.foam import service as svc
         errors, purpose, kind, name = (svc.FoamError, ValueError), 'foam', 'foam.solve', 'OpenFOAM'
+    elif solver == 'telemac':
+        from app.design.services.telemac import service as svc
+        errors, purpose, kind, name = (svc.TelemacError, ValueError), 'telemac', 'telemac.solve', 'TELEMAC-2D'
     else:
         from app.design.services.mf6 import service as svc
         errors, purpose, kind, name = (svc.MF6Error, ValueError), 'mf6', 'mf6.solve', 'MODFLOW 6'
@@ -416,9 +420,19 @@ def _external_contrast(run_id, solver: str):
                 or st.get('inlet', 'inflow') not in ('inflow', 'fixed')):
             return jsonify({'error': "settings: {cells: [nx, ny, nz], refine: n, inlet: 'inflow' | 'fixed'}"}), 422
         spec['external'] = {'modflow': st}
+    if solver == 'telemac' and body.get('settings'):
+        st = body['settings']
+        ok = isinstance(st, dict) and set(st) <= {'dt', 'courant'}
+        try:
+            ok = ok and all(float(v) > 0 for v in st.values())
+        except (TypeError, ValueError):
+            ok = False
+        if not ok:
+            return jsonify({'error': 'settings: {dt: s > 0} | {courant: > 0}'}), 422
+        spec['external'] = {'telemac': {k: float(v) for k, v in st.items()}}
     new = SimulationRun(id=_uuid.uuid4(), graph_id=run.graph_id, graph_version=run.graph_version,
-                        hash=(svc.run_hash(run.hash, (spec.get('external') or {}).get('modflow'))
-                              if solver == 'modflow' else svc.run_hash(run.hash)),
+                        hash=(svc.run_hash(run.hash, (spec.get('external') or {}).get(solver))
+                              if solver in ('modflow', 'telemac') else svc.run_hash(run.hash)),
                         purpose=purpose, inputs=run.inputs, environment=run.environment,
                         provenance=run.provenance, status='queued', tier=run.tier, physics=run.physics,
                         solver_config={**spec, 'external_solver': solver}, parent_run_id=run.id,
@@ -446,6 +460,19 @@ def modflow_contrast(run_id):
 def openfoam_contrast(run_id):
     """FASE 10.8: contrast of a species-transport run with OpenFOAM scalarTransportFoam (job ``foam.solve``)."""
     return _external_contrast(run_id, 'openfoam')
+
+
+@bp.route('/<string:run_id>/telemac', methods=['POST'])
+def telemac_contrast(run_id):
+    """FASE 10.8: contrast of a shallow-water run with TELEMAC-2D (+ WAQTEL decay) (job ``telemac.solve``); body
+    {settings: {dt | courant}}."""
+    return _external_contrast(run_id, 'telemac')
+
+
+@bp.route('/telemac/status', methods=['GET'])
+def telemac_status():
+    from app.design.services.telemac import service as tel
+    return jsonify(tel.available())
 
 
 @bp.route('/openfoam/status', methods=['GET'])

@@ -95,6 +95,19 @@ CATALOG = [
         'launch': {'mode': 'design'}, 'sort_order': 55,
     },
     {
+        'slug': 'telemac', 'name': 'TELEMAC-2D + WAQTEL', 'category': 'open_source', 'icon': 'waves',
+        'license': 'GPL-3.0', 'url': 'https://www.opentelemac.org',
+        'description': 'Sistema hidrodinámico de elementos finitos (EDF / openTELEMAC): aguas someras 2D con marea, '
+                       'secado y mojado, viento y trazadores (WAQTEL: calidad del agua). Contraste del módulo de aguas '
+                       'someras propio: Resultados → «Contrastar con TELEMAC-2D» resuelve el mismo dominio del modo '
+                       'Mapa (los mismos nodos) en el worker y compara niveles, velocidades y concentraciones.',
+        'integration_level': 'integrated', 'availability': 'available',
+        'availability_note': 'Contraste: aguas someras 2D (marea, río, viento constante, trazadores, vertidos)',
+        'capabilities': {'analysis': ['coastal', 'hydraulics', 'transient', 'water_quality'], 'method': ['fem'],
+                         'deployment': ['desktop', 'hpc'], 'formats': {'in': ['slf', 'cli', 'cas'], 'out': ['slf']}},
+        'launch': {'mode': 'design'}, 'sort_order': 56,
+    },
+    {
         'slug': 'cae-assistant', 'name': 'Asistente CAE', 'category': 'specialized', 'icon': 'psychology',
         'license': 'Propio', 'url': None,
         'description': 'Hoy: detección estadística de zonas críticas en campos de resultados (umbral sobre '

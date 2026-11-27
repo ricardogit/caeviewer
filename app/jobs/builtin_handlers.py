@@ -173,6 +173,13 @@ def foam_solve(ctx, payload):
     return solve(payload['run_id'], progress=lambda p, m: ctx.progress(p, m, force=True))
 
 
+@handler('telemac.solve', queue='solve')
+def telemac_solve(ctx, payload):
+    """FASE 10.8: TELEMAC-2D (+ WAQTEL decay) contrast of a shallow-water kernel run (same 2-D mesh, local or Docker)."""
+    from app.design.services.telemac.service import solve
+    return solve(payload['run_id'], progress=lambda p, m: ctx.progress(p, m, force=True))
+
+
 @handler('twin.deviation', queue='solve')
 def twin_deviation(ctx, payload):
     """FASE 11.6: align a scan with the nominal study mesh and measure the deviation per face (may mesh CAD)."""

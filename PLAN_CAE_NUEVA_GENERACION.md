@@ -1339,7 +1339,7 @@ Estrategia por escala:
   GWT / MT3D-USGS. Plantilla de entrada generada desde el grafo, job en la cola (worker Docker), lectura de
   resultados a campos del visor, entrada en `solver_catalog`. Sirven para contrastar el módulo propio en los hitos.
 
-**Estado (2026-11-27): MODFLOW 6 (flujo y transporte GWT) y OpenFOAM (transporte) hechos** (el resto pendiente). `app/design/services/mf6/`: Resultados → «Contrastar con
+**Estado (2026-11-27): MODFLOW 6 (flujo y transporte GWT), OpenFOAM (transporte) y TELEMAC-2D + WAQTEL hechos** (el resto pendiente: TELEMAC-3D, Delft3D FM, interFoam). `app/design/services/mf6/`: Resultados → «Contrastar con
 MODFLOW 6» (o `POST /api/design/solver/<run>/modflow`) vuelve a resolver un run de flujo subterráneo (10.6) en el worker
 (job `mf6.solve`; mf6 local, `MF6_COMMAND` o la imagen Docker `caeviewer-mf6`; la imagen de los workers trae `modflow6`
 de conda-forge). Rejilla DIS sobre la caja del estudio (las líneas de la malla estructurada), cargas impuestas y goteo
@@ -1362,6 +1362,19 @@ vs la exponencial: OpenFOAM orden 1.8, kernel ↔ OpenFOAM 5.3e-4 → 1.6e-4; fu
 1e-12 en ambos; Ogata–Banks kernel ↔ OpenFOAM 2.1e-3 → 1.2e-3; pulso con decaimiento masa e^(−λT) +1.7e-5 en ambos;
 por la cola canal con trazador 2.0e-3 del rango. Solo velocidad uniforme (la de un run no es solenoidal en celdas),
 sin intercambio / reacciones entre especies / medio poroso / históricos.
+**TELEMAC-2D + WAQTEL** (`app/design/services/telemac/`): Resultados → «Contrastar con TELEMAC-2D»
+(`POST /api/design/solver/<run>/telemac`, job `telemac.solve`) vuelve a resolver un run de aguas someras 2D (10.3/10.4)
+con TELEMAC-2D v9.1 (imagen Docker `caeviewer-telemac` o `TELEMAC_COMMAND`) sobre los mismos nodos y triángulos del
+dominio del modo Mapa: geometría SELAFIN, `.cli` con los códigos de cada lado (marea / nivel, río con perfil de
+velocidad, libre, costa), numeración de contornos líquidos de FRONT2 replicada y comprobada contra el listado, señales
+del kernel en el fichero de contornos líquidos, Manning por nodo, Coriolis constante, viento constante (fórmula 0 con
+el C_d de Wu del kernel), trazadores y decaimiento con WAQTEL (ley 2), vertidos como fuentes; contraste en los nodos
+mojados en ambos (η, |u|, volumen, especies con masa P1 exacta, sondas). Hito `validate_telemac.py`: lago en reposo
+exacto; onda estacionaria M2 ambos +0.2 % de amplitud, kernel ↔ TELEMAC 5e-3 del rango; calado normal −0.03 % / 0.00 %;
+sobreelevación por viento −0.16 % / −0.01 %; pulso con decaimiento L2 0.23 % / 0.71 % (masa TELEMAC +1.2e-3 = su Euler
+implícito); llanura intermareal η RMS 2.9e-3, salinidad 8.8e-2 (frente de intrusión); penacho de emisario a 10 km
+−1.4 % / +1.5 % vs K0; por la cola bahía con marea, salinidad, E. coli y viento: η 4.7e-3 del rango, masa de E. coli
+−1.3e-4. Sin TELEMAC-3D (capas σ), sin series de viento ni apagado de vertidos.
 **MODFLOW 6 GWT** (`app/design/services/mf6/gwt.py`): el mismo botón sobre un run de transporte en el acuífero (10.6:
 velocidad de un run de Darcy, medio poroso) monta en una simulación el flujo del run de Darcy (GWF) y un modelo GWT por
 especie: advección TVD, dispersión de Bear–Scheidegger con XT3D (α_L, α_T como el kernel), porosidad, retardo como

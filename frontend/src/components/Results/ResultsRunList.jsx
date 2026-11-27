@@ -15,7 +15,7 @@ const STATUS = {
   queued: ['En cola', '#90a4ae'], cancelled: ['Cancelado', '#888'],
 };
 const PURPOSE = { run: 'Simulación', reproduce: 'Reproducción', adaptive: 'Adaptativa', ccx: 'CalculiX (contraste)',
-  mf6: 'MODFLOW 6 (contraste)', foam: 'OpenFOAM (contraste)' };
+  mf6: 'MODFLOW 6 (contraste)', foam: 'OpenFOAM (contraste)', telemac: 'TELEMAC-2D (contraste)' };
 
 export default function ResultsRunList() {
   const { graphs, activeGraphId, fetchGraphs, loadGraph } = useStudy(

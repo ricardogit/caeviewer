@@ -1125,6 +1125,48 @@ positive pushes inward), `gravity` (uses material rho). Solid elements have tran
   −1.8e-5, MODFLOW on a transport run and OpenFOAM on a structural run → 422. Tests `tests/test_foam.py`,
   `CalculixTools.test.jsx`. Not done: velocity from a fluid run (needs a conservative face flux), interFoam / pimpleFoam
   flow contrast, exchange / reactions / porous transport.
+- **TELEMAC-2D contrast** (FASE 10.8, `app/design/services/telemac/`): `POST /api/design/solver/<run>/telemac`
+  [{settings: {dt | courant}}] on a done **2-D** shallow-water run (`domain_2d`; σ layers → 422, the list's `sw_layers`
+  hides the button) → SimulationRun `purpose='telemac'` + job `telemac.solve` (queue solve), `_external_contrast` (422
+  `telemac_unsupported`: `service.check` — wind series, outfall t_off / mass_rate / Q ≤ 0); settings hashed
+  (`run_hash(parent, settings)`); `GET /telemac/status`. The job runs `sw_run.setup` (same mesh: hash checked) →
+  `case.build` (DB-free) on the **same nodes and triangles** (P1 FE vs the kernel's cell FV; kernel fields = area-weighted
+  cell averages at the nodes): `selafin.py` (big-endian Fortran records, 'SERAFIND' double) geometry with BOTTOM = −depth
+  and BOTTOM FRICTION per node (Manning zones → area mean of the triangles), `.cli` one line per boundary node (codes wall
+  2 2 2, tide / level 5 4 4, river 4 5 5 + VELOCITY PROFILES 4, free 4 4 4; LITBOR 5 where c_in), liquid boundaries file
+  `T SL(i) Q(i)` sampled from the kernel's own signals (≤ `LIQ_SAMPLES_MAX`), tracer values in PRESCRIBED TRACERS VALUES
+  (boundary-major). **FRONT2 numbering is replicated** (`tel_order`: each contour from the south-westernmost node, min x +
+  y, ties → min y; `liquid_numbers`: a segment with a solid end is solid, a new boundary where LIHBOR / LIUBOR change, a
+  contour ending liquid where it started merges with the first; isolated liquid / solid node → ModelError) and checked
+  against the listing (`check_liquid`: begin / end global numbers); contiguous sides that TELEMAC merges must share kind
+  and signal. Steering: tidal flats 1, negative depths 2, mass-lumping, continuity correction, wave equation (system 2),
+  characteristics, solver accuracy 1e-8, **prescribed elevation strong (option 1: Thompson gave +6.4 % on the standing
+  wave)**, Δt = period / ⌈period / (courant·h_min/√(gH))⌉, Coriolis constant (area mean of f: note), viscosity ≥ 1e-6
+  (note), wind constant only with **`COEFFICIENT OF WIND INFLUENCE FORMULA = 0`** + ρ_air/ρ·C_d Wu (the default 1 =
+  Flather overrides the coefficient: +6 % set-up), tracers scheme 14, diffusion option 2, **decay via WAQTEL** (`COUPLING
+  WITH = 'WAQTEL'`, WATER QUALITY PROCESS 17, law 2, λ·3600 1/h — implicit Euler: (1 + λΔt)^(−n)), outfalls as sources
+  at the nearest node (note); initial state = PREVIOUS COMPUTATION FILE + INITIAL TIME SET TO ZERO (tests); **72-column
+  steering lines** (`steering_lines` splits lists at `;`: two tracer names broke DAMOCLES «QUOTE MISSING»); `run_case`
+  reports the first DAMOCLES `ERROR:` line. `command()`: `TELEMAC_COMMAND` → `telemac2d.py` on PATH → `docker run
+  caeviewer-telemac` (`docker/telemac.Dockerfile`: conda-forge opentelemac 9.1, `LD_LIBRARY_PATH`, waqtel.dico copied
+  into `dictionaries/` — the conda build forgets it), `TELEMAC_TIMEOUT_S`, `TELEMAC_KEEP_WORKDIR` (config or env).
+  **Not in the worker image** (Docker or TELEMAC on PATH). `build_result`: fields eta / speed / H / u / v (series at the
+  kernel's output times), c<s>, deta / dspeed / dc<s> = TELEMAC − kernel on nodes wet in both; summary `telemac`
+  {version, dt_s, n_steps, liquid, notes, volume_error (listing), waqtel} + `contrast` {kind shallow_water, eta {max / RMS
+  relative to the range (or the depth when still)}, speed (relative to the kernel's max), volumes, wet mismatch, species
+  [max / RMS of the range, exact P1 mass (`p1_mass`), nodes within `SOURCE_EXCLUSION` 2 edges of an outfall left out],
+  probes}. UI: Results button `solverFor` shallow_water → TELEMAC-2D, rows `telemacRows`; catalog card `telemac` (icon
+  waves). Hito `python validate_telemac.py [--no-server] [--server-only] [--quick]` (~15 min local + 2 min server): lake
+  at rest with dry island |u| 1e-15, |η| 0; standing M2 (nx 25 / 50) amplitude kernel +0.18 / +0.19 %, TELEMAC +0.21 /
+  +0.16 %, phase ≤ 0.4°, kernel ↔ TELEMAC η 9.9e-3 → 5.0e-3 of the range; Manning normal depth kernel −0.03 %, TELEMAC
+  0.00 %; wind set-up kernel −0.16 %, TELEMAC −0.01 %; Gaussian pulse + WAQTEL decay L2 n 32 / 64 kernel 0.99 / 0.23 %,
+  TELEMAC 2.5 / 0.71 %, mass TELEMAC +1.2e-3 = implicit Euler exactly (kernel 1e-13); tidal flat with river and
+  salinity: η RMS 2.9e-3 of the range, |u| 2.1e-2, salinity RMS 8.8e-2 (sharp intrusion front, D 1 m²/s: each scheme's
+  own smearing), both volume budgets round-off; outfall plume vs K0 at 10 km (400 / 200 m cells) kernel −5.7 / −1.4 %,
+  TELEMAC +11.9 / +1.5 %; refusals. Server: bay (shapefile + GeoTIFF + harmonics) with salinity, E. coli outfall and
+  wind → kernel (93 s) → TELEMAC (221 nodes, 1644 steps, 7 s) η 4.7e-3 / RMS 1.0e-3 of the range, salinity RMS 8e-5, E.
+  coli mass −1.3e-4, probes Δη ≤ 3 mm, beam / TELEMAC run → 422. Tests `tests/test_telemac.py`,
+  `CalculixTools.test.jsx`. Not done: TELEMAC-3D for σ layers, wind / outfall series, Delft3D FM.
 - **Shallow water 2-D** (FASE 10.3, `fem/shallow_water.py` + `fem/sw_run.py`): depth-averaged equations on the Mapa
   mode triangle mesh (GEOMETRY `domain_2d`), cell-centred finite volumes, unknowns (H, Hu, Hv) per triangle. HLL flux
   (HLLC-style tangential upwinding), MUSCL on (η, u, v) with LSQ gradients (boundary ghosts weighted 1e-3: exact for
