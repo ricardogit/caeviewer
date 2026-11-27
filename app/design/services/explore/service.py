@@ -6,8 +6,9 @@ import math
 from app.design.services.explore.evaluators import METRICS, TARGET_CONSTRAINTS
 from app.design.services.explore.params import ParamError, Space, candidates
 
-METHODS = {'doe': ('factorial', 'lhs', 'sobol'), 'optimize': ('sizing', 'shape', 'pareto')}
-EXPLORE_METHODS = ('doe', 'sizing', 'shape', 'pareto')       # OPTIMIZATION node `method` (topology: simp | levelset)
+METHODS = {'doe': ('factorial', 'lhs', 'sobol', 'points'), 'optimize': ('sizing', 'shape', 'pareto', 'ego')}
+EXPLORE_METHODS = ('doe', 'sizing', 'shape', 'pareto', 'ego')  # OPTIMIZATION node `method` (topology: simp | levelset)
+MAX_POINTS = 50                                              # explicit points (verification of a learned surrogate)
 MAX_FULL_EVALS = {0: 200, 1: 500, 2: 1000, 3: 2000}         # full runs per exploration, by tier
 MAX_CHEAP_EVALS = 200_000                                    # ROM / surrogate evaluations
 
@@ -33,6 +34,10 @@ def setup(graph_id: str) -> dict:
                                        SimulationRun.status == 'done')
             .order_by(SimulationRun.created_at.desc()).limit(50).all())
     does = [r for r in does if ((r.solver_config or {}).get('explore') or {}).get('kind') == 'doe']
+    from app.design.services.learn.service import _tree_ids
+    models = (SimulationRun.query.filter(SimulationRun.graph_id.in_(_tree_ids(graph_id)),
+                                         SimulationRun.purpose == 'learn', SimulationRun.status == 'done')
+              .order_by(SimulationRun.created_at.desc()).limit(20).all())
     return {'graph_id': graph_id, 'parameters': candidates(graph_id),
             'metrics': [{'key': k, 'label': v[0], 'unit': v[1]} for k, v in METRICS.items()],
             'suggested_constraints': cons, 'targets': t,
@@ -41,10 +46,18 @@ def setup(graph_id: str) -> dict:
             'does': [{'run_id': str(r.id), 'parameters': [p['id'] for p in (r.summary or {}).get('parameters') or []],
                       'n_points': (r.summary or {}).get('n_ok'),
                       'created_at': r.created_at.isoformat() if r.created_at else None} for r in does],
+            'models': [{'model_id': str(r.id), 'parameters': [p['id'] for p in (r.summary or {}).get('parameters') or []],
+                        'metrics': sorted((r.summary or {}).get('metrics') or {}),
+                        'n_train': (r.summary or {}).get('n_train'),
+                        'created_at': r.created_at.isoformat() if r.created_at else None} for r in models],
             'limits': {'max_full_evals': MAX_FULL_EVALS, 'max_cheap_evals': MAX_CHEAP_EVALS}}
 
 
 def _n_evals(kind: str, method: str, d: int, st: dict, params: list) -> int:
+    if kind == 'doe' and method == 'points':
+        return len(st.get('points') or [])
+    if method == 'ego':
+        return int(st.get('max_evals') or 30)
     if kind == 'doe':
         if method == 'factorial':
             lv = [int(p.get('levels') or st.get('levels') or 3) for p in params]
@@ -90,12 +103,28 @@ def build_config(graph_id: str, kind: str, body: dict, tier: int) -> dict:
                                          for p in space.params):
             raise LaunchError('La optimización de forma necesita un parámetro geométrico (morph o dimensión).')
     st = {k: v for k, v in (body.get('settings') or {}).items() if v not in (None, '')}
-    if kind == 'doe' and method != 'factorial' and int(st.get('n_samples') or 0) < 2:
+    if kind == 'doe' and method not in ('factorial', 'points') and int(st.get('n_samples') or 0) < 2:
         raise LaunchError('Indica el número de puntos del DOE (≥ 2).')
+    if method == 'points':
+        pts = st.get('points')
+        if not isinstance(pts, list) or not pts or len(pts) > MAX_POINTS:
+            raise LaunchError(f'Indica entre 1 y {MAX_POINTS} puntos.')
+        for p in pts:
+            if not isinstance(p, dict) or any(not isinstance(p.get(i), (int, float)) for i in space.ids):
+                raise LaunchError('Cada punto necesita un valor numérico para cada parámetro.')
     ev = body.get('evaluator') or {'kind': 'full'}
     ek = ev.get('kind', 'full')
-    if ek not in ('full', 'rom', 'surrogate') or (ek == 'surrogate' and kind == 'doe'):
-        raise LaunchError('Evaluador no válido: full | rom (DOE / optimización) | surrogate (optimización).')
+    if ek not in ('full', 'rom', 'surrogate', 'kriging') or (ek == 'surrogate' and kind == 'doe'):
+        raise LaunchError('Evaluador no válido: full | rom | kriging (DOE / optimización) | surrogate (optimización).')
+    if ek == 'kriging' and not ev.get('model_id'):
+        raise LaunchError('Elige el sustituto aprendido (model_id).')
+    if (method in ('ego', 'points')) and ek != 'full':
+        raise LaunchError('EGO y los puntos explícitos se calculan con runs completos.')
+    if method == 'ego':
+        mx = int(st.get('max_evals') or 30)
+        n0 = int(st.get('n_initial') or max(2 * space.d + 2, 6))
+        if n0 < 3 or mx <= n0:
+            raise LaunchError('EGO: el presupuesto de runs debe superar los puntos iniciales (≥ 3).')
     n = _n_evals(kind, method, space.d, st, body.get('parameters') or [])
     cap = MAX_FULL_EVALS.get(int(tier), 500) if ek == 'full' else MAX_CHEAP_EVALS
     if n > cap:
@@ -104,7 +133,8 @@ def build_config(graph_id: str, kind: str, body: dict, tier: int) -> dict:
                           'puntos / generaciones o evalúa sobre un ROM o un sustituto.', 413, n_evals=n, cap=cap)
     return {'kind': kind, 'method': method, 'parameters': space.to_dict(), 'objectives': objs, 'constraints': cons,
             'evaluator': {'kind': ek, **({'rom_id': ev['rom_id']} if ek == 'rom' else {}),
-                          **({'doe_id': ev['doe_id']} if ek == 'surrogate' else {})},
+                          **({'doe_id': ev['doe_id']} if ek == 'surrogate' else {}),
+                          **({'model_id': ev['model_id']} if ek == 'kriging' else {})},
             'settings': st, 'n_evals_max': n}
 
 

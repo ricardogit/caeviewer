@@ -123,6 +123,13 @@ def explore_doe(ctx, payload):
     return run_explore(ctx, payload['run_id'], payload['spec'])
 
 
+@handler('learn.train', queue='solve')
+def learn_train(ctx, payload):
+    """FASE 11.8: Kriging / POD field surrogate from the study's runs (SimulationRun purpose='learn')."""
+    from app.design.services.learn.service import run_learn
+    return run_learn(ctx, payload['run_id'], payload['spec'])
+
+
 @handler('explore.optimize', queue='solve')
 def explore_optimize(ctx, payload):
     """FASE 11.3: constrained / multi-objective optimization (SimulationRun purpose='explore')."""

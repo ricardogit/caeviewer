@@ -13,7 +13,9 @@ let pollTimer = null;
 export const DEFAULT_FORM = {
   kind: 'doe',                 // doe | optimize
   doeMethod: 'lhs',            // factorial | lhs | sobol
-  optMethod: 'sizing',         // sizing | shape | pareto
+  optMethod: 'sizing',         // sizing | shape | pareto | ego (FASE 11.8)
+  nInitial: 6,                 // EGO: initial LHS (+ nominal)
+  maxEvals: 20,                // EGO: full-run budget
   nSamples: 16,
   levels: 3,
   seed: 0,
@@ -22,8 +24,9 @@ export const DEFAULT_FORM = {
   population: 40,
   generations: 30,
   verifyPoints: 6,
-  evaluator: 'full',           // full | rom | surrogate
+  evaluator: 'full',           // full | rom | surrogate | kriging (learned surrogate, FASE 11.8)
   romId: '',
+  modelId: '',
   doeId: '',
 };
 
@@ -35,9 +38,12 @@ export function buildBody(form, chosen, objectives, constraints) {
   const evaluator = { kind: form.evaluator };
   if (form.evaluator === 'rom') evaluator.rom_id = form.romId;
   if (form.evaluator === 'surrogate') evaluator.doe_id = form.doeId;
+  if (form.evaluator === 'kriging') evaluator.model_id = form.modelId;
   const settings = form.kind === 'doe'
     ? { n_samples: form.nSamples, levels: form.levels, seed: form.seed }
-    : form.optMethod === 'pareto'
+    : form.optMethod === 'ego'
+      ? { n_initial: form.nInitial, max_evals: form.maxEvals, seed: form.seed }
+      : form.optMethod === 'pareto'
       ? { population: form.population, generations: form.generations, seed: form.seed, verify_points: form.verifyPoints }
       : { algorithm: form.algorithm, max_iter: form.maxIter, seed: form.seed };
   const objs = form.kind === 'optimize' && form.optMethod !== 'pareto' ? objectives.slice(0, 1) : objectives;

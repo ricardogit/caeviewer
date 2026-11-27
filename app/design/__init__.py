@@ -18,6 +18,7 @@ def register_design_blueprints(app):
         explore_routes,
         assembly_routes,
         twin_routes,
+        learn_routes,
     )
     # strict_slashes=False allows both /api/design/graph and /api/design/graph/
     app.register_blueprint(graph_routes.bp,        url_prefix='/api/design/graph', strict_slashes=False)
@@ -32,6 +33,7 @@ def register_design_blueprints(app):
     app.register_blueprint(explore_routes.bp,      url_prefix='/api/design/explore', strict_slashes=False)
     app.register_blueprint(assembly_routes.bp,     url_prefix='/api/design/assembly', strict_slashes=False)
     app.register_blueprint(twin_routes.bp,         url_prefix='/api/design/twin', strict_slashes=False)
+    app.register_blueprint(learn_routes.bp,        url_prefix='/api/design/learn', strict_slashes=False)
     from flask import jsonify
     from app.design.services.inputs.guard import IncompatibleStudy
 

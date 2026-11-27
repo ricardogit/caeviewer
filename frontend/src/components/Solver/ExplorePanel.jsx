@@ -25,7 +25,7 @@ const sel = { color: '#fff', fontSize: 12 };
 const fmt = (v, d = 4) => (v == null || !Number.isFinite(Number(v)) ? '—' : Number(Number(v).toPrecision(d)));
 const OPS = { le: '≤', ge: '≥' };
 const STATUS = { queued: 'En cola', running: 'Calculando', done: 'Terminada', failed: 'Error', cancelled: 'Cancelada' };
-const ROLE = { doe: 'DOE', search: 'búsqueda', verify: 'run completo' };
+const ROLE = { doe: 'DOE', search: 'búsqueda', verify: 'run completo', initial: 'inicial' };
 
 function MetricSelect({ metrics, value, onChange, labelText = 'Resultado' }) {
   return (
@@ -246,9 +246,16 @@ export function ExploreResults({ active, onPromote, onOpenRun }) {
       )}
       {s.surrogate && (
         <Typography variant="caption" sx={{ color: '#777' }}>
-          Sustituto del DOE {s.surrogate.doe_id.slice(0, 8)}: error LOO {Object.entries(s.surrogate.loo)
+          {s.surrogate.model_id ? `Sustituto aprendido ${s.surrogate.model_id.slice(0, 8)}`
+            : `Sustituto del DOE ${(s.surrogate.doe_id || '').slice(0, 8)}`}: error LOO {Object.entries(s.surrogate.loo || {})
             .filter(([k]) => s.objectives.some((o) => o.metric === k) || s.constraints.some((c) => c.metric === k))
             .map(([k, v]) => `${s.metrics[k]?.label} ${fmt(v.rms_rel * 100, 2)} %`).join(' · ')}
+        </Typography>
+      )}
+      {s.ego && (
+        <Typography variant="caption" sx={{ color: '#777' }} data-testid="explore-ego">
+          EGO: {s.ego.n_initial} runs iniciales + {Math.max(0, (s.ego.n_evals || 0) - (s.ego.n_initial || 0))} elegidos por
+          la mejora esperada · parada: {s.ego.stopped}
         </Typography>
       )}
       {active.status === 'done' && pts.length > 0 && (
@@ -287,8 +294,12 @@ export default function ExplorePanel({ graphId }) {
   const shownObjectives = isOpt ? (pareto ? objectives : objectives.slice(0, 1)) : objectives;
   const doesOk = useMemo(() => (setup?.does || []).filter((d) => d.parameters.length === nChosen
     && d.parameters.every((id) => id in chosen)), [setup, chosen, nChosen]);
+  const ego = isOpt && form.optMethod === 'ego';
+  const modelsOk = useMemo(() => (setup?.models || []).filter((m) => m.parameters.length === nChosen
+    && m.parameters.every((id) => id in chosen)), [setup, chosen, nChosen]);
   const canLaunch = nChosen > 0 && wf.ok && !launching && (!isOpt || shownObjectives.length > 0)
     && (form.evaluator !== 'rom' || form.romId) && (form.evaluator !== 'surrogate' || form.doeId)
+    && (form.evaluator !== 'kriging' || form.modelId) && (!ego || form.evaluator === 'full')
     && (!pareto || objectives.length >= 2);
 
   const onPromote = async (i) => {
@@ -344,9 +355,17 @@ export default function ExplorePanel({ graphId }) {
               <MenuItem value="sizing" sx={{ fontSize: 12 }}>Dimensionado</MenuItem>
               <MenuItem value="shape" sx={{ fontSize: 12 }}>Forma (morph / dimensiones)</MenuItem>
               <MenuItem value="pareto" sx={{ fontSize: 12 }}>Frente de Pareto (NSGA-II)</MenuItem>
+              <MenuItem value="ego" sx={{ fontSize: 12 }}>Global con kriging (EGO)</MenuItem>
             </Select>
           </FormControl>
-          {pareto ? (
+          {ego ? (
+            <>
+              <TextField size="small" type="number" label="Iniciales" value={form.nInitial} sx={{ width: 90 }}
+                onChange={(e) => setForm('nInitial', Number(e.target.value))} {...tf} />
+              <TextField size="small" type="number" label="Runs máx." value={form.maxEvals} sx={{ width: 90 }}
+                onChange={(e) => setForm('maxEvals', Number(e.target.value))} {...tf} />
+            </>
+          ) : pareto ? (
             <>
               <TextField size="small" type="number" label="Población" value={form.population} sx={{ width: 90 }}
                 onChange={(e) => setForm('population', Number(e.target.value))} {...tf} />
@@ -408,8 +427,18 @@ export default function ExplorePanel({ graphId }) {
             <MenuItem value="full" sx={{ fontSize: 12 }}>Simulaciones completas</MenuItem>
             <MenuItem value="rom" sx={{ fontSize: 12 }} disabled={!setup?.roms?.length}>ROM del estudio</MenuItem>
             {isOpt && <MenuItem value="surrogate" sx={{ fontSize: 12 }} disabled={!doesOk.length}>Sustituto de un DOE</MenuItem>}
+            <MenuItem value="kriging" sx={{ fontSize: 12 }} disabled={!modelsOk.length}>Sustituto aprendido (kriging)</MenuItem>
           </Select>
         </FormControl>
+        {form.evaluator === 'kriging' && (
+          <FormControl size="small" sx={{ flex: 1 }}>
+            <InputLabel sx={{ color: '#888', fontSize: 12 }}>Modelo</InputLabel>
+            <Select value={form.modelId} label="Modelo" onChange={(e) => setForm('modelId', e.target.value)} sx={sel}>
+              {modelsOk.map((m) => <MenuItem key={m.model_id} value={m.model_id} sx={{ fontSize: 12 }}>
+                {m.model_id.slice(0, 8)} · {m.n_train} runs</MenuItem>)}
+            </Select>
+          </FormControl>
+        )}
         {form.evaluator === 'rom' && (
           <FormControl size="small" sx={{ flex: 1 }}>
             <InputLabel sx={{ color: '#888', fontSize: 12 }}>ROM</InputLabel>
@@ -429,6 +458,9 @@ export default function ExplorePanel({ graphId }) {
           </FormControl>
         )}
       </Box>
+      {ego && form.evaluator !== 'full' && (
+        <Typography variant="caption" sx={{ color: '#ffb74d' }}>EGO calcula con runs completos (su kriging decide dónde).</Typography>
+      )}
       {form.evaluator !== 'full' && isOpt && (
         <Typography variant="caption" sx={{ color: '#777' }}>
           El óptimo{pareto ? ` y hasta ${form.verifyPoints} puntos del frente` : ''} se verifican después con runs completos.

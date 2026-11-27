@@ -1442,8 +1442,8 @@ malla, el límite por espesor, el ROM POD, la topología, Monte Carlo, la simili
   extremos del rango) o sustituto RBF del DOE (entradas en coordenadas log: leyes de potencia exactas), con
   verificación final por run completo; el óptimo pasa a nueva versión y su run reproduce el del óptimo bit a bit.
   Hito `validate_explore.py`: Ishigami, ZDT1, canto óptimo −0.31 % vs Timoshenko, frente masa / flecha sobre los bordes
-  exactos verificado ≤ 0.24 %, E mínimo sobre el ROM exacto. Pendiente: Kriging / sustitutos aprendidos (11.8),
-  relleno adaptativo (EGO), parámetros enteros con gradiente, espesores de lámina (11.7).
+  exactos verificado ≤ 0.24 %, E mínimo sobre el ROM exacto. Kriging / sustitutos aprendidos y relleno adaptativo
+  (EGO): hechos en 11.8. Pendiente: parámetros enteros con gradiente, espesores de lámina (11.7).
 
 ### 11.4 Ensamblajes: uniones ampliadas (`fem/connectors.py`)
 
@@ -1554,6 +1554,34 @@ malla, el límite por espesor, el ROM POD, la topología, Monte Carlo, la simili
 - Generación de datos por DOE (11.3) cuando faltan; el sustituto declara su dominio de validez y error de
   validación cruzada, y **nunca sustituye al run** sin verificación (mismo principio que el ROM).
 - Más adelante: redes sobre la malla (GNN) para campos en geometrías distintas.
+
+**Estado (2026-11-26): hecho** (`learn/gp.py`, `field.py`, `ego.py`, `service.py`, API `/api/design/learn`, job
+`learn.train`, panel «Aprendizaje», evaluador `kriging` y método `ego` en Exploración).
+- Datos = los puntos con run completo de las exploraciones del árbol del estudio con exactamente el conjunto de
+  parámetros elegido (DOE, optimizaciones con runs completos, puntos de verificación); los puntos de ROM / sustituto
+  nunca entrenan. Modelo = SimulationRun `purpose='learn'` (hash = valores + `result_hash` de los runs + ajustes +
+  `LEARN_VERSION`; los ids de run no cuentan).
+- Kriging universal (Matérn 5/2 ARD o gaussiano, tendencia lineal con datos suficientes, nugget relativo, REML con
+  β y σ² perfilados, multiarranque), respuesta en log cuando es positiva, entradas en las coordenadas log de 11.3;
+  error declarado = LOO en forma cerrada (rms / máx relativo, NRMSE, cobertura del 95 %, MSSE); relevancia =
+  |∂μ/∂z| × rango (incluye la tendencia: 1/ℓ no dice nada de una ley de potencia en log).
+- Campo = POD (energía 1 − 1e-8, ≤ 20 modos) + un kriging por modo, std puntual, error LOO de campo (por run, agregado
+  y del máximo); nodos que se mueven (morph) = campo `coords`. Misma conectividad obligatoria: si no, solo métricas
+  con aviso. Paquete de superficie del campo predicho con su incertidumbre (`x_u_std`, `x_vm_std`) en Resultados.
+- Dominio de validez = caja de entrenamiento: fuera → `in_domain` false + distancia relativa. Verificación = runs
+  completos en los puntos (exploración `doe/points` con la predicción guardada): error relativo, z-score, dentro
+  del 95 %. El evaluador kriging en una optimización verifica el óptimo con run completo como el ROM / RBF.
+- EGO (Jones 1998) con runs completos: LHS inicial + nominal, mejora esperada × probabilidad de factibilidad,
+  Sobol 2048 + L-BFGS-B; respuestas sin log (con log, Branin al 1 % en 2 de 5 semillas; sin log 5 de 5).
+- Hito `validate_learn.py [--server] [--quick]` (~5 min): Branin NRMSE declarado / real 0.26 / 0.09 (n 15), 0.022 /
+  0.014 (30), 0.0043 / 0.0026 (60), cobertura real 1.00; 1/(b h³) exacto 1e-13; EGO Branin al 1 % en 18 / 21 / 27
+  evaluaciones; cilindro grueso J2 (p, σy), 24 + 8 runs: εp L2 declarado 2.1 % vs real 1.9 %, |u| 0.06 / 0.06 %,
+  97 % de los nodos dentro de ±2σ. Servidor: DOE 20 → sustituto (flecha LOO máx 0.34 %, relevancia canto 0.75),
+  predicción −0.9 % vs Timoshenko (= error del núcleo), masa exacta, fuera de dominio marcado, campos (E, F) en el
+  visor, verificación 0.02 %; EGO h = 36.185 mm en 8 runs (SLSQP 26 runs); SLSQP sobre el kriging verificado.
+- No hecho: estudios *similares* (embedding de FASE 8) como datos, GNN, sustitutos de series temporales / modos,
+  infill por lotes (q-EI), EGO con evaluador barato, modos POD con respuesta en log (el campo ∝ F/E queda al 4 % LOO
+  con 8 runs).
 
 ### 11.9 Reducción estructural y modelos conceptuales
 

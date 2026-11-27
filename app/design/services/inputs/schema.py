@@ -333,7 +333,7 @@ SPECIES = {'fields': {'D': nonneg('Difusividad D', 'm²/s'), 'decay': nonneg('De
                       'decay_unit': enum('Unidad de decaimiento', ['1/s', '1/h', '1/d', 'T90_h']),
                       'threshold': nonneg('Umbral'), 'c0': nonneg('Concentración inicial'),
                       'retardation': num('Retardo R', ge=1)}}
-OPTIMIZATION = {'fields': {'method': enum('Método', ['simp', 'levelset', 'doe', 'sizing', 'shape', 'pareto']),
+OPTIMIZATION = {'fields': {'method': enum('Método', ['simp', 'levelset', 'doe', 'sizing', 'shape', 'pareto', 'ego']),
                            'volume_fraction': num('Fracción de volumen', gt=0, lt=1),
                            'max_iterations': integer('Iteraciones máx.', ge=1, le=1000),
                            'filter_radius_mm': pos('Radio de filtro', 'mm'),

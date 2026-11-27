@@ -195,6 +195,14 @@ def canonical_inputs(spec: dict) -> dict:
         from app.design.services.twin.asbuilt import TWIN_VERSION
         ab['twin_version'] = TWIN_VERSION                  # bump when alignment / deviation / field change
         s['as_built'] = ab
+    if isinstance(s.get('learn'), dict):              # FASE 11.8: training data by content (result hashes)
+        from app.design.services.learn.service import LEARN_VERSION
+        lr = dict(s['learn'])
+        lr.pop('sources', None)
+        lr['training'] = sorted(({'values': p.get('values'), 'result_hash': p.get('result_hash')}
+                                 for p in lr.get('training') or []), key=lambda p: json.dumps(p, sort_keys=True))
+        lr['learn_version'] = LEARN_VERSION
+        s['learn'] = lr
     vel = (s.get('material') or {}).get('velocity')
     if isinstance(vel, dict) and vel.get('run_id'):    # transport on a fluid run's velocity: hash its content
         s['material']['velocity'] = _run_result_identity(vel['run_id'])

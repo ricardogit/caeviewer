@@ -1490,9 +1490,62 @@ elements, surface triangles, u, nodal σvM at a step, volume, node areas); never
   optimum's bit for bit; DOE LHS 24 (b, h) → Sobol ST h 0.93 vs b 0.14 → NSGA-II on the surrogate: 513 front points
   all on the exact front (edges b = b_min / h = h_max), 6 verified with full runs ≤ 0.24 %; ROM (E, load) → least E
   with u ≤ 2 mm = E·u0/u_adm to 1e-6 %, verification run u = 2.00000 mm (ROM error 5e-11). Tests `tests/test_explore.py`.
-- Not done: integer parameters in SLSQP (use COBYLA / Pareto), Kriging / learned surrogates (11.8), adaptive
-  infill (EGO), parameters without a value in the node, connector parameters through the ROM, stored-point cap for
-  long cheap runs (every evaluation is kept in the summary).
+- Not done: integer parameters in SLSQP (use COBYLA / Pareto), parameters without a value in the node, connector
+  parameters through the ROM, stored-point cap for long cheap runs (every evaluation is kept in the summary).
+  Kriging evaluator / EGO: FASE 11.8 below.
+
+## Learned Surrogates (FASE 11.8)
+
+`app/design/services/learn/` + API `/api/design/learn` (`learn_routes.py`), job `learn.train` (queue `solve`),
+SimulationRun `purpose='learn'`, files `SOLVER_DATA_DIR/learn/<id>/model.npz` + `model.json`.
+- **Data** (`service.collect`): the points with a `run_id` of the study tree's explorations whose parameter set is
+  exactly the chosen one (DOE / optimizations with full runs, verification points; ROM / surrogate points never
+  train), deduplicated by run. `spec['learn']` {parameters (union of ranges), training [{run_id, values, metrics,
+  result_hash}], sources, metrics, fields, settings {kernel, max_modes, pod_tol, log}}; the hasher keeps only values +
+  result_hash (+ `LEARN_VERSION`): same data → same hash whatever the run ids. ≥ 3 runs, ≤ `MAX_TRAIN` 500.
+- `gp.py` (DB-free): universal Kriging, Matérn 5/2 ARD | sqexp, trend linear when n ≥ 2(d+1)+2 else constant,
+  relative nugget, REML with β, σ² profiled (L-BFGS-B multistart, `warm`), duplicates averaged, response in log when
+  all > 0; inputs = `explore.surrogate.coords` (log for positive ranges → power laws exact, 1e-13). Closed-form LOO
+  {rms_rel, max_rel, nrmse, coverage95, msse} + `loo_points` (parity chart). `relevance()` = mean |∂μ/∂z_i| × span
+  over the training box (includes the trend; 1/ℓ alone said b > h on the beam). `predict` → mean / std / lo95 /
+  hi95; `expected_improvement`, `prob_le`. Restored bit for bit from `state()` (hyper given, no optimisation).
+- `field.py`: POD (thin SVD, energy 1 − `pod_tol`, ≤ `max_modes`) + one GP per mode (no log), std field
+  √Σσ_j²φ_j², LOO per run (mode LOO + truncation): rel_l2_mean / max / **pooled** (√Σ‖e‖²/Σ‖s‖²: not inflated by
+  almost-zero fields such as barely plastic runs), error of the field maximum. Any physics (J2, contact, fluids…).
+  Fields `FIELDS` u (3 comp.), vm, ep, T at the final / default step; identical element connectivity required
+  (array_hash of `elements`), else the fields are dropped with a warning (metrics still learned); moving nodes →
+  extra field `coords`. The parametric beam re-numbers its mesh when b / h change: fields need parameters that keep
+  the mesh (material, loads, morph amounts).
+- `ego.py` (DB-free): EGO (Jones 1998): nominal + LHS (`n_initial`, default max(2d+2, 6)), then GP models of the
+  objective and every constrained metric, EI × Π P(feasible) (P alone before a feasible point), Sobol 2048 + L-BFGS-B
+  on the 5 best; stop at `max_evals`, EI < `ei_tol`, or the maximiser already evaluated. **Responses without log**
+  (log flattened Branin's minimum: 2 / 5 seeds within 1 % in 30 evaluations, 5 / 5 without).
+- Explore integration: method `ego` (optimize, full runs only; points role initial / search, summary `ego` {history,
+  n_initial, n_evals, stopped, models}), DOE method `points` (`settings.points` ≤ `MAX_POINTS` 50, optional
+  `predict_model` → summary `verification` {points [{rel_error, z, within95, in_domain, predicted}], declared}),
+  evaluator `kriging` {model_id} (`KrigingEvaluator`: mean + `std` per point, `within_range`; the optimum verified
+  with a full run like ROM / RBF); setup lists `models`; OPTIMIZATION `method` enum gains `ego`.
+- `service.Model` (LRU 4): `predict(points)` → per point metrics {mean, std, lo95, hi95}, `in_domain` (training box
+  of the actual points), `outside_by` (relative); `field(values, key)`; `field_pack` = the `/surface` binpack (xyz
+  moved by `coords` when learned, u, vm + extra `x_u_std`, `x_vm_std`, other fields + std; header `predicted`).
+  `binpack.unpack_arrays` = inverse of `pack_arrays`.
+- API: `GET /<g>/setup` (sources, metrics, fields, models), `POST /<g>/train` (202; 422 no data), `GET /<g>/list`,
+  `GET /model/<id>` (+ job), `POST /model/<id>/predict {points}`, `GET /model/<id>/field?values=<json>&fields=`,
+  `POST /model/<id>/verify {points}` (202 = exploration doe/points).
+- UI: SolverPanel → «Aprendizaje» (`Solver/LearnPanel.jsx`, `stores/learnStore.js`: source parameter sets, metrics /
+  fields, LOO table, parity chart with 95 % bars, relevance, sliders → prediction ± interval, extrapolation warning,
+  «Verificar con run completo», «Campo predicho» → Results viewer via `openPack`); ExplorePanel: «Global con kriging
+  (EGO)» + evaluator «Sustituto aprendido». Tests `tests/test_learn.py`, `LearnPanel.test.jsx`.
+- Hito `python validate_learn.py [--server] [--server-only] [--quick] [--keep]` (~5 min; server = app in process +
+  worker): Branin declared / real NRMSE 0.26 / 0.09 (n 15), 0.022 / 0.014 (30), 0.0043 / 0.0026 (60), real coverage
+  1.00; EGO Branin within 1 % at evaluation 18 / 21 / 27; thick cylinder J2 (p, σy), 24 + 8 runs: εp pooled L2
+  declared 2.1 % vs real 1.9 %, |u| 0.06 / 0.06 %, 97 % of nodes inside ±2σ. Server: DOE 20 (b, h) → model (deflection
+  LOO max 0.34 %), prediction = kernel (−0.9 % vs Timoshenko = the kernel's error), mass exact, out of domain flagged,
+  fields dropped with a warning (beam re-meshed); (E, F) DOE 8 → field pack within 0.3 %; verification 0.02 %; EGO
+  h 36.185 mm in 8 runs (SLSQP 26); SLSQP on the kriging, optimum verified −0.18 %.
+- Not done: similar studies (FASE 8 embedding) as data, GNN fields on other geometries, time-series / modal
+  surrogates, batch infill (q-EI), EGO on a cheap evaluator, log-scaled POD coefficients (a field ∝ F/E is 4 % LOO
+  with 8 runs).
 
 ## Unified Input Validation (FASE 11.15)
 

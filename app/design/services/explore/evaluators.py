@@ -9,6 +9,8 @@
   with the ROM's base spec with only those values changed. Mass from the (morphed) base mesh volume.
 - ``SurrogateEvaluator`` — RBF of a finished DOE exploration with the same parameters (``surrogate.py``), extrapolation
   flagged; its declared error = the leave-one-out error.
+- ``KrigingEvaluator`` — a trained learned surrogate (FASE 11.8, ``learn.service``) with the same parameters: mean +
+  std per metric, outside the training box flagged.
 
 Metrics (all evaluators): max_u_mm, max_vm_mpa, mass_kg, volume_cm3, safety_factor, f1_hz, wall_time_s.
 """
@@ -296,6 +298,33 @@ class ROMEvaluator:
             m['safety_factor'] = limit / (m['max_vm_mpa'] * 1e6)
         self.n_evals += 1
         return {'status': 'ok', 'metrics': m, 'within_range': bool(ev.get('within_range', True))}
+
+
+# ── learned surrogate (FASE 11.8) ────────────────────────────────────────────
+
+class KrigingEvaluator:
+    kind = 'kriging'
+
+    def __init__(self, space, model_run):
+        from app.design.services.learn.service import LearnError, load
+        try:
+            self.model = load(model_run)
+        except LearnError as e:
+            raise EvaluatorError(str(e)) from e
+        if sorted(self.model.ids) != sorted(space.ids):
+            raise EvaluatorError('El sustituto aprendido tiene otros parámetros: elige exactamente los mismos.')
+        if not self.model.metrics:
+            raise EvaluatorError('El sustituto aprendido no tiene métricas (solo campos).')
+        self.space = space
+        self.model_id = str(model_run.id)
+        self.loo = {m: info['loo'] for m, info in self.model.summary['metrics'].items()}
+        self.n_evals = 0
+
+    def evaluate(self, values: dict) -> dict:
+        r = self.model.predict([values])[0]
+        self.n_evals += 1
+        return {'status': 'ok', 'metrics': {m: v['mean'] for m, v in r['metrics'].items()},
+                'std': {m: v['std'] for m, v in r['metrics'].items()}, 'within_range': r['in_domain']}
 
 
 # ── surrogate ────────────────────────────────────────────────────────────────

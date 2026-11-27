@@ -20,3 +20,16 @@ def pack_arrays(header: dict, arrays: list) -> bytes:
     head = json.dumps({**header, 'arrays': meta}).encode()
     pad = (-(4 + len(head))) % 4
     return struct.pack('<I', len(head)) + head + b'\0' * pad + b''.join(blobs)
+
+
+def unpack_arrays(body: bytes) -> tuple[dict, dict]:
+    """Inverse of ``pack_arrays`` → (header, {name: array}) (tests, validation scripts)."""
+    (n,) = struct.unpack('<I', body[:4])
+    header = json.loads(body[4:4 + n].decode())
+    start = 4 + n + ((-(4 + n)) % 4)
+    out = {}
+    for m in header['arrays']:
+        dt = np.dtype(m['dtype'])
+        cnt = int(np.prod(m['shape'])) if m['shape'] else 1
+        out[m['name']] = np.frombuffer(body, dt, cnt, start + m['offset']).reshape(m['shape'])
+    return header, out

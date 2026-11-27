@@ -17,8 +17,8 @@ import numpy as np
 
 from app.design.services.explore import doe as doe_mod
 from app.design.services.explore import optimize as opt
-from app.design.services.explore.evaluators import (METRICS, EvaluatorError, FullEvaluator, ROMEvaluator,
-                                                    SurrogateEvaluator)
+from app.design.services.explore.evaluators import (METRICS, EvaluatorError, FullEvaluator, KrigingEvaluator,
+                                                    ROMEvaluator, SurrogateEvaluator)
 from app.design.services.explore.params import ParamError, Space
 
 logger = logging.getLogger(__name__)
@@ -65,7 +65,9 @@ def make_evaluator(space, cfg: dict, run, spec: dict, ctx=None):
         return ROMEvaluator(space, db.session.get(SimulationRun, ev.get('rom_id')), spec)
     if kind == 'surrogate':
         return SurrogateEvaluator(space, db.session.get(SimulationRun, ev.get('doe_id')))
-    raise ExploreError(f'Evaluador desconocido «{kind}» (full | rom | surrogate).')
+    if kind == 'kriging':
+        return KrigingEvaluator(space, db.session.get(SimulationRun, ev.get('model_id')))
+    raise ExploreError(f'Evaluador desconocido «{kind}» (full | rom | surrogate | kriging).')
 
 
 class Recorder:
@@ -87,6 +89,8 @@ class Recorder:
              'role': role, 'feasible': bool(g is not None and all(x >= -FEAS_TOL for x in g))}
         if res.get('within_range') is False:
             p['extrapolated'] = True
+        if res.get('std'):
+            p['std'] = res['std']
         if predicted is not None:
             p['predicted'] = predicted
         self.points.append(p)
@@ -161,9 +165,86 @@ def sensitivities(space, points: list) -> dict:
     return out
 
 
+def run_points(rec: Recorder, space, cfg: dict, ctx):
+    """Explicit points (FASE 11.8 verification of a learned surrogate): full runs at ``settings.points``; with
+    ``settings.predict_model`` each point carries the model's prediction and the summary the predicted-vs-actual
+    errors, standardised errors (actual − mean)/std and whether the actual value fell in the 95 % interval."""
+    st = cfg.get('settings') or {}
+    model = None
+    if st.get('predict_model'):
+        from app.design.models.simulation import SimulationRun
+        from app.extensions import db
+        from app.design.services.learn.service import load
+        model = load(db.session.get(SimulationRun, st['predict_model']))
+    pts = st.get('points') or []
+    out = []
+    for k, vals in enumerate(pts):
+        if ctx:
+            ctx.check_cancel()
+            ctx.progress(100 * k / max(len(pts), 1), f'Run completo {k + 1}/{len(pts)}', force=True)
+        vals = {i: float(vals[i]) for i in space.ids}
+        pred = model.predict([vals])[0] if model is not None else None
+        p = rec.add(vals, rec.ev.evaluate(vals), role='verify',
+                    predicted={m: v['mean'] for m, v in pred['metrics'].items()} if pred else None)
+        if pred is None:
+            continue
+        err, zs, inside = {}, {}, {}
+        for m, v in pred['metrics'].items():
+            a = (p['metrics'] or {}).get(m)
+            if a is None:
+                continue
+            err[m] = (v['mean'] - a) / abs(a) if a != 0 else None
+            zs[m] = (a - v['mean']) / v['std'] if v['std'] > 0 else None
+            inside[m] = bool(v['lo95'] <= a <= v['hi95'])
+        out.append({'point': p['i'], 'status': p['status'], 'in_domain': pred['in_domain'], 'rel_error': err,
+                    'z': zs, 'within95': inside, 'predicted': pred['metrics']})
+    if model is not None:
+        rec.extra['verification'] = {'model_id': st['predict_model'], 'points': out,
+                                     'declared': {m: i['loo'] for m, i in model.summary['metrics'].items()}}
+
+
+def run_ego(rec: Recorder, space, cfg: dict, ctx):
+    """Efficient global optimization with full runs (FASE 11.8, ``learn.ego``): each evaluation is a recorded point
+    (role ``initial`` / ``search``); settings n_initial, max_evals, ei_tol, seed."""
+    from app.design.services.explore.surrogate import coords
+    from app.design.services.learn.ego import EGOError, ego
+    st = cfg.get('settings') or {}
+    objs, cons = cfg.get('objectives') or [], cfg.get('constraints') or []
+    if len(objs) != 1:
+        raise ExploreError('EGO optimiza un único objetivo.')
+    lo, hi = np.array(space.lo), np.array(space.hi)
+    budget = int(st.get('max_evals') or 30)
+    seen = {}
+
+    def F(u):
+        vals = space.values(u)
+        key = tuple(vals[i] for i in space.ids)
+        if key not in seen:
+            if ctx:
+                ctx.check_cancel()
+            seen[key] = rec.add(vals, rec.ev.evaluate(vals), role='initial' if len(seen) < n0 else 'search')
+        p = seen[key]
+        return p['metrics'] if p['status'] == 'ok' else None
+
+    def prog(it, n, best):
+        if ctx:
+            ctx.progress(100 * n / budget, f"EGO iteración {it}: {n} runs, mejor {'—' if best is None else f'{best:.6g}'}",
+                         force=True)
+    n0 = int(st.get('n_initial') or max(2 * space.d + 2, 6))
+    try:
+        res = ego(F, space.d, objs[0], cons, n_initial=n0, budget=budget, tol=float(st.get('ei_tol') or 1e-4),
+                  seed=int(st.get('seed') or 0), init=[space.nominal_unit()],
+                  coords=lambda U: coords(lo + np.asarray(U) * (hi - lo), lo, hi), progress=prog)
+    except EGOError as e:
+        raise ExploreError(str(e)) from e
+    rec.extra['ego'] = {k: res[k] for k in ('history', 'n_initial', 'n_evals', 'stopped', 'models')}
+
+
 def run_doe(rec: Recorder, space, cfg: dict, ctx):
     st = cfg.get('settings') or {}
     method = cfg.get('method') or 'lhs'
+    if method == 'points':
+        return run_points(rec, space, cfg, ctx)
     levels = [p.get('levels') or int(st.get('levels') or 3) for p in space.params]
     U = doe_mod.sample(method, space.d, st.get('n_samples'), levels, int(st.get('seed') or 0))
     if st.get('include_nominal'):
@@ -209,6 +290,10 @@ def run_optimize(rec: Recorder, space, cfg: dict, ctx):
         raise ExploreError('El frente de Pareto necesita dos o más objetivos.')
     if not pareto and len(objs) != 1:
         raise ExploreError('El dimensionado / la forma optimizan un único objetivo (usa Pareto para varios).')
+    if method == 'ego':
+        if rec.ev.kind != 'full':
+            raise ExploreError('EGO trabaja con runs completos (su propio kriging decide dónde calcular).')
+        return _ego_dispatch(rec, space, cfg, ctx)
     BIG = 1e30
     by_key: dict = {}
 
@@ -253,6 +338,11 @@ def run_optimize(rec: Recorder, space, cfg: dict, ctx):
     rec.extra.update(_best(rec, objs))
     if rec.ev.kind != 'full':
         verify(rec, space, cfg, ctx)
+
+
+def _ego_dispatch(rec, space, cfg, ctx):
+    run_ego(rec, space, cfg, ctx)
+    rec.extra.update(_best(rec, cfg.get('objectives') or []))
 
 
 def verify(rec: Recorder, space, cfg: dict, ctx):
@@ -312,7 +402,8 @@ def run_explore(ctx, run_id: str, spec: dict) -> dict:
         ev = make_evaluator(space, cfg, run, spec, ctx)
         rec = Recorder(run_id, space, cfg, ev)
         if getattr(ev, 'loo', None):
-            rec.extra['surrogate'] = {'doe_id': ev.doe_id, 'loo': ev.loo}
+            rec.extra['surrogate'] = {'doe_id': getattr(ev, 'doe_id', None), 'model_id': getattr(ev, 'model_id', None),
+                                      'loo': ev.loo}
         if cfg.get('kind') == 'doe':
             run_doe(rec, space, cfg, ctx)
         elif cfg.get('kind') == 'optimize':
