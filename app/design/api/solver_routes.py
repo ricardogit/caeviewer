@@ -535,6 +535,8 @@ def export_deck(run_id):
     if not run:
         return jsonify({'error': 'Run not found'}), 404
     fmt = request.args.get('format', 'inp').lower()
+    if fmt in GIS_FORMATS:                    # same URL as the GIS export of shallow-water runs (FASE 10.7)
+        return run_export(run_id)
     spec = dict(run.solver_config or {})
     if run.purpose not in ('run', 'reproduce'):
         return jsonify({'error': f'Los runs «{run.purpose}» no se exportan (la malla final no sale de la '
@@ -1086,7 +1088,9 @@ def run_surface(run_id):
                     headers={'Cache-Control': 'private, max-age=3600'})
 
 
-@bp.route('/<string:run_id>/export', methods=['GET'])
+GIS_FORMATS = ('geotiff', 'tif', 'tiff', 'netcdf', 'nc', 'kmz', 'kml')
+
+
 def run_export(run_id):
     """GIS export of a shallow-water run (FASE 10.7): ?format=geotiff|netcdf|kmz, field (geotiff/kmz; netcdf:
     ``fields`` comma list, default all), step (geotiff; default final), res_m, crs utm|wgs84 (kmz is always WGS84),

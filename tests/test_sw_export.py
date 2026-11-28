@@ -159,3 +159,28 @@ def test_errors(tmp_path, rf):
         f.attrs['summary_json'] = json.dumps({'physics': ['structural']})
     with pytest.raises(gx.ExportError):
         gx.RunFields(str(p))
+
+
+def test_export_url_dispatches_gis_formats(monkeypatch):
+    """/api/design/solver/<run>/export is one URL for the solver decks (inp / bdf) and the GIS export: a GIS format
+    must reach run_export (a second @bp.route on the same rule was never reached: the deck route answered 422)."""
+    from flask import Flask
+    from app.design.api import solver_routes as sr
+    seen = []
+    monkeypatch.setattr(sr, 'run_export', lambda run_id: (seen.append(run_id), ('gis', 200))[1])
+
+    class _Run:
+        purpose, solver_config = 'env_mc', {}
+
+    monkeypatch.setattr(sr.db.session, 'get', lambda model, run_id: _Run(), raising=False)
+    app = Flask(__name__)
+    for fmt in ('geotiff', 'netcdf', 'kmz'):
+        with app.test_request_context(f'/x?format={fmt}'):
+            assert sr.export_deck('abc') == ('gis', 200)
+    assert seen == ['abc'] * 3
+
+
+def test_single_export_rule():
+    rules = [r.rule for r in __import__('app').create_app().url_map.iter_rules() if r.rule.endswith('/export')
+             and 'solver' in r.rule]
+    assert len(rules) == 1

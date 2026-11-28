@@ -219,6 +219,12 @@ def monte_carlo(rom_id):
     rom = _rom(run)
     if rom is None:
         return jsonify({'error': 'Archivo del ROM no encontrado.'}), 404
+    try:
+        n_req = int(cfg.get('n_samples') or 1000)
+    except (TypeError, ValueError):
+        return jsonify({'error': 'Número de muestras inválido.', 'kind': 'settings'}), 422
+    if not 10 <= n_req <= 20000:
+        return jsonify({'error': 'Número de muestras entre 10 y 20 000.', 'kind': 'settings'}), 422
     try:                                         # dry check of the settings on a few samples
         sc.monte_carlo(rom, {**cfg, 'n_samples': 10}, [])
     except (sc.ScenarioError, TypeError, ValueError, KeyError) as e:

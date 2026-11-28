@@ -1333,6 +1333,21 @@ Estrategia por escala:
 - FASE 5: ROM de escenarios (caudal de vertido, posición del emisario) para exploración rápida.
 - Tiers: el 2D de aguas someras cabe en Tier 0–1 para bahías y estuarios típicos; el 3D estratificado en Tier 2–3.
 
+**Estado (2026-11-28): hecho; con 10.8 cierra la FASE 10.** Escenarios de vertido (`app/design/services/env/`, API
+`/api/design/env`, panel «Ambiental»): el transporte pasivo es lineal en la masa vertida, así que un run de aguas someras
+por escenario de viento con un trazador de respuesta unitaria por posición candidata × nodo de T90 × nodo de D da un ROM
+que evalúa cualquier caudal / concentración / posición / T90 / D en 0.3 ms; Monte Carlo sobre él → mapa de probabilidad
+de superar el umbral, probabilidad en puntos con intervalo de Wilson, horas sobre el umbral, sensibilidades. Datos de
+campo (CSV de mareógrafos, correntímetros y muestras) → correlación con un run y calibración de T90 / D sobre el ROM y de
+Manning con reruns. Nodo ESPECIE y arista USA FLUJO; exportación SIG GeoTIFF / NetCDF / KMZ. Encontrado al escribir el
+hito: la exportación SIG nunca se ejecutaba (dos rutas en la misma URL que la exportación de mazos: respondía la del
+mazo con 422) y el Monte Carlo aceptaba cualquier número de muestras. Hito `validate_env.py`: superposición exacta a la
+precisión float32 en orden 1, 9.8e-5 con el limitador MUSCL; T90 entre nodos 2.6e-4 con 5 nodos; probabilidad Monte Carlo
+= la exacta dentro de 2 σ en todo el mapa; T90 y Manning recuperados de datos sintéticos (−0.16 % / exacto); caso marino
+de punta a punta (10.10) por la cola: bahía con marea, emisario de E. coli con T90, viento → ROM (validación 7.5e-4) →
+P(punto de baño) 0.436 [0.415, 0.458] → mapas SIG → datos de campo → T90 calibrado y escrito en el estudio → TELEMAC-2D
+sobre la misma malla (η 1e-3 del rango). Pendiente: dilución de campo cercano del emisario, dispersión de Elder.
+
 ### 10.8 Adaptadores externos (validación cruzada y casos fuera de alcance)
 
 - TELEMAC-2D/3D + WAQTEL, Delft3D FM / D-Water Quality, OpenFOAM (scalarTransportFoam, interFoam), MODFLOW 6 +

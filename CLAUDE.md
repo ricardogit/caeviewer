@@ -259,6 +259,7 @@ src/
 | `/api/design/graph` | `graph_routes.py` | Design graph CRUD, validation, topological sort |
 | `/api/design/validation` | `validation_routes.py` | Experiments, correlation, recalibration (FASE 8) |
 | `/api/design/solver` | `solver_routes.py` | Launch FEM simulations (async), stream progress, results, `/surface`, `/preflight` |
+| `/api/design/env` | `env_routes.py` | Outfall scenario ROM, exceedance Monte Carlo, field data, calibration (FASE 10.7) |
 | `/api/design/post` | `post_routes.py` | Hot spots, run comparison, dashboard, history, HTML report (FASE 11.2) |
 | `/api/design/explore` | `explore_routes.py` | DOE, sensitivities, sizing / shape / Pareto optimization, promotion (FASE 11.3) |
 | `/api/design/frame` | `frame_routes.py` | Frames: section catalog / properties, «paso a sólido» (FASE 11.9) |
@@ -1349,6 +1350,54 @@ positive pushes inward), `gravity` (uses material rho). Solid elements have tran
   Caveats: one explicit time step for all modes (no mode splitting: Δt set by the external gravity wave, cost ∝ L ×
   2-D cost — 286 cells × 6 layers × 3 h = 93 s), σ layers only (no z levels), Mellor–Yamada not implemented, no surface
   heat flux / evaporation, outfall in one cell and one layer (no near-field plume model).
+- **Environmental integration** (FASE 10.7, `app/design/services/env/` + API `/api/design/env`, `env_routes.py`):
+  **outfall scenario ROM** (`scenarios.py`, DB-free): passive transport is linear in the source mass → c = c_bg + Σ m_i
+  G_i; `layout(spec, settings)` = one unit-response tracer per (candidate position, λ node, D node) (+ background when a
+  boundary c_in or c0 ≠ 0), ≤ `MAX_TRACERS` 64, ≤ `MAX_BYTES` 800 MB; `run_spec` = one shallow-water run (2-D or σ
+  layers) per wind scenario (`winds` [{label, speed, direction, weight}] or the study's wind) with the outfalls as
+  `mass_rate` rows (candidate positions carry tracer mass only, no water); `ScenarioROM` G[w, tracer, step, node]
+  float32, λ interpolated **geometrically** (log c linear in λ), D linearly, max over the **output steps** (the kernel's
+  own `cmax` is tracked every step: compare with its `c` series); `evaluate` (cmax, tmax, c_final, hours above the
+  threshold), `monte_carlo` (Q / c / T90 / D: fixed | normal | lognormal | uniform, candidate weights, categorical wind →
+  P(max_t c > threshold) per node, Wilson interval at points, mean / p95, hours above, Spearman sensitivities, 10…20000
+  samples, n·N ≤ 6e7). Jobs (`runner.py`): `env.scenarios` → SimulationRun `purpose='env_rom'` (HDF5 like a
+  shallow-water run: nominal series, cmax, tmax, hours above; `SOLVER_DATA_DIR/env_rom/<id>/rom.npz`; validation =
+  one full run off the λ / D nodes: max |Δc_max| / peak, areas above the threshold), `env.mc` → `purpose='env_mc'`
+  (fields prob, cmax_mean, cmax_p95, tabove_mean; `area_prob_m2` at 1 / 5 / 10 / 50 / 90 %), `env.calibrate` →
+  `purpose='env_cal'` (Manning n by golden section on log n with reruns, `obs_misfit` on levels / currents). **Field
+  data** (`field_data.py`): CSV label / lon / lat / time (hours with unit or ISO dates vs `start`) / quantity (eta,
+  speed, u, v or a species, `@surface|@bottom`) / value [/ std], Spanish or English headers; `Locator` = barycentric in
+  space + linear in time; `correlate_run` (metrics per quantity, concentrations also in log10, factor-2 fraction) →
+  SimExperimentCorrelation(kind='field'); `calibrate_on_rom` = T90 and / or D on the ROM (grid + golden section on the
+  log10 RMSE, no reruns), `apply` writes T90 / D into the MATERIAL species row or SPECIES node. API: `GET /<g>/setup`,
+  `POST /<g>/rom` (422 settings), `GET /<g>/list`, `GET /run/<id>`, `POST /rom/<id>/evaluate` (binpack surface of the
+  scenario), `POST /rom/<id>/mc` (202; n_samples outside 10…20000 → 422 — the dry check used to override it), `POST|GET
+  /<g>/field`, `POST /field/<id>/correlate`, `POST /field/<id>/calibrate {param t90 | D | t90+D (rom_id) | manning
+  (job), apply, range}`, `GET /cal/<id>`. Graph: node **SPECIES** (one species, appended to the MATERIAL's list) and
+  edge **USES_FLOW** (RESULT node with `linked_run_id` of another study ↔ transport MATERIAL → velocity from that run,
+  `_env_inputs`). **GIS export** (`app/geodata/export.py`: exact P1 rasterisation, GeoTIFF float32 + GeoKeys, NetCDF
+  CF-1.8 with series, KMZ with a GroundOverlay per step + iso-line of the threshold + placemarks) at `GET
+  /api/design/solver/<run>/export?format=geotiff|netcdf|kmz` — the same URL as the solver decks: `export_deck`
+  dispatches the GIS formats (`GIS_FORMATS`) to `run_export` (two `@bp.route` on that rule left the GIS export
+  unreachable: 422 «no se exportan»). UI: SolverPanel → «Ambiental» (`Solver/EnvScenarioPanel.jsx`), Results
+  `SWTools.jsx` / `swOverlays.js` (velocity arrows, log scale, iso-line, GIS export menu, probe series). Tests
+  `tests/test_env_scenarios.py`, `test_env_integration.py`, `test_sw_export.py`.
+  Hito `python validate_env.py [--no-server] [--server-only] [--cases 1,2]` (~8 min local + ~10 min server, worker
+  needed): estuary 4 × 1 km (M2 + river + wind, E. coli outfall off at 2 h): ROM = full run with 3× the concentration
+  3.5e-8 of the peak at order 1 (float32), 9.8e-5 at order 2 (MUSCL limiter), candidate position 1.8e-2 (the outfall
+  water stays at the nominal position); T90 between λ nodes (8 / 17 h in 6–24 h) 3.4e-3 / 1.6e-3 / 2.6e-4 with 2 / 3 / 5
+  nodes; Monte Carlo vs the exact P (max_t c monotone in c and T90 → bisection on the ROM's responses): lognormal c,
+  4000 samples, 126 nodes max |ΔP| 0.015 = 1.95 σ, uniform T90 0.007 = 1.33 σ, beach point inside the Wilson interval,
+  0.36 ms per scenario; field data: T90 9 h (between nodes) recovered 8.985 h without noise (−0.16 %), 8.95 ± 0.23 h with
+  5 % noise (5 seeds), Manning 0.035 recovered 0.0350 in 10 reruns. Server = FASE 10.10 marine case: synthetic bay
+  (shapefile + GeoTIFF + harmonics), E. coli outfall (T90 24 h, threshold 100 UFC/100 mL), salinity, wind 8 m/s → kernel
+  → ROM (calm / WSW 8 m/s, candidate position, T90 12–48 h: 6 tracers, 3 runs, ~8 min) validation 7.5e-4, areas above
+  the threshold equal; scenario WSW 8 m/s, T90 24 h = the study's run −5.9e-9; Monte Carlo 2000 samples (lognormal c,
+  normal Q, uniform T90, 50 / 50 position, 40 / 60 wind): P(bathing point in the plume) 0.436 [0.415, 0.458], map max
+  0.507, area P > 5 % 5.9 km², position dominates (Spearman −0.75); GeoTIFF / NetCDF / KMZ of the probability map; field
+  CSV → correlation exact (η 3e-6 m), T90 from 40 h → 23.84 h written to the study; TELEMAC-2D on the same mesh η RMS 1e-3
+  of the range, E. coli mass −1.3e-4. Not done: near-field outfall dilution, Elder dispersion, the discharge position as
+  a continuous ROM parameter.
 - **Structural dynamics** (FASE 11.1, `fem/dynamics.py` + `fem/dyn_run.py`): spec `analysis` {type modal | harmonic |
   transient} (absent / static → the static kernel, hashes unchanged), linear elastic iso / ortho, structural only,
   dispatched in `_solve` after assembling K. Consistent mass with the 14-point degree-5 rule (exact for T10;
