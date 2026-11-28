@@ -1433,8 +1433,8 @@ positive pushes inward), `gravity` (uses material rho). Solid elements have tran
   modal / direct vs exact 1.6e-6, beam 20 modes + residual = direct 3.5e-7, ω → 0 = static 1.5e-10; Newmark order
   2.00, step DAF 2.00004, HHT damps, damped beam settles on the static value; CalculiX *FREQUENCY = kernel with the
   4-point mass ≤ 2.2e-7 (exact mass: 1.3–1.9e-4 at mode 8 = CalculiX's under-integration); server: ANALYSIS node →
-  queue → 6 modes in the pack. Tests `tests/test_dynamics.py`, `AnalysisFields.test.jsx`. Not done: base excitation
-  / spectrum / PSD, MAC between runs, modal correlation (FASE 8), modal ROM.
+  queue → 6 modes in the pack. Tests `tests/test_dynamics.py`, `AnalysisFields.test.jsx`. Not done: MAC
+  between runs, modal correlation (FASE 8), modal ROM (base excitation / spectrum / PSD: below).
 - **Linear buckling and pre-stressed modal** (`fem/buckling.py`, dispatched by `dyn_run`): static state of the study's
   loads on the `dynamics.Reduced` system (supports or assembly constraints; u = Tq + g), σ₀ = D B u₀ at the
   integration points, **initial-stress matrix** K_G = ∫ ∇Nᵀ S(σ₀) ∇N dV ⊗ I₃ (14-point degree-5 rule: exact for
@@ -1466,6 +1466,41 @@ positive pushes inward), `gravity` (uses material rho). Solid elements have tran
   light, CalculiX contrast through the queue 1.9e-7, pre-stressed modal study. Tests `tests/test_buckling.py`,
   `AnalysisFields.test.jsx`, `CalculixTools.test.jsx`. Not done: non-linear (imperfection / arc-length) buckling,
   shells / frames buckling (MITC3, Timoshenko members have no K_G), thermal pre-stress, bolt preload in σ₀.
+- **Base excitation, response spectrum, random vibration** (`fem/base_excitation.py`, dispatched by `dyn_run`): spec
+  `analysis.base` {direction (normalised), accel m/s²} = **all supports move together** (relative formulation u = u_r +
+  r u_g, K r = 0; reduced force −TᵀMr·a; assembly constraints allowed, a free body → error «rígido»). Results are
+  **relative to the base**; probes add the absolute acceleration (ü_r + d a_g); base force = −Fb·q̈ + m_d a_g (`moving
+  _mass_kg` = dᵀMr). With consistent mass the base load is exactly the body force −ρad (test 1e-10). **Harmonic /
+  transient** + base: `F` override in `dynamics.harmonic/transient` (study loads are added), summary `.base`
+  {base_force_N, moving_mass_kg}, harmonic probes `transmissibility` (|abs accel| / A), transient λ(t) scales the base
+  acceleration (table = accelerogram). **Spectrum** (`type 'spectrum'`, `spectrum` {points [[T s | f Hz, Sa m/s²]],
+  abscissa period | frequency} linear, ends held; `combination` cqc (default, Der Kiureghian ρ with per-mode ζ) | srss,
+  `missing_mass` → static solve of (TᵀMr − MΦΓ)·ZPA (Sa at T = 0 / highest frequency) combined SRSS; ζ default 5 %):
+  q_i = Γ_i Sa(f_i)/ω_i², sign of the dominant mode, **stresses combined per component then von Mises**; summary
+  `spectrum` {modes [f, period, Sa, Γ, mass_fraction, q_peak, base_shear_N, max_u_mm], mass_fraction_sum, missing_mass,
+  base_shear_N, max_u/vm, probes}; `dynamic` kind `spectrum` (step 0 = combined, then each mode's peak). **Random**
+  (`type 'random'`, `psd` {points [[f, G (m/s²)²/Hz]]} log-log, linear next to a zero end, 0 outside): grid refined ±6
+  half-power bandwidths around each mode (`psd_grid`), modal covariance C_ij = ∫G Re(H_iH_j*) df, RMS = √diag(RCRᵀ),
+  **exact von Mises RMS** √tr(QΣ_s) (Segalman), probe ASD of u and absolute acceleration, spectral moments (ν₀⁺);
+  summary `random` {input_rms_g, modes [q_rms], max_u_rms_mm, max_von_mises_rms_mpa, base_force_rms_N, probes, freqs_hz};
+  `dynamic` kind `random` values [1, 3] (1σ, **3σ default step** = what dashboard / targets / hot spots read). Graph
+  ANALYSIS `analysis_type` spectrum | random (`base_dir` x|y|z|custom + `base_dx..dz`, `spectrum_table` + `spectrum_unit`
+  g | m/s2 + `spectrum_abscissa`, `combination`, `missing_mass`; `psd_table` + `psd_unit` g2/Hz | (m/s2)2/Hz),
+  harmonic / transient `base_excitation` + `base_accel` / `base_accel_unit` (`_base_excitation`, `_xy_table`); no study
+  load needed. Export → ExportError; ROM / topology / … → 422 `dynamic_unsupported`. UI `AnalysisFields.jsx` (`XYTable`
+  «x, y» per line, `ec8Spectrum` EC8 type 1 A–E with η(ζ), NAVMAT P-9492 preset, base switch), `DynamicTools.jsx`
+  (`PICKED_KINDS` / `ANIMATED_KINDS`, SpectrumTable, RandomTable, ASD / transmissibility / base force charts, rows).
+  Hito `python validate_base_excitation.py [--no-server] [--server-only] [--quick]` (~3 min): harmonic base = absolute
+  solve with moving supports 6.4e-8, transmissibility → 1 and base force → m·A at 2 Hz; step base acceleration = an
+  absolute Newmark with moving supports 6.6e-9, DAF 2.004; column 3 m, two bending modes 2 % apart, synthetic
+  accelerogram → its SDOF spectrum vs time histories (Rayleigh ζ 5 % at both modes): tip −0.4 %, base force at 45° /
+  base force along y: CQC 0.988, SRSS 0.709 (in-phase close modes); one direction 0.88 of the history (higher modes
+  near-rigid, no Gupta rigid-response term); random vs direct integration of the absolute FRF (no modes) tip |u| RMS
+  1.5e-4, absolute acceleration 1.1e-4, **von Mises RMS at every node 3.0e-4**, ν₀⁺ ≈ f₁, single mode = Miles 1.8e-4;
+  server: spectrum (EC8 table in g) / random (NAVMAT) / harmonic base graph studies through the queue = local bit for bit,
+  dashboard, hot spots on 3σ, schema 422. Tests `tests/test_base_excitation.py`, `AnalysisFields.test.jsx`. Not done:
+  multi-support (differential) excitation, Gupta / rigid-response combination, three-direction 100-40-40 / SRSS of
+  directions, fatigue from PSD (Dirlik: with the failure criteria item), spectrum / PSD in the export decks.
 - **Performance caveat (Windows, OpenBLAS numpy):** batched tiny `np.linalg.solve` in `tet_batch._jac` is ~60× slower
   with OpenBLAS threading on a loaded machine (0.54 s vs 0.009 s per 8000 elements); `OPENBLAS_NUM_THREADS=1` for the
   worker / scripts (backend suite 82 s → 45 s). Not changed in code.

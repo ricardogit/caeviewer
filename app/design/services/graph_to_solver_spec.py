@@ -1815,7 +1815,9 @@ def _joint_node(ctx: dict, node, spec: dict, kind: str) -> None:
     spec.setdefault('welds', []).append(e)
 
 
-ANALYSIS_TYPES = ('static', 'modal', 'harmonic', 'transient', 'buckling')
+ANALYSIS_TYPES = ('static', 'modal', 'harmonic', 'transient', 'buckling', 'spectrum', 'random')
+BASE_DIRS = {'x': [1.0, 0.0, 0.0], 'y': [0.0, 1.0, 0.0], 'z': [0.0, 0.0, 1.0]}
+PSD_UNITS = {'g2/Hz': 9.80665 ** 2, '(m/s2)2/Hz': 1.0}
 TIME_UNITS_S = {'s': 1.0, 'ms': 1e-3}
 
 
@@ -1834,7 +1836,7 @@ def _analysis(spec: dict, nodes: list) -> None:
     kind = p.get('analysis_type')
     if kind not in ANALYSIS_TYPES:
         raise GraphSpecError(f'"{lbl}": tipo de análisis «{kind}» desconocido (static | modal | harmonic | transient '
-                             '| buckling).')
+                             '| buckling | spectrum | random).')
     if kind == 'buckling':
         spec['analysis'] = {'type': 'buckling',
                             'n_modes': int(_num(p, 'n_modes', lbl, 'el número de modos', default=4, positive=True))}
@@ -1853,7 +1855,10 @@ def _analysis(spec: dict, nodes: list) -> None:
         a['damping'] = {'alpha': _num(p, 'alpha', lbl, 'α de Rayleigh', default=0.0, nonneg=True),
                         'beta': _num(p, 'beta', lbl, 'β de Rayleigh', default=0.0, nonneg=True)}
     else:
-        a['damping'] = {'zeta': _num(p, 'zeta', lbl, 'el amortiguamiento ζ', default=2.0, nonneg=True) / 100.0}
+        a['damping'] = {'zeta': _num(p, 'zeta', lbl, 'el amortiguamiento ζ', default=5.0 if kind == 'spectrum' else 2.0,
+                                     nonneg=True) / 100.0}
+    if kind in ('spectrum', 'random') or p.get('base_excitation'):
+        a['base'] = _base_excitation(p, lbl, accel=kind in ('harmonic', 'transient'))
     probes = [[q.get('x'), q.get('y'), q.get('z')] if isinstance(q, dict) else q for q in (p.get('probes') or [])]
     probes = [q for q in probes if q and len(q) >= 3 and all(v not in (None, '') for v in q[:3])]
     if probes:
@@ -1863,6 +1868,28 @@ def _analysis(spec: dict, nodes: list) -> None:
             raise GraphSpecError(f'"{lbl}": los puntos de medida necesitan x, y, z en mm.')
     if p.get('n_output') not in (None, ''):
         a['n_output'] = int(_num(p, 'n_output', lbl, 'el número de resultados guardados', positive=True))
+    if kind == 'spectrum':
+        acc = _unit(ACCEL_UNITS, p.get('spectrum_unit') or 'g', node, 'g')
+        absc = p.get('spectrum_abscissa') or 'period'
+        if absc not in ('period', 'frequency'):
+            raise GraphSpecError(f'"{lbl}": la abscisa del espectro es «period» (s) o «frequency» (Hz).')
+        a.update({'n_modes': int(_num(p, 'n_modes', lbl, 'el número de modos', default=20, positive=True)),
+                  'spectrum': {'points': [[x, y * acc] for x, y in _xy_table(p.get('spectrum_table'), lbl,
+                                                                           'la tabla del espectro (abscisa, Sa)')],
+                               'abscissa': absc},
+                  'combination': 'srss' if p.get('combination') == 'srss' else 'cqc',
+                  'missing_mass': bool(p.get('missing_mass'))})
+        spec['analysis'] = a
+        return
+    if kind == 'random':
+        un = p.get('psd_unit') or 'g2/Hz'
+        if un not in PSD_UNITS:
+            raise GraphSpecError(f'"{lbl}": unidad de PSD «{un}» no reconocida (g2/Hz | (m/s2)2/Hz).')
+        a.update({'n_modes': int(_num(p, 'n_modes', lbl, 'el número de modos', default=30, positive=True)),
+                  'psd': {'points': [[x, y * PSD_UNITS[un]] for x, y in _xy_table(p.get('psd_table'), lbl,
+                                                                                 'la tabla de la PSD (f, G)')]}})
+        spec['analysis'] = a
+        return
     if kind == 'harmonic':
         a.update({'f_start': _num(p, 'f_start', lbl, 'la frecuencia inicial', default=0.0, nonneg=True),
                   'f_end': _num(p, 'f_end', lbl, 'la frecuencia final', positive=True),
@@ -1896,6 +1923,46 @@ def _analysis(spec: dict, nodes: list) -> None:
         raise GraphSpecError(f'"{lbl}": función temporal «{lt}» desconocida (step | ramp | half_sine | sine | table).')
     a['load_time'] = load_time
     spec['analysis'] = a
+
+
+def _xy_table(rows, lbl: str, what: str) -> list:
+    """[[x, y], …] or [{x, y}, …] → floats (≥ 2 rows)."""
+    out = []
+    for r in rows or []:
+        try:
+            x, y = (r.get('x'), r.get('y')) if isinstance(r, dict) else (r[0], r[1])
+            out.append([float(x), float(y)])
+        except (TypeError, ValueError, IndexError, KeyError):
+            raise GraphSpecError(f'"{lbl}": {what} necesita pares de números.')
+    if len(out) < 2:
+        raise GraphSpecError(f'"{lbl}": {what} necesita al menos 2 puntos.')
+    return out
+
+
+def _base_excitation(p: dict, lbl: str, accel: bool) -> dict:
+    """ANALYSIS base excitation: ``base_dir`` x | y | z | custom (``base_dx..dz``), ``base_accel`` + ``base_accel_unit``
+    m/s² | g (harmonic amplitude / transient scale of λ(t); the spectrum / PSD carry their own amplitude)."""
+    k = p.get('base_dir') or 'x'
+    if k == 'custom':
+        try:
+            d = [float(p.get(c) or 0) for c in ('base_dx', 'base_dy', 'base_dz')]
+        except (TypeError, ValueError):
+            raise GraphSpecError(f'"{lbl}": la dirección de la base necesita dx, dy, dz numéricos.')
+        if not any(d):
+            raise GraphSpecError(f'"{lbl}": la dirección de la base no puede ser nula.')
+    elif k in BASE_DIRS:
+        d = BASE_DIRS[k]
+    else:
+        raise GraphSpecError(f'"{lbl}": dirección de la base «{k}» desconocida (x | y | z | custom).')
+    b = {'direction': d}
+    if accel:
+        u = ACCEL_UNITS.get(p.get('base_accel_unit') or 'g')
+        if u is None:
+            raise GraphSpecError(f'"{lbl}": unidad de aceleración «{p.get("base_accel_unit")}» no reconocida (m/s2 | g).')
+        b['accel'] = _num(p, 'base_accel', lbl, 'la aceleración de la base', default=1.0) * u
+        if b['accel'] == 0:
+            raise GraphSpecError(f'"{lbl}": la aceleración de la base debe ser ≠ 0.')
+    return b
 
 
 RANS_MODELS = {'rans_k_epsilon': 'k_epsilon', 'rans_k_omega_sst': 'k_omega_sst'}   # graph flow_model → spec model

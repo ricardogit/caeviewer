@@ -33,7 +33,7 @@ FIELD_MATERIALS = {'newtonian_fluid': 'un fluido', 'linear_magnetic': 'un materi
                    'scalar_transport': 'transporte de especies', 'porous_medium': 'agua subterránea (Darcy)',
                    'shallow_water': 'aguas someras', 'piezoelectric': 'un material piezoeléctrico',
                    'thermopiezoelectric': 'un material termo-piezoeléctrico'}
-DYNAMIC = ('modal', 'harmonic', 'transient', 'buckling')
+DYNAMIC = ('modal', 'harmonic', 'transient', 'buckling', 'spectrum', 'random')
 
 
 def _r(kind: str, message: str) -> dict:

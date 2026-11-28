@@ -314,6 +314,10 @@ CONNECTOR = {
 DAMPING = {'damping_kind': enum('Amortiguamiento', ['modal', 'rayleigh']), 'zeta': num('ζ', '%', ge=0, lt=100),
            'alpha': nonneg('α de Rayleigh', '1/s'), 'beta': nonneg('β de Rayleigh', 's'),
            'n_output': integer('Resultados guardados', ge=1, le=60), 'probes': {'type': 'list', 'label': 'Puntos de medida'}}
+BASE = {'base_dir': enum('Dirección de la base', ['x', 'y', 'z', 'custom']), 'base_dx': num('dx'),
+        'base_dy': num('dy'), 'base_dz': num('dz')}
+BASE_ACCEL = {'base_excitation': boolean('Excitación de base'), **BASE,
+              'base_accel': num('Aceleración de la base'), 'base_accel_unit': enum('Unidad', ['g', 'm/s2'])}
 ANALYSIS = {
     'discriminator': 'analysis_type', 'default': 'static',
     'fields': {},
@@ -326,14 +330,23 @@ ANALYSIS = {
         'harmonic': {'fields': {'f_start': nonneg('f inicial', 'Hz'), 'f_end': pos('f final', 'Hz', required=True),
                                 'n_freq': integer('Frecuencias', ge=2, le=400), 'spacing': enum('Espaciado', ['linear', 'log']),
                                 'method': enum('Método', ['modal', 'direct']), 'n_modes': integer('Modos', ge=1, le=200),
-                                **DAMPING},
+                                **DAMPING, **BASE_ACCEL},
                      'cross': [cross('f_end', 'gt', 'f_start', 'La frecuencia final debe ser mayor que la inicial.')]},
+        'spectrum': {'fields': {'n_modes': integer('Modos', ge=1, le=200),
+                                'spectrum_table': {'type': 'list', 'label': 'Espectro de respuesta', 'required': True},
+                                'spectrum_abscissa': enum('Abscisa del espectro', ['period', 'frequency']),
+                                'spectrum_unit': enum('Unidad de Sa', ['g', 'm/s2']),
+                                'combination': enum('Combinación modal', ['cqc', 'srss']),
+                                'missing_mass': boolean('Corrección de masa omitida'), **BASE, **DAMPING}},
+        'random': {'fields': {'n_modes': integer('Modos', ge=1, le=200),
+                              'psd_table': {'type': 'list', 'label': 'PSD de aceleración', 'required': True},
+                              'psd_unit': enum('Unidad de la PSD', ['g2/Hz', '(m/s2)2/Hz']), **BASE, **DAMPING}},
         'transient': {'fields': {'t_end': pos('Tiempo final', required=True), 'time_unit': enum('Unidad', ['s', 'ms']),
                                  'n_steps': integer('Pasos', ge=1, le=20000), 'scheme': enum('Integrador', ['newmark', 'hht']),
                                  'hht_alpha': num('α de HHT', ge=-1 / 3, le=0),
                                  'load_time': enum('Carga en el tiempo', ['step', 'ramp', 'half_sine', 'sine', 'table']),
                                  't1': pos('Subida / duración'), 'f_load': pos('Frecuencia de la carga', 'Hz'),
-                                 'load_table': {'type': 'list', 'label': 'Tabla de carga'}, **DAMPING},
+                                 'load_table': {'type': 'list', 'label': 'Tabla de carga'}, **DAMPING, **BASE_ACCEL},
                       'cross': [cross('t1', 'le', 't_end', 'La rampa / el pulso no puede durar más que el tiempo final.')]},
     },
 }

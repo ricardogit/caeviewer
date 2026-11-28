@@ -106,7 +106,7 @@ class Reduced:
         dofs, vals = dirichlet(mesh, bcs)
         if len(vals) and np.any(np.asarray(vals) != 0):
             raise DynamicsError('Desplazamiento impuesto no nulo en un análisis dinámico: aquí los apoyos son fijos '
-                                '(la excitación de base no está disponible todavía).')
+                                '(para mover los apoyos usa la excitación de base del nodo de análisis).')
         self.csys = None
         if cn.has_connections(spec):
             if spec.get('contacts'):
@@ -302,8 +302,10 @@ def frequencies(a: dict) -> np.ndarray:
     return np.linspace(f0, f1, n)
 
 
-def harmonic(red: Reduced, a: dict, progress=None) -> dict:
-    """Complex reduced responses Q (n, nf) and the modal data used."""
+def harmonic(red: Reduced, a: dict, progress=None, F=None) -> dict:
+    """Complex reduced responses Q (n, nf) and the modal data used; ``F`` = reduced load amplitude (default the
+    study's loads; base excitation adds −Tᵀ M r · a_g)."""
+    F = red.Fr if F is None else np.asarray(F, float)
     fs = frequencies(a)
     if 'output_freqs' in a:
         extra = [float(x) for x in a.get('output_freqs') or [] if fs[0] <= float(x) <= fs[-1]]
@@ -322,7 +324,7 @@ def harmonic(red: Reduced, a: dict, progress=None) -> dict:
                 A = K - wj ** 2 * M + 1j * wj * (dmp['alpha'] * M + dmp['beta'] * K)
             else:
                 A = K * (1 + 2j * dmp['zeta']) - wj ** 2 * M
-            Q[:, j] = _lu(A).solve(red.Fr.astype(complex))
+            Q[:, j] = _lu(A).solve(F.astype(complex))
             if progress and j % 10 == 0:
                 progress(j, len(fs))
         out['Q'] = Q
@@ -330,17 +332,17 @@ def harmonic(red: Reduced, a: dict, progress=None) -> dict:
     n_modes = int(a.get('n_modes') or 30)
     lam, Phi, info = eigen(red, n_modes)
     c = _modal_c(dmp, lam)
-    p = Phi.T @ red.Fr
+    p = Phi.T @ F
     H = 1.0 / (lam[:, None] - w[None, :] ** 2 + 1j * c[:, None] * w[None, :])       # (k, nf)
     Q = Phi @ (H * p[:, None])
     residual = None
     if not (lam == 0).any():                             # static residual of the truncated modes
         lu = _lu(red.Kr) if red.n <= DIRECT_MAX else None
-        u_st = lu.solve(red.Fr) if lu is not None else _pcg(red.Kr, red.Fr)
+        u_st = lu.solve(F) if lu is not None else _pcg(red.Kr, F)
         residual = u_st - Phi @ (p / lam)
         Q = Q + residual[:, None]
     f_top = float(np.sqrt(max(lam[-1], 0)) / (2 * np.pi))
-    out.update({'Q': Q, 'lam': lam, 'Phi': Phi, 'eigen': info, 'f_highest_mode': f_top,
+    out.update({'Q': Q, 'lam': lam, 'Phi': Phi, 'eigen': info, 'c': c, 'f_highest_mode': f_top,
                 'residual_correction': residual is not None})
     if f_top < 1.5 * fs[-1]:
         out['warning'] = (f'El modo más alto calculado ({f_top:.4g} Hz) no llega a 1.5 × la frecuencia final '
@@ -392,8 +394,9 @@ def load_factor(lt: dict | None):
     raise DynamicsError(f'Función temporal de carga «{kind}» desconocida (step | ramp | half_sine | sine | table).')
 
 
-def transient(red: Reduced, a: dict, observe, progress=None) -> dict:
-    """Newmark / HHT-α from rest. ``observe(k, t, q)`` is called at every step (probes, outputs)."""
+def transient(red: Reduced, a: dict, observe, progress=None, F=None) -> dict:
+    """Newmark / HHT-α from rest. ``observe(k, t, q)`` is called at every step (probes, outputs). ``F`` = reduced
+    load vector scaled by λ(t) (default the study's loads; base excitation adds −Tᵀ M r · a_g)."""
     t_end = float(a.get('t_end') or 0)
     if t_end <= 0:
         raise DynamicsError('Transitorio: el tiempo final debe ser > 0.')
@@ -413,7 +416,8 @@ def transient(red: Reduced, a: dict, observe, progress=None) -> dict:
     beta, gamma = (1 - alpha) ** 2 / 4, 0.5 - alpha
     lf = load_factor(a.get('load_time'))
     dmp = damping_settings(a.get('damping'))
-    K, M, F = red.Kr, red.Mr, red.Fr
+    K, M = red.Kr, red.Mr
+    F = red.Fr if F is None else np.asarray(F, float)
     info = {'scheme': scheme, 'hht_alpha': alpha, 'beta': beta, 'gamma': gamma, 'dt': dt, 'n_steps': n_steps}
     if dmp['kind'] == 'modal':                          # Rayleigh through f1 (first elastic mode) and f2 (4 f1)
         if dmp['zeta'] == 0:

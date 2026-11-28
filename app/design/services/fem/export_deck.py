@@ -81,8 +81,9 @@ def check_spec(spec: dict) -> None:
     if spec.get('as_built') or spec.get('compensation'):
         raise ExportError('La geometría tal como se fabricó / compensada (escaneo, FASE 11.6) no se exporta todavía.')
     an = (spec.get('analysis') or {}).get('type')
-    if an in ('harmonic', 'transient'):
-        raise ExportError('Solo se exportan estudios estáticos y modales (el armónico / transitorio todavía no).')
+    if an in ('harmonic', 'transient', 'spectrum', 'random'):
+        raise ExportError('Solo se exportan estudios estáticos, modales y de pandeo (armónico, transitorio, espectro '
+                          'de respuesta y vibración aleatoria todavía no).')
     if (spec.get('analysis') or {}).get('prestress'):
         raise ExportError('El modal pretensado todavía no se exporta (solo el modal sin pretensado).')
     if an == 'buckling':

@@ -1502,6 +1502,16 @@ malla, el límite por espesor, el ROM POD, la topología, Monte Carlo, la simili
   (f/f₀)² = 1 − P/P_cr a 3e-9, pandeo lateral-torsional = Timoshenko-Gere salvo el alabeo impedido en el empotramiento
   (+0.45 % extrapolado a K → 0), CalculiX = kernel a su precisión impresa. Pendiente: pandeo no lineal (imperfección,
   longitud de arco), pandeo de láminas y pórticos, pretensado térmico / de tornillos.
+- **Estado (2026-11-28): excitación de base, espectro de respuesta y vibración aleatoria hechos**
+  (`fem/base_excitation.py`): todos los apoyos se mueven con la base (formulación relativa, aceleración absoluta y
+  fuerza en la base en los resultados), armónico / transitorio con excitación de base (transmisibilidad,
+  acelerograma por tabla), espectro de respuesta (CQC / SRSS, masa omitida a la ZPA, tensiones combinadas por
+  componente, cortante en la base; preset EC8 tipo 1 en la UI) y PSD de la base (covarianza modal, RMS y 3σ, von Mises
+  RMS exacta, PSD de aceleración en puntos; preset NAVMAT). Hito `validate_base_excitation.py`: armónico = solución
+  absoluta 6e-8, transitorio = Newmark absoluto 7e-9, espectro vs historias temporales (punta −0.4 %, CQC recupera la
+  suma en fase de dos modos próximos: 0.99 frente a 0.71 de SRSS), PSD vs integración directa sin modos 1e-4 (σvM RMS
+  3e-4), estudios de grafo por la cola = local bit a bit. Pendiente: excitación multiapoyo, combinación de
+  direcciones 100-40-40, fatiga espectral (Dirlik, con los criterios de fallo).
 
 ### 11.2 Postproceso orientado a decisión
 

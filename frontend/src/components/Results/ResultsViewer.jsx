@@ -22,7 +22,7 @@ import {
 } from './PostTools';
 import { fieldThreshold, isConcentration, logNormalizer } from './swOverlays';
 import { ProbeCharts, SWOverlay, SWToolbar } from './SWTools';
-import { DynamicBar, DynamicCharts, ModeAnimator, dynamicRows } from './DynamicTools';
+import { ANIMATED_KINDS, DynamicBar, DynamicCharts, ModeAnimator, PICKED_KINDS, dynamicRows } from './DynamicTools';
 import useDesignStore from '../../stores/designStore';
 import CalculixButton, { calculixRows, modflowRows, foamRows, telemacRows, dflowfmRows } from './CalculixTools';
 import { frameRows } from '../DesignGraph/FrameFields';
@@ -518,7 +518,7 @@ export default function ResultsViewer() {
   const norm = useMemo(() => {
     if (!values) return null;
     // frequency / time steps share one colour range for σvM (modes: each its own, amplitudes are arbitrary)
-    const dynAll = dyn && dyn.kind !== 'modes' && dyn.kind !== 'buckling' && field === 'vm'
+    const dynAll = dyn && !PICKED_KINDS.includes(dyn.kind) && field === 'vm'
       ? [0, dyn.max_vm_all_mpa] : null;
     let r = series ? [series.min_all, series.max_all] : dynAll || range(values);
     if (sbs) {
@@ -567,7 +567,7 @@ export default function ResultsViewer() {
           </mesh>
         )}
         {isSW && pack && <SWOverlay pack={pack} field={field} values={values} arrows={arrows} level={level} />}
-        <ModeAnimator geometry={geometry} pack={pack} k={k} active={animate && (dyn?.kind === 'modes' || dyn?.kind === 'buckling')} />
+        <ModeAnimator geometry={geometry} pack={pack} k={k} active={animate && ANIMATED_KINDS.includes(dyn?.kind)} />
         {sbs && <CompareMesh pack={pack} field={field} k={k} norm={norm} offset={sbsOffset} />}
         {showHot && <HotspotMarkers pack={pack} hotspots={hotspots?.hotspots} k={k} />}
         <FitOnce box={box} keyId={runId} />
