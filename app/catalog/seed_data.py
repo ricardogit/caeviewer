@@ -108,6 +108,22 @@ CATALOG = [
         'launch': {'mode': 'design'}, 'sort_order': 56,
     },
     {
+        'slug': 'delft3dfm', 'name': 'Delft3D FM (D-Flow FM)', 'category': 'open_source', 'icon': 'waves',
+        'license': 'AGPL-3.0', 'url': 'https://oss.deltares.nl/web/delft3dfm',
+        'description': 'Suite hidrodinámica de Deltares sobre mallas no estructuradas: D-Flow FM (volúmenes finitos '
+                       'escalonados, θ semi-implícito) con marea, ríos, secado y mojado, viento y trazadores. Contraste '
+                       'del módulo de aguas someras propio: Resultados → «Contrastar con D-Flow FM» resuelve los mismos '
+                       'triángulos del dominio del modo Mapa en el worker y compara niveles, velocidades y '
+                       'concentraciones.',
+        'integration_level': 'integrated', 'availability': 'available',
+        'availability_note': 'Contraste: aguas someras 2D (marea, río, viento constante, trazadores, vertidos); imagen '
+                             'compilada desde las fuentes de Deltares',
+        'capabilities': {'analysis': ['coastal', 'hydraulics', 'transient', 'water_quality'], 'method': ['fvm'],
+                         'deployment': ['desktop', 'hpc'], 'formats': {'in': ['mdu', 'nc', 'pli', 'bc', 'ext'],
+                                                                       'out': ['nc']}},
+        'launch': {'mode': 'design'}, 'sort_order': 57,
+    },
+    {
         'slug': 'cae-assistant', 'name': 'Asistente CAE', 'category': 'specialized', 'icon': 'psychology',
         'license': 'Propio', 'url': None,
         'description': 'Hoy: detección estadística de zonas críticas en campos de resultados (umbral sobre '

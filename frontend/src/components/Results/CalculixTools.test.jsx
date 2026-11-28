@@ -3,7 +3,7 @@ import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react';
 import axios from 'axios';
-import CalculixButton, { calculixRows, modflowRows, foamRows, telemacRows, solverFor } from './CalculixTools';
+import CalculixButton, { calculixRows, modflowRows, foamRows, telemacRows, dflowfmRows, solverFor, solversFor } from './CalculixTools';
 import useResultsStore from '../../stores/resultsStore';
 
 vi.mock('axios');
@@ -192,5 +192,40 @@ describe('CalculiX contrast (FASE 11.11)', () => {
     expect(screen.getByTestId('ccx-btn').textContent).toBe('Contrastar con TELEMAC-3D');
     fireEvent.click(screen.getByTestId('ccx-btn'));
     await waitFor(() => expect(axios.post).toHaveBeenCalledWith('/api/design/solver/s4/telemac'));
+  });
+
+  it('D-Flow FM: 2-D shallow water offers a second button (/dflowfm), rows for η, cell masses and notes', async () => {
+    expect(solversFor({ physics: ['shallow_water'], sw_layers: 1 })).toEqual(['telemac', 'dflowfm']);
+    expect(solversFor({ physics: ['shallow_water'], sw_layers: 6 })).toEqual(['telemac3d']);
+    expect(solversFor({ physics: ['thermal'] })).toEqual([]);
+    expect(dflowfmRows({ telemac: {} })).toEqual([]);
+    const rows = dflowfmRows({ dflowfm: { version: '1.2.200', wall_s: 8.5, elements: 420, n_steps: 1300, dt_mean_s: 33.2,
+      dt_max_s: 60, warnings: 1, notes: ['Coriolis con una latitud'],
+      water_balance: { boundary_in_m3: 1.86e6, boundary_out_m3: 1.17e6, storage_m3: 6.9e5, volume_error_m3: 1.2e-7 } },
+    contrast: { kind: 'shallow_water', n_times: 13,
+      eta: { max_abs_m: 0.02, rel_max: 0.01, rel_rms: 0.004, scale_m: 2, scale_kind: 'range' },
+      speed: { max_abs_m_s: 0.03, rel_max: 0.05, rel_rms: 0.01, scale_m_s: 0.6 },
+      volume_kernel_final_m3: 1.5e8, volume_dflowfm_final_m3: 1.51e8,
+      species: [{ species: 'Sal', unit: 'psu', max_abs_dc: 1, rel_max: 0.1, rel_rms: 0.02, range: 10,
+        mass_kernel_cells: 2e9, mass_dflowfm_cells: 2.02e9, rel_mass_cells: 0.01 }],
+      probes: [{ label: 'P', eta_range_kernel_m: 1.9, eta_range_dflowfm_m: 1.88, max_abs_deta_m: 0.01,
+        max_speed_kernel_m_s: 0.3, max_speed_dflowfm_m_s: 0.29 }] } });
+    expect(rows[0][1]).toBe('D-Flow FM 1.2.200 · 8.50 s · 420 celdas · 1300 pasos (Δt medio 33.2 s, máx. 60.0 s) · 1 aviso(s)');
+    expect(rows[1][1]).toBe('entra 1.860e+6 · sale 1.170e+6 m³ por los contornos · almacenado 6.900e+5 m³ · error 1.2e-7 m³');
+    expect(rows[2]).toEqual(['Nota D-Flow FM', 'Coriolis con una latitud']);
+    expect(rows.find((r) => r[0] === 'Volumen final')[1]).toContain('1.51000e+8 m³ (D-Flow FM)');
+    expect(rows.find((r) => r[0] === 'Sonda P')[1]).toContain('1.88 m (D-Flow FM)');
+    expect(rows.find((r) => r[0] === 'Masa de Sal (celdas)')[1]).toContain('1.00 %');
+    useResultsStore.setState({ open: vi.fn(), setAgainst: vi.fn(), listRuns: vi.fn() });
+    axios.post.mockResolvedValue({ data: { run_id: 'd1' } });
+    axios.get.mockResolvedValue({ data: { status: 'done' } });
+    render(<CalculixButton run={{ run_id: 's5', status: 'done', purpose: 'run', physics: ['shallow_water'], sw_layers: 1 }} />);
+    expect(screen.getByTestId('ccx-btn').textContent).toBe('Contrastar con TELEMAC-2D');
+    expect(screen.getByTestId('ccx-btn-dflowfm').textContent).toBe('Contrastar con D-Flow FM');
+    fireEvent.click(screen.getByTestId('ccx-btn-dflowfm'));
+    await waitFor(() => expect(axios.post).toHaveBeenCalledWith('/api/design/solver/s5/dflowfm'));
+    cleanup();
+    const { container } = render(<CalculixButton run={{ run_id: 's6', status: 'done', purpose: 'dflowfm', physics: ['shallow_water'] }} />);
+    expect(container.textContent).toBe('');
   });
 });

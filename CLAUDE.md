@@ -1166,7 +1166,7 @@ positive pushes inward), `gravity` (uses material rho). Solid elements have tran
   TELEMAC +11.9 / +1.5 %; refusals. Server: bay (shapefile + GeoTIFF + harmonics) with salinity, E. coli outfall and
   wind → kernel (93 s) → TELEMAC (221 nodes, 1644 steps, 7 s) η 4.7e-3 / RMS 1.0e-3 of the range, salinity RMS 8e-5, E.
   coli mass −1.3e-4, probes Δη ≤ 3 mm, beam / TELEMAC run → 422. Tests `tests/test_telemac.py`,
-  `CalculixTools.test.jsx`. Not done: wind / outfall series, Delft3D FM.
+  `CalculixTools.test.jsx`. Not done: wind / outfall series (D-Flow FM contrast: below).
 - **TELEMAC-3D contrast** (FASE 10.8, `telemac/case3d.py` + `telemac/service3d.py`): the same `POST /<run>/telemac` /
   job `telemac.solve` on a done **σ-layer** run (material `layers` > 1: `service.solve` dispatches, `run_case(code=
   'telemac3d')`, `command(work, code)` → `TELEMAC3D_COMMAND` | `telemac3d.py` on PATH | the same Docker image); `check3d`
@@ -1200,7 +1200,51 @@ positive pushes inward), `gravity` (uses material rho). Solid elements have tran
   steps, 13 s: η 9.7e-3 / RMS 2.1e-3 of the range, ū RMS 6e-2, volume 3e-16, emisario profile |ΔT| 0.023 °C, |ΔS|
   0.06 psu (the plume stays within the excluded cells in 3 h), fields in the pack. Tests `tests/test_telemac.py`,
   `CalculixTools.test.jsx`. Not done: river tracer conservation (TELEMAC side), profile initial states, column
-  releases, k-ε contrast beyond informative, non-hydrostatic TELEMAC-3D, Delft3D FM.
+  releases, k-ε contrast beyond informative, non-hydrostatic TELEMAC-3D, D-Flow FM σ layers.
+- **D-Flow FM contrast** (FASE 10.8, `app/design/services/dflowfm/`): `POST /api/design/solver/<run>/dflowfm`
+  [{settings: {dt_max | cfl}}] on a done **2-D** shallow-water run → SimulationRun `purpose='dflowfm'` + job
+  `dflowfm.solve` (queue solve), `_external_contrast` (422 `dflowfm_unsupported`: σ layers, wind series, outfall t_off /
+  mass_rate / Q ≤ 0, species with different D — D-Flow FM has one `Dicouv`); settings hashed; `GET /dflowfm/status`. The
+  job runs `sw_run.setup` (mesh hash checked) → `case.build` (DB-free) on the **same nodes and triangles**: `net.nc`
+  (classic NetCDF NetNode / NetLink / NetElemNode / BndLink), **`BedlevType 6`** (cell bed = mean of its nodes = the
+  kernel's cell bed; type 3 makes each cell the MIN of its links: tidal flat 7 % deeper, volume +5.1e-2 → −3.2e-4 with 6;
+  Manning channel +0.054 % → −0.002 %), one `.pli` per connected piece of each liquid side **shifted outward by ¼ of the
+  adjacent edge** (`selectelset` opens an edge when the probe from its circumcentre crosses the polyline), `.bc`
+  forcing = the kernel's own signals at the first support point, sampled **past TStop** (D-Flow FM asks for one step
+  after the end: «Error found in EC-module»), tide / level → waterlevelbnd, river → dischargebnd split ∝ Σ L H₀^{5/3}
+  (note), free → neumannbnd; ext file new format 3.00; tracers `tracerbnd<c_k>` (c_in, default 0), `initialtracer`,
+  decay `tracerDecayTime` = 1/λ (implicit Euler: note), outfalls `[SourceSink]` + `tracer<c_k>Delta`; wind constant
+  (uniMagDir, C_d = Wu at that speed); Manning = area mean (zones → note); Coriolis `AngLat` from the mean f (note);
+  `initial` {eta, u, v, c} (tests / hito) = `IniFieldFile` with nodal samples (triangulation). **Orthogonality**:
+  D-Flow FM keeps η at the circumcentre (clipped into obtuse triangles: `cell_centres` = its `GETCIRCUMCENTER`, 1e-12 m)
+  and refuses the network when |cos φ| (flow link vs edge) > `Cosphiutrsh` 0.5 — two right triangles sharing a
+  circumcentre (`sw.rect_grid`) are refused; `orthogonality` → ModelError above 0.5, note above 0.1 (Mapa meshes:
+  worst 0.27, accepted). **Δt**: θ scheme (Teta0 0.55) limited only by the advective CFL → `DT_MAX_DEFAULT` 60 s
+  (standing M2: +0.69 % amplitude at Δt 710 s, +0.17 % at 72 s). `command()`: `DFLOWFM_COMMAND` → `dflowfm` on PATH →
+  `docker run caeviewer-dflowfm` (`DFLOWFM_DOCKER_IMAGE`; **built from Deltares' sources**, `docker/dflowfm.Dockerfile`
+  documents the chain: buildtools oneAPI 2026 → third-party-libs → `doc/delft3d.Dockerfile` fm-suite on almalinux:8, commit
+  77a8f230, D-Flow FM 1.2.184, ~2 h; ifx at 8 jobs exhausted the Docker VM: `CMAKE_BUILD_PARALLEL_LEVEL=3`),
+  `DFLOWFM_TIMEOUT_S`, `DFLOWFM_KEEP_WORKDIR`. **Not in the worker image** (Docker or D-Flow FM on PATH). `read_map` (h5py):
+  output faces matched to the study's triangles by node coordinates (D-Flow FM may renumber), `nodal` = `sw_run`'s
+  node averaging (η over wet cells), `read_balance` = its his-file water balance. `build_result`: fields eta / speed / H
+  / u / v (series), c<s>, deta / dspeed / dc<s>; summary `dflowfm` {version, n_steps, dt_mean_s, dt_max_s, liquid,
+  notes, orthogonality, water_balance {boundary_in/out, storage, volume_error}, cell volume / tracer masses} + `contrast`
+  = `telemac.service.contrast` (keys renamed `*_dflowfm`) + exact cell masses of both codes (`mass_*_cells`). UI: 2-D
+  shallow water shows **two buttons** (`solversFor` → TELEMAC-2D and D-Flow FM, `data-testid` ccx-btn / ccx-btn-dflowfm),
+  rows `dflowfmRows` (shared `swContrastRows` with TELEMAC), run list «D-Flow FM (contraste)»; catalog card `delft3dfm`.
+  `sw.tri_grid(x0, x1, nx, ys, bed)` = rows of near-equilateral triangles (odd rows shifted, right half-triangles at
+  the sides): orthogonal to 1e-12, used by the hito in both codes. Hito `python validate_dflowfm.py [--no-server]
+  [--server-only] [--quick] [--cases 1,2]` (~40 min local, kernel bound; ~3 min server): lake at rest with island
+  D-Flow FM |u| = |η| = 0; standing M2 (nx 25 / 50) amplitude kernel +0.17 %, D-Flow FM +0.18 / +0.17 %, phase ≤ 0.2°,
+  kernel ↔ D-Flow FM η 2.2e-3 → 1.2e-3 of the range; Manning normal depth −0.001 / −0.002 %; wind set-up +0.02 / +0.12 %;
+  Gaussian pulse + decay L2 n 32 / 64 kernel 0.51 / 0.12 %, D-Flow FM 2.1 / 0.55 %, mass D-Flow FM +1.2e-3 (implicit
+  Euler, kernel 1e-13); tidal flat with river and salinity η RMS 3.3e-3 of the range, |u| 1.2e-2, salinity 7.6e-2,
+  volume gained 6.671e5 / 6.667e5 m³, D-Flow FM balance 1e-7 m³; outfall plume vs K0 at 10 km (400 / 200 m) kernel −4.3 /
+  −0.16 %, D-Flow FM −8.6 / −3.3 %; refusals. Server: bay (shapefile + GeoTIFF + harmonics, salinity, E. coli outfall,
+  wind) kernel 144 s → D-Flow FM 381 cells, 388 steps, 4 s: η 5.5e-3 / RMS 1.1e-3 of the range, final volume −5.4e-5,
+  E. coli cell mass −6.1e-4, probes Δη ≤ 3.7 mm, its balance 1.5e-5 m³ over 4.2e8 m³ in. Tests `tests/test_dflowfm.py`,
+  `CalculixTools.test.jsx`. Not done: wind / outfall series, σ-layer (Kmx) contrast, D-Water Quality, per-cell Manning /
+  latitude, meshes with |cos φ| > 0.5 (would need D-Flow FM's orthogonalisation, i.e. other triangles).
 - **Shallow water 2-D** (FASE 10.3, `fem/shallow_water.py` + `fem/sw_run.py`): depth-averaged equations on the Mapa
   mode triangle mesh (GEOMETRY `domain_2d`), cell-centred finite volumes, unknowns (H, Hu, Hv) per triangle. HLL flux
   (HLLC-style tangential upwinding), MUSCL on (η, u, v) with LSQ gradients (boundary ghosts weighted 1e-3: exact for

@@ -24,7 +24,7 @@ import { fieldThreshold, isConcentration, logNormalizer } from './swOverlays';
 import { ProbeCharts, SWOverlay, SWToolbar } from './SWTools';
 import { DynamicBar, DynamicCharts, ModeAnimator, dynamicRows } from './DynamicTools';
 import useDesignStore from '../../stores/designStore';
-import CalculixButton, { calculixRows, modflowRows, foamRows, telemacRows } from './CalculixTools';
+import CalculixButton, { calculixRows, modflowRows, foamRows, telemacRows, dflowfmRows } from './CalculixTools';
 import { frameRows } from '../DesignGraph/FrameFields';
 
 const MORPH_CONSTRAINT = { hole: 'Agujero', flat: 'Planitud', straight: 'Rectitud', rigid: 'Forma rígida',
@@ -407,6 +407,7 @@ export function SummaryRows({ header }) {
     ...modflowRows(s),
     ...foamRows(s),
     ...telemacRows(s),
+    ...dflowfmRows(s),
     ...(s.mesh?.morph ? [
       ['Morphing', `${s.mesh.morph.amounts_m.map(a => `${fmt(a * 1e3)} mm`).join(' · ')} → volumen `
         + `${s.mesh.morph.volume_change >= 0 ? '+' : ''}${fmt(100 * s.mesh.morph.volume_change)} %, `

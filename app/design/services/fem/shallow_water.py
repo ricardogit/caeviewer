@@ -681,3 +681,39 @@ def rect_grid(xs, ys, bed=None, crisscross: bool = True):
            'y0': np.column_stack([idx[0, :-1], idx[0, 1:]]), 'y1': np.column_stack([idx[-1, :-1], idx[-1, 1:]])}
     depth = bed(nodes[:, 0], nodes[:, 1]) if bed is not None else np.zeros(len(nodes))
     return nodes, np.asarray(tris), depth, bnd
+
+
+def tri_grid(x0, x1, nx, ys, bed=None):
+    """Rows of (near) equilateral triangles over [x0, x1] × ys, odd rows shifted by dx/2 with right half-triangles at
+    the side boundaries: no two adjacent triangles share a circumcentre, as D-Flow FM requires (``rect_grid``'s right
+    triangles do: «network is not orthogonal»). Same return as ``rect_grid`` (boundaries x0 x1 y0 y1)."""
+    dx = (x1 - x0) / nx
+    ys = np.asarray(ys, float)
+    nodes, rows = [], []
+    for j, y in enumerate(ys):
+        xr = x0 + dx * np.arange(nx + 1) if j % 2 == 0 else np.r_[x0, x0 + dx * (np.arange(nx) + 0.5), x1]
+        rows.append(np.arange(len(nodes), len(nodes) + len(xr)))
+        nodes += [[x, y] for x in xr]
+    nodes = np.asarray(nodes)
+    tris = []
+    for a, b in zip(rows[:-1], rows[1:]):          # zipper between consecutive rows
+        i = k = 0
+        while i < len(a) - 1 or k < len(b) - 1:
+            na_, nb_ = (nodes[a[i + 1], 0] if i < len(a) - 1 else np.inf), (nodes[b[k + 1], 0] if k < len(b) - 1 else np.inf)
+            if na_ < nb_ or (na_ == nb_ and nodes[a[i], 0] <= nodes[b[k], 0]):   # tie: advance the row behind
+                tris.append([a[i], a[i + 1], b[k]])
+                i += 1
+            else:
+                tris.append([a[i], b[k + 1], b[k]])
+                k += 1
+    tris = np.asarray(tris)
+    P = nodes
+    neg = ((P[tris[:, 1], 0] - P[tris[:, 0], 0]) * (P[tris[:, 2], 1] - P[tris[:, 0], 1])
+           - (P[tris[:, 1], 1] - P[tris[:, 0], 1]) * (P[tris[:, 2], 0] - P[tris[:, 0], 0])) < 0
+    tris[neg] = tris[neg][:, [0, 2, 1]]
+    left = np.array([r[0] for r in rows])
+    right = np.array([r[-1] for r in rows])
+    bnd = {'x0': np.column_stack([left[:-1], left[1:]]), 'x1': np.column_stack([right[:-1], right[1:]]),
+           'y0': np.column_stack([rows[0][:-1], rows[0][1:]]), 'y1': np.column_stack([rows[-1][:-1], rows[-1][1:]])}
+    depth = bed(nodes[:, 0], nodes[:, 1]) if bed is not None else np.zeros(len(nodes))
+    return nodes, tris, depth, bnd

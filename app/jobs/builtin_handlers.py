@@ -180,6 +180,13 @@ def telemac_solve(ctx, payload):
     return solve(payload['run_id'], progress=lambda p, m: ctx.progress(p, m, force=True))
 
 
+@handler('dflowfm.solve', queue='solve')
+def dflowfm_solve(ctx, payload):
+    """FASE 10.8: D-Flow FM (Delft3D FM) contrast of a 2-D shallow-water kernel run (same triangles, local or Docker)."""
+    from app.design.services.dflowfm.service import solve
+    return solve(payload['run_id'], progress=lambda p, m: ctx.progress(p, m, force=True))
+
+
 @handler('twin.deviation', queue='solve')
 def twin_deviation(ctx, payload):
     """FASE 11.6: align a scan with the nominal study mesh and measure the deviation per face (may mesh CAD)."""

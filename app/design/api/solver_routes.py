@@ -384,7 +384,8 @@ def run_report(run_id):
 
 def _external_contrast(run_id, solver: str):
     """FASE 11.11 / 10.8: solve a kernel run's model again with an external solver → 202 {run_id, job_id}; the new
-    run (purpose ``ccx`` | ``mf6`` | ``foam`` | ``telemac``, parent = this run) holds that solver's fields and the
+    run (purpose ``ccx`` | ``mf6`` | ``foam`` | ``telemac`` | ``dflowfm``, parent = this run) holds that solver's fields
+    and the
     contrast."""
     from app.design.models.simulation import SimulationRun
     from app.jobs import enqueue
@@ -398,6 +399,9 @@ def _external_contrast(run_id, solver: str):
     elif solver == 'telemac':
         from app.design.services.telemac import service as svc
         errors, purpose, kind, name = (svc.TelemacError, ValueError), 'telemac', 'telemac.solve', 'TELEMAC-2D'
+    elif solver == 'dflowfm':
+        from app.design.services.dflowfm import service as svc
+        errors, purpose, kind, name = (svc.DflowfmError, ValueError), 'dflowfm', 'dflowfm.solve', 'D-Flow FM'
     else:
         from app.design.services.mf6 import service as svc
         errors, purpose, kind, name = (svc.MF6Error, ValueError), 'mf6', 'mf6.solve', 'MODFLOW 6'
@@ -430,9 +434,19 @@ def _external_contrast(run_id, solver: str):
         if not ok:
             return jsonify({'error': 'settings: {dt: s > 0} | {courant: > 0}'}), 422
         spec['external'] = {'telemac': {k: float(v) for k, v in st.items()}}
+    if solver == 'dflowfm' and body.get('settings'):
+        st = body['settings']
+        ok = isinstance(st, dict) and set(st) <= {'dt_max', 'cfl'}
+        try:
+            ok = ok and all(float(v) > 0 for v in st.values())
+        except (TypeError, ValueError):
+            ok = False
+        if not ok:
+            return jsonify({'error': 'settings: {dt_max: s > 0} | {cfl: > 0}'}), 422
+        spec['external'] = {'dflowfm': {k: float(v) for k, v in st.items()}}
     new = SimulationRun(id=_uuid.uuid4(), graph_id=run.graph_id, graph_version=run.graph_version,
                         hash=(svc.run_hash(run.hash, (spec.get('external') or {}).get(solver))
-                              if solver in ('modflow', 'telemac') else svc.run_hash(run.hash)),
+                              if solver in ('modflow', 'telemac', 'dflowfm') else svc.run_hash(run.hash)),
                         purpose=purpose, inputs=run.inputs, environment=run.environment,
                         provenance=run.provenance, status='queued', tier=run.tier, physics=run.physics,
                         solver_config={**spec, 'external_solver': solver}, parent_run_id=run.id,
@@ -473,6 +487,19 @@ def telemac_contrast(run_id):
 def telemac_status():
     from app.design.services.telemac import service as tel
     return jsonify(tel.available())
+
+
+@bp.route('/<string:run_id>/dflowfm', methods=['POST'])
+def dflowfm_contrast(run_id):
+    """FASE 10.8: contrast of a 2-D shallow-water run with D-Flow FM (Delft3D FM Suite) (job ``dflowfm.solve``);
+    body {settings: {dt_max | cfl}}."""
+    return _external_contrast(run_id, 'dflowfm')
+
+
+@bp.route('/dflowfm/status', methods=['GET'])
+def dflowfm_status():
+    from app.design.services.dflowfm import service as dfm
+    return jsonify(dfm.available())
 
 
 @bp.route('/openfoam/status', methods=['GET'])

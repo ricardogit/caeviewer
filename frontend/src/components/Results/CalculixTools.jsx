@@ -4,7 +4,8 @@
  * scalarTransportFoam (FASE 10.8, species transport with uniform velocity: job foam.solve). Aquifer transport (velocity
  * of a Darcy run, porous medium: `porous_transport` in the run list) goes to MODFLOW 6 GWT (same job mf6.solve).
  * Shallow water (2-D domain of the Mapa mode) goes to TELEMAC-2D (job telemac.solve; decay through WAQTEL); the
- * stratified σ-layer model (sw_layers > 1) to TELEMAC-3D through the same route and job.
+ * stratified σ-layer model (sw_layers > 1) to TELEMAC-3D through the same route and job. 2-D shallow water also
+ * offers D-Flow FM (Delft3D FM, job dflowfm.solve): one button per solver (`solversFor`).
  *
  * On a normal run: «Contrastar con CalculiX | MODFLOW 6» → POST /solver/<run>/calculix | modflow, waits for the
  * external run and opens it compared with the kernel run (same mesh → node by node). On an external run: «Comparar con
@@ -87,6 +88,45 @@ export function foamRows(s) {
   return rows;
 }
 
+function swContrastRows(k, key, name) {
+  const rows = [['Contraste η', `|Δη| máx ${f(k.eta.max_abs_m)} m (${f(k.eta.rel_max * 100)} % del `
+    + `${k.eta.scale_kind === 'range' ? 'rango' : 'calado'} ${f(k.eta.scale_m)} m) · RMS ${f(k.eta.rel_rms * 100)} % · `
+    + `${k.n_times} instantes, nodos mojados en ambos`]];
+  if (k.speed?.rel_max != null) {
+    rows.push(['Contraste |u|', `|Δu| máx ${f(k.speed.max_abs_m_s)} m/s (${f(k.speed.rel_max * 100)} % de la `
+      + `velocidad máxima ${f(k.speed.scale_m_s)} m/s) · RMS ${f(k.speed.rel_rms * 100)} %`]);
+  }
+  rows.push(['Volumen final', `${f(k.volume_kernel_final_m3, 6)} (kernel) / ${f(k[`volume_${key}_final_m3`], 6)} m³ `
+    + `(${name})${k.wet_mismatch_nodes_final ? ` · ${k.wet_mismatch_nodes_final} nodos mojados en uno solo` : ''}`]);
+  rows.push(...transportContrastRows(k, `c_${key}`, name));
+  (k.probes || []).forEach((p) => rows.push([`Sonda ${p.label || ''}`, `rango de η ${f(p.eta_range_kernel_m)} (kernel) / `
+    + `${f(p[`eta_range_${key}_m`])} m (${name}) · máx |Δη| ${f(p.max_abs_deta_m)} m · |u| máx `
+    + `${f(p.max_speed_kernel_m_s)} / ${f(p[`max_speed_${key}_m_s`])} m/s`]));
+  return rows;
+}
+
+export function dflowfmRows(s) {
+  if (!s?.dflowfm) return [];
+  const d = s.dflowfm;
+  const rows = [['Solver externo', `D-Flow FM ${d.version || ''} · ${f(d.wall_s)} s · ${d.elements} celdas`
+    + (d.n_steps ? ` · ${d.n_steps} pasos (Δt medio ${f(d.dt_mean_s)} s, máx. ${f(d.dt_max_s)} s)` : '')
+    + (d.warnings ? ` · ${d.warnings} aviso(s)` : '')]];
+  const wb = d.water_balance;
+  if (wb?.volume_error_m3 != null) {
+    rows.push(['Balance de agua (D-Flow FM)', `entra ${f(wb.boundary_in_m3, 4)} · sale ${f(wb.boundary_out_m3, 4)} m³ por `
+      + `los contornos · almacenado ${f(wb.storage_m3, 4)} m³ · error ${f(wb.volume_error_m3, 2)} m³`]);
+  }
+  (d.notes || []).forEach((n) => rows.push(['Nota D-Flow FM', n]));
+  const k = s.contrast;
+  if (k?.kind === 'shallow_water') {
+    rows.push(...swContrastRows(k, 'dflowfm', 'D-Flow FM'));
+    (k.species || []).filter((sp) => sp.rel_mass_cells != null).forEach((sp) => rows.push([
+      `Masa de ${sp.species} (celdas)`, `${f(sp.mass_kernel_cells, 6)} (kernel) / ${f(sp.mass_dflowfm_cells, 6)} `
+      + `(D-Flow FM) · ${f(sp.rel_mass_cells * 100)} %`]));
+  }
+  return rows;
+}
+
 export function telemacRows(s) {
   if (!s?.telemac) return [];
   const t = s.telemac;
@@ -102,19 +142,7 @@ export function telemacRows(s) {
   }
   const k = s.contrast;
   if (k?.kind === 'shallow_water') {
-    rows.push(['Contraste η', `|Δη| máx ${f(k.eta.max_abs_m)} m (${f(k.eta.rel_max * 100)} % del `
-      + `${k.eta.scale_kind === 'range' ? 'rango' : 'calado'} ${f(k.eta.scale_m)} m) · RMS ${f(k.eta.rel_rms * 100)} % · `
-      + `${k.n_times} instantes, nodos mojados en ambos`]);
-    if (k.speed?.rel_max != null) {
-      rows.push(['Contraste |u|', `|Δu| máx ${f(k.speed.max_abs_m_s)} m/s (${f(k.speed.rel_max * 100)} % de la `
-        + `velocidad máxima ${f(k.speed.scale_m_s)} m/s) · RMS ${f(k.speed.rel_rms * 100)} %`]);
-    }
-    rows.push(['Volumen final', `${f(k.volume_kernel_final_m3, 6)} (kernel) / ${f(k.volume_telemac_final_m3, 6)} m³ `
-      + `(TELEMAC)${k.wet_mismatch_nodes_final ? ` · ${k.wet_mismatch_nodes_final} nodos mojados en uno solo` : ''}`]);
-    rows.push(...transportContrastRows(k, 'c_telemac', 'TELEMAC'));
-    (k.probes || []).forEach((p) => rows.push([`Sonda ${p.label || ''}`, `rango de η ${f(p.eta_range_kernel_m)} (kernel) / `
-      + `${f(p.eta_range_telemac_m)} m (TELEMAC) · máx |Δη| ${f(p.max_abs_deta_m)} m · |u| máx `
-      + `${f(p.max_speed_kernel_m_s)} / ${f(p.max_speed_telemac_m_s)} m/s`]));
+    rows.push(...swContrastRows(k, 'telemac', 'TELEMAC'));
     (k.layers || []).forEach((x) => rows.push([`Capa: ${x.label}`, `|Δ| máx ${f(x.max_abs)} ${x.unit} `
       + `(${f(x.rel_max * 100)} % de ${f(x.scale)} ${x.unit}) · RMS ${f(x.rel_rms * 100)} %`]));
     (k.profiles || []).forEach((p) => rows.push([`Perfil ${p.label || ''}`, ['u', 'v', 'T', 'S']
@@ -130,33 +158,29 @@ const SOLVERS = {
   telemac: { path: 'telemac', label: 'TELEMAC-2D', tip: 'Resuelve el mismo dominio 2D con TELEMAC-2D (elementos finitos sobre los mismos nodos; decaimiento con WAQTEL) y compara niveles, velocidades y concentraciones' },
   telemac3d: { path: 'telemac', label: 'TELEMAC-3D', tip: 'Resuelve el mismo dominio con TELEMAC-3D (prismas sobre los mismos nodos, un plano σ por interfaz de capa) y compara niveles, velocidades por capa, temperatura, salinidad y estratificación' },
   openfoam: { path: 'openfoam', label: 'OpenFOAM', tip: 'Resuelve el mismo transporte con OpenFOAM scalarTransportFoam (volúmenes finitos sobre los tetraedros del estudio) y compara las concentraciones' },
+  dflowfm: { path: 'dflowfm', label: 'D-Flow FM', tip: 'Resuelve los mismos triángulos con D-Flow FM (Delft3D FM: volúmenes finitos escalonados, θ semi-implícito) y compara niveles, velocidades y concentraciones' },
 };
 
-export function solverFor(run) {
+const EXTERNAL_PURPOSES = ['mf6', 'foam', 'telemac', 'dflowfm'];
+
+export function solversFor(run) {
   const ph = run?.physics || [];
-  if (ph.includes('darcy')) return 'modflow';
-  if (ph.includes('shallow_water')) return run.sw_layers > 1 ? 'telemac3d' : 'telemac';
-  if (ph.includes('transport')) return run.porous_transport ? 'gwt' : 'openfoam';
-  if (!ph.length || ph.every((p) => p === 'structural')) return 'calculix';
-  return null;
+  if (ph.includes('darcy')) return ['modflow'];
+  if (ph.includes('shallow_water')) return run.sw_layers > 1 ? ['telemac3d'] : ['telemac', 'dflowfm'];
+  if (ph.includes('transport')) return [run.porous_transport ? 'gwt' : 'openfoam'];
+  if (!ph.length || ph.every((p) => p === 'structural')) return ['calculix'];
+  return [];
 }
 
-export default function CalculixButton({ run }) {
+export function solverFor(run) {
+  return solversFor(run)[0] || null;
+}
+
+function SolverButton({ run, which, testid }) {
   const { open, setAgainst, listRuns } = useResultsStore();
   const { activeGraphId } = useStudy('activeGraphId');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
-  if (!run || run.status !== 'done') return null;
-  if (['mf6', 'foam', 'telemac'].includes(run.purpose)) return null;   // their «… − kernel» field is the comparison
-  if (run.purpose === 'ccx') {
-    return run.parent_run_id ? (
-      <Button size="small" variant="outlined" startIcon={<Science />} sx={{ fontSize: 10, py: 0.25 }}
-        onClick={() => setAgainst(run.parent_run_id)} data-testid="ccx-compare">Comparar con el kernel</Button>
-    ) : null;
-  }
-  if (!['run', 'reproduce'].includes(run.purpose)) return null;
-  const which = solverFor(run);
-  if (!which) return null;
   const sv = SOLVERS[which];
   const start = async () => {
     setBusy(true);
@@ -190,10 +214,32 @@ export default function CalculixButton({ run }) {
       <span>
         <Button size="small" variant="outlined" color={error ? 'error' : 'primary'} disabled={busy}
           startIcon={busy ? <CircularProgress size={12} /> : <Science />} sx={{ fontSize: 10, py: 0.25 }}
-          onClick={start} data-testid="ccx-btn">
+          onClick={start} data-testid={testid}>
           {error ? `${sv.label}: error` : `Contrastar con ${sv.label}`}
         </Button>
       </span>
     </Tooltip>
+  );
+}
+
+export default function CalculixButton({ run }) {
+  const { setAgainst } = useResultsStore();
+  if (!run || run.status !== 'done') return null;
+  if (EXTERNAL_PURPOSES.includes(run.purpose)) return null;   // their «… − kernel» field is the comparison
+  if (run.purpose === 'ccx') {
+    return run.parent_run_id ? (
+      <Button size="small" variant="outlined" startIcon={<Science />} sx={{ fontSize: 10, py: 0.25 }}
+        onClick={() => setAgainst(run.parent_run_id)} data-testid="ccx-compare">Comparar con el kernel</Button>
+    ) : null;
+  }
+  if (!['run', 'reproduce'].includes(run.purpose)) return null;
+  const list = solversFor(run);
+  if (!list.length) return null;
+  return (
+    <>
+      {list.map((w, i) => (
+        <SolverButton key={w} run={run} which={w} testid={i === 0 ? 'ccx-btn' : `ccx-btn-${w}`} />
+      ))}
+    </>
   );
 }

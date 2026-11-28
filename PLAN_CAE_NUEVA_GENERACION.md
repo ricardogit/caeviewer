@@ -1339,7 +1339,7 @@ Estrategia por escala:
   GWT / MT3D-USGS. Plantilla de entrada generada desde el grafo, job en la cola (worker Docker), lectura de
   resultados a campos del visor, entrada en `solver_catalog`. Sirven para contrastar el módulo propio en los hitos.
 
-**Estado (2026-11-27): MODFLOW 6 (flujo y transporte GWT), OpenFOAM (transporte), TELEMAC-2D + WAQTEL y TELEMAC-3D hechos** (el resto pendiente: Delft3D FM, interFoam). `app/design/services/mf6/`: Resultados → «Contrastar con
+**Estado (2026-11-27): MODFLOW 6 (flujo y transporte GWT), OpenFOAM (transporte), TELEMAC-2D + WAQTEL, TELEMAC-3D y D-Flow FM (Delft3D FM) hechos** (el resto pendiente: interFoam, D-Water Quality). `app/design/services/mf6/`: Resultados → «Contrastar con
 MODFLOW 6» (o `POST /api/design/solver/<run>/modflow`) vuelve a resolver un run de flujo subterráneo (10.6) en el worker
 (job `mf6.solve`; mf6 local, `MF6_COMMAND` o la imagen Docker `caeviewer-mf6`; la imagen de los workers trae `modflow6`
 de conda-forge). Rejilla DIS sobre la caja del estudio (las líneas de la malla estructurada), cargas impuestas y goteo
@@ -1398,7 +1398,26 @@ pozo, nitrato con R y decaimiento: 13.4K celdas 36 s, 3.1e-2 del rango (1.8e-2 c
 560 s (cierre absoluto 1e-12 sobre c ~ 50 → cierre escalado por la concentración: 36 s), los ajustes del POST nunca
 llegaban al job (se leían del run del kernel) y el hash no los incluía; la rejilla de una malla no estructurada tenía
 una celda por coordenada distinta (617K celdas para 1.9K tetraedros → tope de 4 celdas por arista media).
-Pendiente: TELEMAC-2D/3D + WAQTEL, Delft3D FM, OpenFOAM interFoam / velocidad de un run de fluido, MODFLOW con DISV / DISU
+**D-Flow FM** (`app/design/services/dflowfm/`, Delft3D FM Suite de Deltares, compilado desde sus fuentes oficiales:
+`docker/dflowfm.Dockerfile` documenta la cadena oneAPI 2026 → librerías → fm-suite, D-Flow FM 1.2.184): en Resultados un
+run de aguas someras 2D tiene un segundo botón, «Contrastar con D-Flow FM» (`POST /api/design/solver/<run>/dflowfm`, job
+`dflowfm.solve`), que vuelve a resolver los mismos triángulos: red `net.nc`, fondo por celda = media de sus nodos
+(`BedlevType 6`, el mismo que el kernel: con el 3 cada celda toma el mínimo de sus aristas y la llanura intermareal salía un
+7 % más honda), polilíneas de contorno desplazadas ¼ de arista hacia fuera (así D-Flow FM abre justo las aristas del lado),
+señales del kernel en `.bc` (más allá de TStop), marea / nivel / río / libre, trazadores con decaimiento (Euler implícito),
+vertidos como SourceSink, viento constante con el C_d de Wu, Manning medio y una latitud (notas); contraste como el de
+TELEMAC (η, |u|, volumen, especies, sondas) + masas exactas por celda y el balance de agua del propio D-Flow FM.
+Encontrado: D-Flow FM exige malla **ortogonal** (η en el circuncentro; dos triángulos rectángulos que comparten
+circuncentro → «network is not orthogonal»): el adaptador mide |cos φ| como D-Flow FM (centros a 1e-12 m), rechaza > 0.5
+y anota > 0.1 (las mallas del modo Mapa dan como mucho 0.27); el hito usa filas de triángulos casi equiláteros
+(`sw.tri_grid`) en los dos códigos. Su esquema θ solo limita Δt por la advección: con Δt 710 s la onda M2 salía +0.69 %,
+de ahí Δt máx. 60 s por defecto. Hito `validate_dflowfm.py`: lago en reposo exacto; onda M2 kernel +0.17 % / D-Flow FM
++0.17 %, kernel ↔ D-Flow FM 1.2e-3 del rango; calado normal −0.001 % / −0.002 %; sobreelevación por viento +0.02 % /
++0.12 %; pulso con decaimiento L2 0.12 % / 0.55 % (masa +1.2e-3 = su Euler implícito); llanura intermareal η RMS 3.3e-3,
+salinidad 7.6e-2, volumen ganado 6.671e5 / 6.667e5 m³; penacho a 10 km −0.16 % / −3.3 % vs K0 (D-Flow FM converge más
+despacio: −8.6 % con 400 m); por la cola bahía con marea, salinidad, E. coli y viento: η 5.5e-3 del rango, volumen final
+−5.4e-5, masa de E. coli −6.1e-4. Sin series de viento / vertidos ni capas σ (Kmx).
+Pendiente: D-Flow FM en capas σ (Kmx) y D-Water Quality, OpenFOAM interFoam / velocidad de un run de fluido, MODFLOW con DISV / DISU
 para dominios no prismáticos, acuíferos libres, condiciones variables en el tiempo, reacciones entre especies en GWT.
 
 ### 10.9 Orden de implementación
