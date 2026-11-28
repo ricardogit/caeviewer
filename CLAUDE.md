@@ -599,7 +599,28 @@ needs a B31; B32 runs but expanded beams do not connect to coupling reference no
 in shear, with *KINEMATIC or *RIGID BODY), SPRING1/2 on rotations (silently ignored), *BOUNDARY and elements on a
 *DISTRIBUTING reference (ignored / spooles crash); bolted decks need Abaqus or the .bdf. No Abaqus / Nastran run
 here: Abaqus pretension on a B31 chain, RBE3 UM and BGSET/BCTSET continuations follow the manuals, unverified.
-Tests `tests/test_export_deck.py`.
+**FASE 11.4 joints** (`_assembly_inner`, mesh = `FEMKernel.deck_mesh(spec)`: `_build_mesh` + `follow_points` + the
+solid-bolt cut = the mesh the run hashed; the export route and the ccx job use it): spot / seam welds → *TIE / BGSET on
+the kernel's patch triangles (`cn.weld_patches`); washer couplings (`radius`) → the faces of `cn.coupling_faces`; tie /
+contact `pairs` → `select_pairs` (solid-bolt cut faces excluded); adhesive (`cn.adhesive_layers`) → .bdf: the exact
+layer stiffness Σ BᵀC B as a symmetric DMIG KADH (`adhesive_matrix`, case control `K2GG = KADH`), .inp: CalculiX
+tied penalty contact (*SURFACE BEHAVIOR PRESSURE-OVERCLOSURE=TIED, K = kn, *FRICTION 1000., kt = stick slope,
+*CLEARANCE 0; header note with the Abaqus *COHESIVE BEHAVIOR equivalent; modal / buckling with adhesive → ExportError);
+solid bolt → one shortening node s per section (DOF 1) and rows u⁺ − u⁻ + n s = 0 (*EQUATION / MPC SID 1; prescribed
++ DOFs skipped like the kernel), s fixed at 0 without preload; preload .inp = step PRELOAD (*CLOAD P on s, supports at
+0) + step LOAD (s *BOUNDARY, FIXED), .bdf = SUBCASE 1 (SPC 2 = supports at 0 + s free, LOAD 200 = P on s) + SUBCASE 2
+(SPC 1, s locked) + SUBCOM 3 (solid preload with contact or with beam-bolt preload → ExportError in .bdf). Readers in
+`validate_export.py` read MPC / DMIG / SUBCOM. Hito `python validate_export_joints.py [--no-ccx] [--server …]
+[--server-only]` (~30 s + 12 s): decks read back = kernel — two spot welds 5e-12 / 3e-11, seam 5e-11 / 4e-12 (deck
+surfaces = the kernel's), adhesive .inp (TIED fed back as kn, kt) 2e-11, .bdf DMIG = BᵀCB 5e-11, solved 1.7e-7 (10
+digits), rigid / distributing washers 1e-14 / 3e-11, chosen pairs 3e-15, solid bolt without / with preload / tilted
+section 1e-13 (.inp) / 1e-11 (.bdf, SUBCOM); CalculiX: solid bolts 6e-8 / 4e-7 / 6e-8, rigid washer 1e-7, adhesive
+6.8e-5, spot welds 8.3e-3 / seam 5.7e-3 (node-to-surface tie of a nugget of a few triangles), two chosen-pair ties
+1.3e-2, distributing washer: face mean motion 8.8e-3 (CalculiX's own weights; node by node 0.21); **CalculiX softens a
+*TIE in a deck that also has a *CONTACT PAIR** (tied interface opened, 66 % of u, explicit faces too) → `softens` line
+= refusal in the ccx contrast; server: solid-bolt beam through the queue → CalculiX contrast through the queue 2.3e-6
+(cut mesh rebuilt, same hash), /export inp / bdf read back = the run 1e-7; inline meshes are not stored with the run →
+ccx `check` 422 (it failed in the job before). Tests `tests/test_export_deck.py`.
 
 **CalculiX from the job queue (FASE 11.11, `app/design/services/ccx/`):** contrast of a kernel run. `POST
 /api/design/solver/<run>/calculix` (run | reproduce, done; `ccx.check` → 422 `calculix_unsupported`: export check +
@@ -745,7 +766,7 @@ contact with thermal / non-linear materials.
   optional section point, preload), tie / contact `pairs`, bolt `washer_d_mm` / `washer_side`. UI `ConnectorFields.jsx`
   (`PointList`, `JointFields`), `AssemblyReviewDialog.jsx` (from any CONNECTOR panel: bolt proposals with editable
   preload, pairs → tie / contact (μ) / nothing written as `review: true` nodes), Results rows «Punto de soldadura /
-  Cordón / Adhesivo / Tornillo sólido». Export → ExportError (not mapped yet); topology / ROM / uncertainty / adaptive →
+  Cordón / Adhesivo / Tornillo sólido». Export → .inp / .bdf (see Export, FASE 11.4 joints); topology / ROM / uncertainty / adaptive →
   422 like the other connections. `assembly/samples.py` = Gmsh OCC bolted plates (tests / hito only).
 - Contact: an open node that closes now starts **sliding without force** (it closed stuck before: pinned to its old
   tangential position, a contact-edge node 2-cycled open ↔ stick under a bolt preload); `FEM_KERNEL_VERSION` 5.

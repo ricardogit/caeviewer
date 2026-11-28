@@ -555,7 +555,7 @@ def export_deck(run_id):
             return jsonify({'error': 'La malla CAD de este run ya no está en caché: vuelve a simular el estudio '
                                      'y exporta ese run.'}), 409
     try:
-        mesh, _ = FEMKernel()._build_mesh(spec)
+        mesh, spec = FEMKernel().deck_mesh(spec)
         if run.mesh_hash and mesh_hash(mesh.nodes, mesh.elements) != run.mesh_hash:
             return jsonify({'error': 'La malla reconstruida no coincide con la del run (cambió el mallador o la '
                                      'geometría): vuelve a simular y exporta ese run.'}), 409

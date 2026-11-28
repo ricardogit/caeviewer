@@ -82,12 +82,17 @@ def check(spec: dict) -> None:
     a = (spec.get('analysis') or {}).get('type') or 'static'
     if a not in ('static', 'modal', 'buckling'):
         raise CCXError(f'Análisis «{a}»: el contraste con CalculiX cubre estático lineal, modal y pandeo lineal.')
+    if spec.get('adhesives') and a in ('modal', 'buckling'):
+        raise CCXError('El adhesivo va a CalculiX como contacto TIED, que necesita un paso estático: el contraste '
+                       'modal / de pandeo con adhesivo no está disponible.')
     src = spec.get('mesh_source', 'inline')
     if src in ('graph', 'domain_2d', 'frame', 'shell'):
         raise CCXError(f'Malla «{src}»: CalculiX necesita la malla de tetraedros del estudio.')
+    if src == 'inline' and not spec.get('nodes'):
+        raise CCXError('Malla en línea no guardada con el run: el trabajo no puede reconstruirla para CalculiX.')
 
 
-FATAL = ('rejects', 'ignores', 'elements on', 'has no ROTARYI')     # _calculix_limits lines that are refusals
+FATAL = ('rejects', 'ignores', 'elements on', 'has no ROTARYI', 'softens')   # _calculix_limits lines that refuse
 
 
 def limits(mesh, spec: dict) -> tuple[list, list]:
@@ -275,7 +280,7 @@ def solve(run_id: str, progress=None) -> dict:
         spec = dict(parent.solver_config or {})
         check(spec)
         emit(10, 'reconstruyendo la malla del run')
-        mesh, _ = kernel._build_mesh(spec)
+        mesh, spec = kernel.deck_mesh(spec)
         if parent.mesh_hash and mesh_hash(mesh.nodes, mesh.elements) != parent.mesh_hash:
             raise CCXError('La malla reconstruida no coincide con la del run del kernel (cambió el mallador o la '
                            'geometría): vuelve a simular el estudio.')

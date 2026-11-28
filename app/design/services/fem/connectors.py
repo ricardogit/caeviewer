@@ -565,122 +565,28 @@ class ConstrainedSystem:
 
     # ── spot / seam welds: dual-mortar tie of the nugget / the seam strip ──
     def _welds(self, welds: list):
-        mesh = self.mesh
-        for i, w in enumerate(welds):
-            kind = w.get('kind', 'spot')
-            label = w.get('label') or f'soldadura {i + 1}'
-            if kind not in ('spot', 'seam'):
-                raise ConnectorError(f'«{label}»: tipo de soldadura «{kind}» (spot | seam).')
-            if not w.get('a') or not w.get('b'):
-                raise ConnectorError(f'«{label}»: la soldadura necesita las caras de las dos piezas (A y B).')
-            A, B = _face_tris(mesh, w['a']), _face_tris(mesh, w['b'])
-            tol = float(w['tolerance']) if w.get('tolerance') else TIE_TOL * median_edge(mesh.nodes, B)
-            Xc = mesh.nodes[A[:, :3]]
-            cen = Xc.mean(1)
-            nrm = np.cross(Xc[:, 1] - Xc[:, 0], Xc[:, 2] - Xc[:, 0]) * \
-                tb.outward_sign(mesh.nodes, mesh.elements, A)[:, None]
-            area = 0.5 * np.linalg.norm(nrm, axis=1)
-            pts = np.asarray(w.get('points') or [], float).reshape(-1, 3)
-            if kind == 'spot':
-                d = float(w.get('diameter') or 0)
-                if d <= 0 or not len(pts):
-                    raise ConnectorError(f'«{label}»: el punto de soldadura necesita su posición y el diámetro de '
-                                         'la pepita > 0.')
-                tri, r, s, _ = project(mesh.nodes, A, pts)
-                for k, p in enumerate(pts):
-                    t = int(tri[k])
-                    foot = (1 - r[k] - s[k]) * Xc[t, 0] + r[k] * Xc[t, 1] + s[k] * Xc[t, 2]
-                    if np.linalg.norm(foot - p) > d / 2 + tol:
-                        raise ConnectorError(f'«{label}»: el punto {k + 1} ({", ".join(f"{v * 1e3:.4g}" for v in p)} '
-                                             f'mm) está a {np.linalg.norm(foot - p) * 1e3:.3g} mm de las caras de A.')
-                    sel = np.linalg.norm(cen - foot, axis=1) <= d / 2
-                    sel[t] = True
-                    name = f'{label} #{k + 1}' if len(pts) > 1 else label
-                    rec = self._tie_faces(A[sel], B, tol, name)
-                    nug = np.pi * d ** 2 / 4
-                    rec.update(kind='spot', group=label, point_m=foot.tolist(), diameter_m=d, nugget_area_m2=nug,
-                               patch_area_m2=float(area[sel].sum()), normal=_unit(nrm[sel].sum(0)).tolist())
-                    if not 0.25 <= rec['patch_area_m2'] / nug <= 4:
-                        rec['warning'] = (f'la pepita (Ø {d * 1e3:.3g} mm) une {rec["patch_area_m2"] * 1e6:.3g} mm² '
-                                          f'de cara en vez de {nug * 1e6:.3g} mm²: ajusta la malla a la pepita')
-                    self.info['welds'].append(rec)
-            else:
-                wd = float(w.get('width') or 0)
-                if wd <= 0 or len(pts) < 2:
-                    raise ConnectorError(f'«{label}»: el cordón necesita al menos dos puntos de su recorrido y un '
-                                         'ancho > 0.')
-                dist, _ = _polyline_distance(cen, pts)
-                sel = dist <= wd / 2
-                if not sel.any():
-                    raise ConnectorError(f'«{label}»: ninguna cara de A está a menos de {wd / 2 * 1e3:.3g} mm del '
-                                         'recorrido del cordón.')
-                rec = self._tie_faces(A[sel], B, tol, label)
-                L = float(np.linalg.norm(np.diff(pts, axis=0), axis=1).sum())
-                rec.update(kind='seam', group=label, points_m=pts.tolist(), width_m=wd, length_m=L,
-                           seam_area_m2=L * wd, patch_area_m2=float(area[sel].sum()),
-                           normal=_unit(nrm[sel].sum(0)).tolist())
-                self.info['welds'].append(rec)
+        for p in weld_patches(self.mesh, welds):
+            rec = self._tie_faces(p['st'], p['mt'], p['tol'], p['name'])
+            rec.update(p['meta'])
+            if p['meta']['kind'] == 'spot' and not 0.25 <= rec['patch_area_m2'] / rec['nugget_area_m2'] <= 4:
+                d, nug = rec['diameter_m'], rec['nugget_area_m2']
+                rec['warning'] = (f'la pepita (Ø {d * 1e3:.3g} mm) une {rec["patch_area_m2"] * 1e6:.3g} mm² '
+                                  f'de cara en vez de {nug * 1e6:.3g} mm²: ajusta la malla a la pepita')
+            self.info['welds'].append(rec)
 
     # ── adhesive layer: normal / tangential stiffness per area between two faces ──
     def _adhesives(self, ads: list) -> sp.csr_matrix:
         """Energy ½ Σ_k a_k jₖᵀ C_k jₖ, jump jₖ = u_k − (W u)_k at the slave nodes (W = the tie's dual-mortar
         projection: exact for linear fields on non-matching meshes), C = kn n nᵀ + kt (I − n nᵀ), kn = E/t,
         kt = G/t. Tractions are reported per slave node (positive normal stress = the layer is pulled apart)."""
-        mesh, n = self.mesh, self.n
+        n = self.n
         self.adh = []
         K = sp.csr_matrix((n, n))
-        for i, a in enumerate(ads):
-            label = a.get('label') or f'adhesivo {i + 1}'
-            if not a.get('a') or not a.get('b'):
-                raise ConnectorError(f'«{label}»: el adhesivo necesita las caras de las dos piezas (A y B).')
-            t = float(a.get('thickness') or 0)
-            E = float(a.get('E') or 0)
-            nu = float(a.get('nu') if a.get('nu') is not None else 0.35)
-            kn = float(a.get('kn') or (E / t if t > 0 else 0))
-            kt = float(a.get('kt') or (E / (2 * (1 + nu)) / t if t > 0 else 0))
-            if kn <= 0 or kt <= 0:
-                raise ConnectorError(f'«{label}»: el adhesivo necesita espesor > 0 y módulo E > 0 (o rigideces kn, '
-                                     'kt > 0).')
-            A, B = _face_tris(mesh, a['a']), _face_tris(mesh, a['b'])
-            tol = float(a['tolerance']) if a.get('tolerance') else max(1.5 * t, TIE_TOL * median_edge(mesh.nodes, B))
-            W, _, inf = mortar_operator(mesh.nodes, A, B, tol)
-            if W is None:
-                raise ConnectorError(f'«{label}»: ninguna cara de A está a menos de {tol * 1e3:.3g} mm de las caras '
-                                     'de B; revisa la selección o el espesor.')
-            used = A[inf['full']]
-            nodes, w = face_weights(mesh.nodes, used)
-            Xc = mesh.nodes[used[:, :3]]
-            fn = np.cross(Xc[:, 1] - Xc[:, 0], Xc[:, 2] - Xc[:, 0]) * \
-                tb.outward_sign(mesh.nodes, mesh.elements, used)[:, None]
-            acc = np.zeros((mesh.n_nodes, 3))
-            for k in range(used.shape[1]):
-                np.add.at(acc, used[:, k], fn)
-            nv = acc[nodes] / np.linalg.norm(acc[nodes], axis=1, keepdims=True)
-            m = len(nodes)
-            Wc = W[nodes].tocoo()
-            rows = [3 * np.arange(m) + c for c in range(3)] + [3 * Wc.row + c for c in range(3)]
-            cols = [3 * nodes + c for c in range(3)] + [3 * Wc.col + c for c in range(3)]
-            vals = [np.ones(m)] * 3 + [-Wc.data] * 3
-            Bm = sp.csr_matrix((np.concatenate(vals), (np.concatenate(rows), np.concatenate(cols))), shape=(3 * m, n))
-            nn = nv[:, :, None] * nv[:, None, :]
-            Cl = kn * nn + kt * (np.eye(3) - nn)                      # (m, 3, 3) per unit area
-            # consistent surface mass ∫N_k N_l dA ⊗ C̄_kl (lumped areas are not the consistent load of a uniform
-            # traction on T6: +0.3 % on a butt joint and a non-uniform layer stress)
-            from app.design.services.fem.thermal import convection_batch
-            Me, _ = convection_batch(mesh.nodes, used, 1.0)
-            loc = np.searchsorted(nodes, used)                         # (f, n) positions in `nodes`
-            ka = np.repeat(loc, used.shape[1], axis=1).ravel()
-            kb = np.tile(loc, (1, used.shape[1])).ravel()
-            blk = Me.reshape(-1)[:, None, None] * 0.5 * (Cl[ka] + Cl[kb])          # (f·n·n, 3, 3)
-            ii = (3 * ka[:, None, None] + np.arange(3)[None, :, None]) + 0 * np.arange(3)[None, None, :]
-            jj = (3 * kb[:, None, None] + np.arange(3)[None, None, :]) + 0 * np.arange(3)[None, :, None]
-            Cb = sp.csr_matrix((blk.ravel(), (ii.ravel(), jj.ravel())), shape=(3 * m, 3 * m))
-            K = K + (Bm.T @ Cb @ Bm).tocsr()
-            for ba in np.unique(self.labels[nodes]):
-                self._join(int(ba), int(self.labels[np.asarray(B)[0, 0]]))
-            self.adh.append({'label': label, 'B': Bm, 'n': nv, 'w': w, 'C': Cl, 'Cb': Cb, 'kn': kn, 'kt': kt, 'nodes': nodes,
-                             'thickness_m': t, 'E': E, 'nu': nu, 'n_faces': inf['n_faces'],
-                             'n_faces_outside': inf['n_partial'], 'max_gap_m': inf['max_gap_m']})
+        for lay in adhesive_layers(self.mesh, ads, n):
+            K = K + (lay['B'].T @ lay['Cb'] @ lay['B']).tocsr()
+            for ba in np.unique(self.labels[lay['nodes']]):
+                self._join(int(ba), int(self.labels[np.asarray(lay['mt'])[0, 0]]))
+            self.adh.append(lay)
         return K
 
     # ── couplings ──
@@ -691,19 +597,7 @@ class ConstrainedSystem:
         kind = c.get('kind', 'distributing')
         if kind not in ('rigid', 'distributing'):
             raise ConnectorError(f'Acoplamiento «{c.get("label") or ref}»: tipo «{kind}» (rigid | distributing).')
-        tris = _face_tris(mesh, c['face_set'])
-        if c.get('radius'):                       # washer / head: only the faces within the radius of the point
-            if c.get('point') is None:
-                raise ConnectorError(f'Acoplamiento «{c.get("label") or ref}»: el radio de arandela necesita el '
-                                     'punto de referencia.')
-            dc = np.linalg.norm(mesh.nodes[np.asarray(tris)[:, :3]] - np.asarray(c['point'], float), axis=2)
-            sel = dc.max(1) <= float(c['radius'])
-            if not sel.any():
-                sel = dc.min(1) <= float(c['radius'])
-            if not sel.any():
-                raise ConnectorError(f'Acoplamiento «{c.get("label") or ref}»: ninguna cara está a menos de '
-                                     f'{float(c["radius"]) * 1e3:.3g} mm del punto.')
-            tris = np.asarray(tris)[sel]
+        tris = coupling_faces(mesh, c)
         nodes, w = face_weights(mesh.nodes, tris)
         X = mesh.nodes[nodes]
         xr = np.asarray(c['point'], float) if c.get('point') is not None else (w[:, None] * X).sum(0) / w.sum()
@@ -1146,6 +1040,139 @@ class ConstrainedSystem:
             sn[a['nodes']] = a['sn'] / 1e6
             tau[a['nodes']] = a['tau'] / 1e6
         return {'adh_sn': sn, 'adh_tau': tau}
+
+
+def weld_patches(mesh: FEMMesh, welds: list) -> list[dict]:
+    """Spot / seam welds → the tie patches the kernel builds: [{name, st (A triangles of the nugget / strip), mt (B),
+    tol, meta (report keys)}] — one per spot point (shared by the kernel and the deck export)."""
+    out = []
+    for i, w in enumerate(welds or []):
+        kind = w.get('kind', 'spot')
+        label = w.get('label') or f'soldadura {i + 1}'
+        if kind not in ('spot', 'seam'):
+            raise ConnectorError(f'«{label}»: tipo de soldadura «{kind}» (spot | seam).')
+        if not w.get('a') or not w.get('b'):
+            raise ConnectorError(f'«{label}»: la soldadura necesita las caras de las dos piezas (A y B).')
+        A, B = _face_tris(mesh, w['a']), _face_tris(mesh, w['b'])
+        tol = float(w['tolerance']) if w.get('tolerance') else TIE_TOL * median_edge(mesh.nodes, B)
+        Xc = mesh.nodes[A[:, :3]]
+        cen = Xc.mean(1)
+        nrm = np.cross(Xc[:, 1] - Xc[:, 0], Xc[:, 2] - Xc[:, 0]) * \
+            tb.outward_sign(mesh.nodes, mesh.elements, A)[:, None]
+        area = 0.5 * np.linalg.norm(nrm, axis=1)
+        pts = np.asarray(w.get('points') or [], float).reshape(-1, 3)
+        if kind == 'spot':
+            d = float(w.get('diameter') or 0)
+            if d <= 0 or not len(pts):
+                raise ConnectorError(f'«{label}»: el punto de soldadura necesita su posición y el diámetro de '
+                                     'la pepita > 0.')
+            tri, r, s, _ = project(mesh.nodes, A, pts)
+            for k, p in enumerate(pts):
+                t = int(tri[k])
+                foot = (1 - r[k] - s[k]) * Xc[t, 0] + r[k] * Xc[t, 1] + s[k] * Xc[t, 2]
+                if np.linalg.norm(foot - p) > d / 2 + tol:
+                    raise ConnectorError(f'«{label}»: el punto {k + 1} ({", ".join(f"{v * 1e3:.4g}" for v in p)} '
+                                         f'mm) está a {np.linalg.norm(foot - p) * 1e3:.3g} mm de las caras de A.')
+                sel = np.linalg.norm(cen - foot, axis=1) <= d / 2
+                sel[t] = True
+                out.append({'name': f'{label} #{k + 1}' if len(pts) > 1 else label, 'st': A[sel], 'mt': B, 'tol': tol,
+                            'meta': dict(kind='spot', group=label, point_m=foot.tolist(), diameter_m=d,
+                                         nugget_area_m2=np.pi * d ** 2 / 4, patch_area_m2=float(area[sel].sum()),
+                                         normal=_unit(nrm[sel].sum(0)).tolist())})
+        else:
+            wd = float(w.get('width') or 0)
+            if wd <= 0 or len(pts) < 2:
+                raise ConnectorError(f'«{label}»: el cordón necesita al menos dos puntos de su recorrido y un '
+                                     'ancho > 0.')
+            dist, _ = _polyline_distance(cen, pts)
+            sel = dist <= wd / 2
+            if not sel.any():
+                raise ConnectorError(f'«{label}»: ninguna cara de A está a menos de {wd / 2 * 1e3:.3g} mm del '
+                                     'recorrido del cordón.')
+            L = float(np.linalg.norm(np.diff(pts, axis=0), axis=1).sum())
+            out.append({'name': label, 'st': A[sel], 'mt': B, 'tol': tol,
+                        'meta': dict(kind='seam', group=label, points_m=pts.tolist(), width_m=wd, length_m=L,
+                                     seam_area_m2=L * wd, patch_area_m2=float(area[sel].sum()),
+                                     normal=_unit(nrm[sel].sum(0)).tolist())})
+    return out
+
+
+def adhesive_layers(mesh: FEMMesh, ads: list, n_cols: int | None = None) -> list[dict]:
+    """Adhesive layers → per layer the kernel's operator: energy ½ Σ_k a_k jₖᵀ C_k jₖ, jump jₖ = u_k − (W u)_k at the
+    slave nodes (W = the tie's dual-mortar projection), C = kn n nᵀ + kt (I − n nᵀ); ``B`` (3m × n_cols, default
+    3N) maps u to the jumps, ``Cb`` = consistent surface mass ⊗ C̄ → stiffness Bᵀ Cb B (kernel and deck export)."""
+    out = []
+    n = 3 * mesh.n_nodes if n_cols is None else n_cols
+    for i, a in enumerate(ads or []):
+        label = a.get('label') or f'adhesivo {i + 1}'
+        if not a.get('a') or not a.get('b'):
+            raise ConnectorError(f'«{label}»: el adhesivo necesita las caras de las dos piezas (A y B).')
+        t = float(a.get('thickness') or 0)
+        E = float(a.get('E') or 0)
+        nu = float(a.get('nu') if a.get('nu') is not None else 0.35)
+        kn = float(a.get('kn') or (E / t if t > 0 else 0))
+        kt = float(a.get('kt') or (E / (2 * (1 + nu)) / t if t > 0 else 0))
+        if kn <= 0 or kt <= 0:
+            raise ConnectorError(f'«{label}»: el adhesivo necesita espesor > 0 y módulo E > 0 (o rigideces kn, '
+                                 'kt > 0).')
+        A, B = _face_tris(mesh, a['a']), _face_tris(mesh, a['b'])
+        tol = float(a['tolerance']) if a.get('tolerance') else max(1.5 * t, TIE_TOL * median_edge(mesh.nodes, B))
+        W, _, inf = mortar_operator(mesh.nodes, A, B, tol)
+        if W is None:
+            raise ConnectorError(f'«{label}»: ninguna cara de A está a menos de {tol * 1e3:.3g} mm de las caras '
+                                 'de B; revisa la selección o el espesor.')
+        used = A[inf['full']]
+        nodes, w = face_weights(mesh.nodes, used)
+        Xc = mesh.nodes[used[:, :3]]
+        fn = np.cross(Xc[:, 1] - Xc[:, 0], Xc[:, 2] - Xc[:, 0]) * \
+            tb.outward_sign(mesh.nodes, mesh.elements, used)[:, None]
+        acc = np.zeros((mesh.n_nodes, 3))
+        for k in range(used.shape[1]):
+            np.add.at(acc, used[:, k], fn)
+        nv = acc[nodes] / np.linalg.norm(acc[nodes], axis=1, keepdims=True)
+        m = len(nodes)
+        Wc = W[nodes].tocoo()
+        rows = [3 * np.arange(m) + c for c in range(3)] + [3 * Wc.row + c for c in range(3)]
+        cols = [3 * nodes + c for c in range(3)] + [3 * Wc.col + c for c in range(3)]
+        vals = [np.ones(m)] * 3 + [-Wc.data] * 3
+        Bm = sp.csr_matrix((np.concatenate(vals), (np.concatenate(rows), np.concatenate(cols))), shape=(3 * m, n))
+        nn = nv[:, :, None] * nv[:, None, :]
+        Cl = kn * nn + kt * (np.eye(3) - nn)                      # (m, 3, 3) per unit area
+        # consistent surface mass ∫N_k N_l dA ⊗ C̄_kl (lumped areas are not the consistent load of a uniform
+        # traction on T6: +0.3 % on a butt joint and a non-uniform layer stress)
+        from app.design.services.fem.thermal import convection_batch
+        Me, _ = convection_batch(mesh.nodes, used, 1.0)
+        loc = np.searchsorted(nodes, used)                         # (f, n) positions in `nodes`
+        ka = np.repeat(loc, used.shape[1], axis=1).ravel()
+        kb = np.tile(loc, (1, used.shape[1])).ravel()
+        blk = Me.reshape(-1)[:, None, None] * 0.5 * (Cl[ka] + Cl[kb])          # (f·n·n, 3, 3)
+        ii = (3 * ka[:, None, None] + np.arange(3)[None, :, None]) + 0 * np.arange(3)[None, None, :]
+        jj = (3 * kb[:, None, None] + np.arange(3)[None, None, :]) + 0 * np.arange(3)[None, :, None]
+        Cb = sp.csr_matrix((blk.ravel(), (ii.ravel(), jj.ravel())), shape=(3 * m, 3 * m))
+        out.append({'label': label, 'B': Bm, 'n': nv, 'w': w, 'C': Cl, 'Cb': Cb, 'kn': kn, 'kt': kt, 'nodes': nodes,
+                    'thickness_m': t, 'E': E, 'nu': nu, 'n_faces': inf['n_faces'],
+                    'n_faces_outside': inf['n_partial'], 'max_gap_m': inf['max_gap_m'],
+                    'st': used, 'mt': B, 'tol': tol})
+    return out
+
+
+def coupling_faces(mesh: FEMMesh, c: dict) -> np.ndarray:
+    """Triangles of a coupling: its face set, limited to the washer / head radius around the point when given."""
+    ref = c.get('ref') or c.get('label')
+    tris = _face_tris(mesh, c['face_set'])
+    if c.get('radius'):                       # washer / head: only the faces within the radius of the point
+        if c.get('point') is None:
+            raise ConnectorError(f'Acoplamiento «{c.get("label") or ref}»: el radio de arandela necesita el '
+                                 'punto de referencia.')
+        dc = np.linalg.norm(mesh.nodes[np.asarray(tris)[:, :3]] - np.asarray(c['point'], float), axis=2)
+        sel = dc.max(1) <= float(c['radius'])
+        if not sel.any():
+            sel = dc.min(1) <= float(c['radius'])
+        if not sel.any():
+            raise ConnectorError(f'Acoplamiento «{c.get("label") or ref}»: ninguna cara está a menos de '
+                                 f'{float(c["radius"]) * 1e3:.3g} mm del punto.')
+        tris = np.asarray(tris)[sel]
+    return tris
 
 
 def touching_pairs(mesh: FEMMesh, labels: np.ndarray, n_bodies: int, tol: float, exclude_nodes=None) -> list:

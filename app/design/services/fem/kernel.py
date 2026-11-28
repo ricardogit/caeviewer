@@ -1707,6 +1707,19 @@ class FEMKernel:
         return FEMMesh.from_inline(nodes, elements, node_sets=spec.get('node_sets', {}),
                                    face_sets=spec.get('face_sets')), {}
 
+    def deck_mesh(self, spec: dict) -> tuple[FEMMesh, dict]:
+        """(mesh, spec) exactly as the solve uses them — ``_build_mesh`` + joint points that follow a morph / as-built
+        shape (``follow_points``) + the solid-bolt pretension cuts — i.e. the mesh whose hash the run stores. For the
+        deck export and the external-solver contrasts."""
+        mesh, meta = self._build_mesh(spec)
+        moved = meta.get('as_built') or meta.get('morph')
+        if getattr(mesh, 'morph_base_nodes', None) is not None and moved:
+            from app.design.services.fem.morph import follow_points
+            spec, _ = follow_points(spec, mesh.morph_base_nodes, mesh.elements, mesh.nodes - mesh.morph_base_nodes)
+        if any(c.get('kind') == 'solid_bolt' for c in spec.get('connectors') or []):
+            mesh = cn.split_pretension(mesh, spec['connectors'])
+        return mesh, spec
+
     def _build_mesh_from_graph(self, graph_id: str) -> FEMMesh:
         """Extract mesh from the design graph's GEOMETRY node."""
         from app.design.models.graph import DesignNode

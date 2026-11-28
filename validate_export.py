@@ -393,11 +393,14 @@ def read_inp_model(path):
 
 def read_bdf_model(path):
     """Whole bulk data → model dict; BOLTFOR preloads → two steps (preload alone with zero SPCs, then the bolts
-    locked + the loads), as SOL 101 bolt preload does."""
+    locked + the loads), as SOL 101 bolt preload does. MPC (SID 1) → equations; DMIG → extra stiffness (K2GG);
+    SUBCOM (solid-bolt preload): subcase 1 = SPC set 2 + LOAD 200, subcase 2 = SPC set 1 + the other loads, summed
+    (``combine``)."""
     nodes, elements, mat1, pbar = {}, {}, {}, {}
     md = {'kinematic': [], 'distributing': [], 'springs': [], 'beams': [], 'pretension': [], 'ties': [],
-          'contacts': [], 'rho': 0.0, 'inc': 1.0}
+          'contacts': [], 'rho': 0.0, 'inc': 1.0, 'equations': [], 'dmig': {}}
     presc, loads, pload, grav, bsurfs = {}, {}, [], [], {}
+    presc2, loads200 = {}, {}
     bars, bolts, boltfor, bgset, bctset, rbe3 = [], {}, [], [], [], []
     num = lambda s: float(s) if s else 0.0  # noqa: E731
     started = False
@@ -415,19 +418,31 @@ def read_bdf_model(path):
         elif name == 'CTETRA':
             elements[int(f[0])] = [int(x) for x in f[2:] if x]
         elif name == 'SPC1':
+            tgt = presc if int(f[0]) == 1 else presc2
             for n in [int(x) for x in f[2:] if x]:
                 for d in f[1]:
-                    presc[(n, int(d))] = 0.0
+                    tgt[(n, int(d))] = 0.0
         elif name == 'SPC':
             for d in f[2]:
-                presc[(int(f[1]), int(d))] = num(f[3])
+                (presc if int(f[0]) == 1 else presc2)[(int(f[1]), int(d))] = num(f[3])
         elif name in ('FORCE', 'MOMENT'):
             n, s = int(f[1]), num(f[3])
+            tgt = loads200 if int(f[0]) == 200 else loads
             for c in range(3):
                 v = s * num(f[4 + c])
                 if v:
                     key = (n, c + 1 + (3 if name == 'MOMENT' else 0))
-                    loads[key] = loads.get(key, 0.0) + v
+                    tgt[key] = tgt.get(key, 0.0) + v
+        elif name == 'MPC':                              # SID G1 C1 A1 G2 C2 A2 / blank G3 C3 A3 G4 C4 A4 …
+            pos = [1, 4] + [p for k in range(8, len(f), 8) for p in (k + 1, k + 4)]
+            md['equations'].append([(int(f[p]), int(f[p + 1]), num(f[p + 2])) for p in pos
+                                    if p + 2 < len(f) and f[p]])
+        elif name == 'DMIG':
+            if f[1] != '0':                              # column card: NAME GJ CJ - then G C A B quadruples
+                j = (int(f[1]), int(f[2]))
+                for p in range(4, len(f) - 2, 4):
+                    if f[p]:
+                        md['dmig'][((int(f[p]), int(f[p + 1])), j)] = num(f[p + 2])
         elif name == 'PLOAD4':
             pload.append((int(f[1]), num(f[2]), int(f[6])))
         elif name == 'GRAV':
@@ -500,6 +515,10 @@ def read_bdf_model(path):
     md['search'] = [d for *_, d in bctset]
     final = {'presc': presc, 'loads': loads, 'dsload': [(fc, p) for p, fc in by_p.items()], 'grav': grav,
              'fixed': []}
+    if 'SUBCOM' in open(path, encoding='utf-8').read().split('BEGIN BULK')[0]:
+        md['steps'] = [final]
+        md['combine'] = [{'presc': presc2, 'loads': loads200, 'dsload': [], 'grav': [], 'fixed': []}, final]
+        return md
     if boltfor:
         bix = {b['id']: j for j, b in enumerate(md['beams'])}
         pn0 = max(nodes) + 1
@@ -593,6 +612,14 @@ def solve_model(md):
             kg = T.T @ kl @ T
         K[np.ix_(idx, idx)] += kg
     K = (Kt + K.tocsr()).tocsr()
+    if md.get('dmig'):                                 # K2GG: symmetric DMIG given as one triangle
+        r_, c_, v_ = [], [], []
+        for ((ga, ca), (gb, cb)), v in md['dmig'].items():
+            i, j = dof(ga, ca), dof(gb, cb)
+            r_ += [i] if i == j else [i, j]
+            c_ += [j] if i == j else [j, i]
+            v_ += [v] if i == j else [v, v]
+        K = (K + sp.csr_matrix((v_, (r_, c_)), shape=K.shape)).tocsr()
     rows = []                                          # homogeneous constraints {dof: coefficient}
     for ref, items in md['kinematic']:
         xr = xyz(ref)
@@ -627,6 +654,12 @@ def solve_model(md):
     for row in rows:
         used[list(row)] = True
     u_prev = np.zeros(ndof)
+    if md.get('combine'):                              # SUBCOM: independent subcases summed
+        total = np.zeros(3 * N)
+        for st in md['combine']:
+            _, u = solve_model({**md, 'steps': [st], 'combine': None})
+            total += u.ravel()
+        return X, total.reshape(-1, 3)
     for st in md['steps']:
         F = np.zeros(ndof)
         for (n, d), v in st['loads'].items():
@@ -638,7 +671,8 @@ def solve_model(md):
         cons = [(row, 0.0) for row in rows]
         cons += [({dof(n, d): 1.0}, v) for (n, d), v in st['presc'].items()]
         cons += [({dof(n, d): 1.0}, u_prev[dof(n, d)]) for n, d in st['fixed']]
-        cons += [({i: 1.0}, 0.0) for i in np.flatnonzero(~used)]
+        held = {dof(n, d) for n, d in st['presc']} | {dof(n, d) for n, d in st['fixed']}
+        cons += [({i: 1.0}, 0.0) for i in np.flatnonzero(~used) if int(i) not in held]
         r_, c_, v_, g = [], [], [], []
         for k, (row, val) in enumerate(cons):
             for i, a in row.items():

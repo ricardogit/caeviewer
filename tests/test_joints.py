@@ -300,13 +300,12 @@ def test_graph_bolt_washer():
                                        diameter_mm=10, washer_d_mm=20), spec)
 
 
-def test_joints_are_not_exported_and_block_other_tools():
-    from app.design.services.fem.export_deck import ExportError, check_spec
+def test_joints_are_exported_and_block_other_tools():
+    from app.design.services.fem.export_deck import check_spec
     from app.design.services.inputs import compat
     spec = inline(_lap(), bcs=[{'face_set': 'a_x0', 'dofs': [0, 1, 2], 'values': [0, 0, 0]}],
                   loads=[{'face_set': 'b_x1', 'force': [500, 0, 0]}],
                   adhesives=[{'label': 'c', 'a': ['b_z0'], 'b': ['a_z1'], 'thickness': 2e-4, 'E': 3e9}])
-    with pytest.raises(ExportError):
-        check_spec(spec)
+    check_spec(spec)                                   # exported since the joint mapping (validate_export_joints)
     assert any(i['kind'] == 'connections_unsupported' for i in compat.check(spec, 'topology'))
     assert compat.check(spec, 'run') == []

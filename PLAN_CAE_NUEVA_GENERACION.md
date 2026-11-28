@@ -1598,8 +1598,12 @@ malla, el límite por espesor, el ROM POD, la topología, Monte Carlo, la simili
   → tie / contacto / nada por pareja (`pairs`). API `/api/design/assembly`, diálogo «Revisión del ensamblaje». Los
   campos numéricos de las uniones son parámetros de 11.3 por el esquema. Hito `validate_joints.py`: adhesivo, puntos
   y cordón exactos, tornillo sólido T = P exacto, placas Gmsh con detección pasante / roscado y unión atornillada
-  sólido vs viga (tornillo − contacto = F en ambos). Pendiente: exportar las uniones nuevas (.inp / .bdf),
-  soldaduras que salvan holgura (CWELD / ACM), rozamiento bajo pretensado (el punto fijo no converge: Newton
+  sólido vs viga (tornillo − contacto = F en ambos). **Exportación (hecho 2026-11-28)**: soldaduras → *TIE / BGSET
+  sobre los triángulos del parche, adhesivo → DMIG exacto (.bdf) / contacto TIED de penalización (.inp), tornillo
+  sólido → nodo de acortamiento + *EQUATION / MPC, pretensado en dos pasos / SUBCOM, arandelas y parejas como en el
+  kernel; malla del mazo = la del run (corte incluido). Hito `validate_export_joints.py`: mazos releídos = kernel
+  1e-11…2e-7; CalculiX tornillos 4e-7, adhesivo 7e-5, soldaduras 6–8e-3; tie + contacto en el mismo mazo → CalculiX
+  ablanda el tie (rechazado en el contraste). Pendiente: soldaduras que salvan holgura (CWELD / ACM), rozamiento bajo pretensado (el punto fijo no converge: Newton
   semisuave), cordón a lo largo de aristas detectadas automáticamente.
 
 ### 11.5 Morphing ampliado (`fem/morph.py`)

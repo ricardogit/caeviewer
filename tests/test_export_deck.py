@@ -116,3 +116,37 @@ def test_export_api(app):  # noqa: F811
     assert c.get(f'/api/design/solver/{stale}/export').status_code == 409
     assert c.get(f'/api/design/solver/{ok}/export?format=stl').status_code == 422
     assert c.delete(f'/api/design/graph/{gid}?cascade=1').status_code in (200, 204)
+
+
+@pytest.mark.parametrize('k', range(9))
+def test_joint_decks_reproduce_the_kernel(k):
+    """Welds, adhesive (DMIG / TIED), washer couplings, chosen pairs, solid bolts with / without preload: each deck
+    read back and solved = the kernel run (validate_export_joints section 1)."""
+    import validate_export_joints as vj
+    items = [c for c in vj.cases() if c[3] is not None]
+    if k >= len(items):
+        pytest.skip()
+    vj.OK = True
+    vj.section_decks([items[k]])
+    assert vj.OK
+
+
+def test_joint_export_refusals():
+    import validate_export_joints as vj
+    from app.design.services.ccx.service import CCXError, check
+    from app.design.services.fem.kernel import FEMKernel
+    spec = next(c[1] for c in vj.cases() if c[2] == 'adhesive')
+    mesh, sp = FEMKernel().deck_mesh(spec)
+    with pytest.raises(ExportError, match='adhesiv'):
+        write_deck(mesh, {**sp, 'analysis': {'type': 'modal', 'n_modes': 4}}, 'inp')
+    with pytest.raises(CCXError, match='adhesivo'):
+        check({**spec, 'analysis': {'type': 'modal'}})
+    with pytest.raises(CCXError, match='en línea'):
+        check({k: v for k, v in spec.items() if k not in ('nodes', 'elements')})
+    bolt = next(c[1] for c in vj.cases() if 'pretensado 5 kN' in c[0])
+    m2, s2 = FEMKernel().deck_mesh(bolt)
+    assert len(m2.nodes) > len(bolt['nodes'])           # the cut duplicates the section nodes
+    text = write_deck(m2, s2, 'inp')
+    assert '*EQUATION' in text and 'PRELOAD' in text
+    bdf = write_deck(m2, s2, 'bdf')
+    assert 'SUBCOM' in bdf and 'MPC' in bdf

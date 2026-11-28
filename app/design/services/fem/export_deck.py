@@ -30,7 +30,18 @@ What is written (SI units: m, N, Pa, kg/m³):
   * contact → *SURFACE INTERACTION (hard, *FRICTION μ) + *CONTACT PAIR, SMALL SLIDING, surface to surface, steps
     of 1 / load_steps / BCTSET (FRIC μ, MIND/MAXD ± the search distance) + BSURFS, case control BCSET.
   The surfaces of ties and contacts are written from the triangles the kernel pairs (auto: the slave body's faces
-  within the tolerance, the master body's whole boundary).
+  within the tolerance, the master body's whole boundary; ``pairs`` keep only the chosen body pairs; the two faces of
+  a pretension cut are never paired);
+  * spot / seam welds (FASE 11.4) → one tie per nugget / seam strip on the kernel's patch of A (``weld_patches``);
+  * washer couplings (``radius``) → the coupling on the kernel's faces within the radius (``coupling_faces``);
+  * adhesive layer → .bdf: the kernel's exact layer stiffness Bᵀ C B (dual-mortar jump, consistent surface mass) as a
+    symmetric DMIG added through K2GG; .inp: CalculiX tied penalty contact (*SURFACE BEHAVIOR, PRESSURE-OVERCLOSURE=
+    TIED with K = kn, *FRICTION stick slope = kt, *CLEARANCE 0) — the same layer, face-to-face integration;
+  * solid bolt (meshed bolt cut by ``split_pretension``) → the cut mesh, one shortening node s per section and the
+    kernel's rows u⁺ = u⁻ − s n (*EQUATION / MPC; DOFs with a support are left out, as the kernel drops them); s = 0
+    without preload; with preload, .inp: step PRELOAD (*CLOAD P on s, supports at zero) then s FIXED + the loads;
+    .bdf (linear): SUBCASE 1 = preload alone (s free, force P on s, supports at zero), SUBCASE 2 = the loads with s
+    locked at zero, SUBCOM 3 = their sum (exactly the kernel's preload-then-lock state).
 
 Anything else (other physics, non-isotropic or non-linear materials, time, thermal strains) → ExportError: the deck
 must solve the same problem as the kernel or not be written. The target codes do not use the kernel's methods
@@ -96,17 +107,6 @@ def check_spec(spec: dict) -> None:
             raise ExportError('El análisis modal no admite contacto.')
         if not float(mat.get('rho') or 0) > 0:
             raise ExportError('El análisis modal necesita la densidad ρ > 0.')
-    # FASE 11.4 joints are not written to the decks yet
-    if spec.get('welds'):
-        raise ExportError('Las soldaduras (puntos / cordón) todavía no se exportan.')
-    if spec.get('adhesives'):
-        raise ExportError('Las capas de adhesivo todavía no se exportan.')
-    if any(c.get('kind') == 'solid_bolt' for c in spec.get('connectors') or []):
-        raise ExportError('Los tornillos sólidos con sección de pretensado todavía no se exportan.')
-    if any(c.get('radius') for c in spec.get('couplings') or []):
-        raise ExportError('Los acoplamientos con arandela (radio) todavía no se exportan.')
-    if any(t.get('pairs') for t in (spec.get('ties') or []) + (spec.get('contacts') or [])):
-        raise ExportError('Los ties / contactos con parejas de cuerpos elegidas todavía no se exportan.')
     for i, bc in enumerate(spec.get('bcs') or []):
         extra = set(bc) & FOREIGN_KEYS
         if extra or not ({'face_set', 'node_set', 'reference'} & set(bc)):
@@ -230,9 +230,13 @@ def _pairs(mesh, entries, kind):
                 bodies = cn.ConstrainedSystem.__new__(cn.ConstrainedSystem)
                 bodies.mesh = mesh
                 bodies.labels, bodies.n_bodies = cn.body_labels(mesh.elements, mesh.n_nodes)
+                secs = getattr(mesh, 'pretension', None) or []    # the two faces of a pretension cut never pair
+                bodies.cut_nodes = (np.concatenate([np.concatenate([s['minus'], s['plus']]) for s in secs])
+                                    if secs else np.zeros(0, np.int64))
             found = bodies.touching_pairs(tol)
             if not found:
                 raise ExportError(f'«{label}»: no se encontraron cuerpos en contacto (distancia {tol * 1e3:.3g} mm).')
+            found = bodies.select_pairs(e, found, label, tol)         # body pairs chosen in the assembly review
             out += [{'label': f'{label} ({s + 1}↔{m + 1})', 'st': st, 'mt': mt, 'tol': tol, 'mu': mu}
                     for s, m, st, mt in found]
         else:
@@ -262,7 +266,21 @@ def _assembly_inner(mesh, spec, cn):
     ties = _pairs(mesh, spec.get('ties'), 'tie')
     contacts = _pairs(mesh, spec.get('contacts'), 'contacto')
     dofs, _ = asm.dirichlet(mesh, node_bcs)
-    taken = set(int(d) for d in dofs)               # prescribed or already dependent node DOFs (first one wins)
+    presc_dofs = set(int(d) for d in dofs)
+    taken = set(presc_dofs)                         # prescribed or already dependent node DOFs (first one wins)
+    sections = []                                   # solid bolts: rows u⁺ = u⁻ − s n come first in the kernel too
+    solid = [c for c in spec.get('connectors') or [] if c.get('kind') == 'solid_bolt']
+    secs = list(getattr(mesh, 'pretension', None) or [])
+    if len(secs) != len(solid):
+        raise ExportError('La malla no tiene las secciones de pretensado de los tornillos sólidos '
+                          '(connectors.split_pretension).')
+    for c, s in zip(solid, secs):
+        n = np.asarray(s['axis'], float)
+        rows = [(int(jp), int(jm), a) for jm, jp in zip(s['minus'], s['plus']) for a in range(3)
+                if 3 * int(jp) + a not in presc_dofs]
+        taken.update(3 * jp + a for jp, _, a in rows)
+        sections.append({'label': c.get('label') or s['label'], 'axis': n, 'point': np.asarray(s['point'], float),
+                         'rows': rows, 'preload': float(c.get('preload') or 0.0), 'n_pairs': len(s['plus'])})
     couplings = list(spec.get('couplings') or [])
     if ties and any(c.get('kind', 'distributing') == 'rigid' for c in couplings):
         for t in ties:                              # the kernel's tied slave nodes take their 3 DOFs first
@@ -279,7 +297,7 @@ def _assembly_inner(mesh, spec, cn):
         refs[ref] = len(refs)
         kind = c.get('kind', 'distributing')
         label = c.get('label') or ref
-        tris = asm._face_tris(mesh, c['face_set'])
+        tris = cn.coupling_faces(mesh, c)               # washer / head radius: the kernel's faces
         nodes, w = cn.face_weights(mesh.nodes, tris)
         X = mesh.nodes[nodes]
         xr = np.asarray(c['point'], float) if c.get('point') is not None else (w[:, None] * X).sum(0) / w.sum()
@@ -290,7 +308,7 @@ def _assembly_inner(mesh, spec, cn):
             return None if not sel.any() or np.linalg.cond(M) > 1e12 else M
 
         rec = {'ref': ref, 'r': refs[ref], 'label': label, 'kind': kind, 'point': xr, 'nodes': nodes, 'weights': w,
-               'tris': np.asarray(tris)}
+               'tris': np.asarray(tris), 'radius': float(c.get('radius') or 0.0)}
         if kind == 'rigid':
             busy = np.array([any(3 * int(n) + a in taken for a in range(3)) for n in nodes])
             if busy.any() and moment(~busy) is None:
@@ -333,10 +351,16 @@ def _assembly_inner(mesh, spec, cn):
         r = ref_index(ld['reference'], f'La carga «{ld.get("label", "")}»')
         rloads.append((r, np.concatenate([np.asarray(ld.get('force') or [0, 0, 0], float),
                                           np.asarray(ld.get('moment') or [0, 0, 0], float)])))
+    for p in cn.weld_patches(mesh, spec.get('welds')):    # after the couplings, as in the kernel
+        ties.append({'label': f'soldadura {p["name"]}', 'st': p['st'], 'mt': p['mt'], 'tol': p['tol'], 'mu': 0.0,
+                     'weld': p['meta']['kind']})
+    adhesives = cn.adhesive_layers(mesh, spec.get('adhesives'))
     mat = spec.get('material') or {}
     springs, bolts, masses = [], [], []
     for i, c in enumerate(spec.get('connectors') or []):
         label = c.get('label') or f'conector {i + 1}'
+        if c.get('kind') == 'solid_bolt':
+            continue                                # the pretension sections above
         a = ref_index(c.get('a'), f'La unión «{label}»')
         b = ref_index(c['b'], f'La unión «{label}»') if c.get('b') is not None else None
         if c.get('kind') == 'spring':
@@ -368,16 +392,42 @@ def _assembly_inner(mesh, spec, cn):
                           'kGA': cn.SHEAR_K * E / (2 * (1 + nu)) * A, 'L': L, 'e1': e1, 'e2': e2,
                           'preload': float(c.get('preload') or 0.0)})
         else:
-            raise ExportError(f'«{label}»: tipo de unión «{c.get("kind")}» desconocido (spring | bolt | mass).')
+            raise ExportError(f'«{label}»: tipo de unión «{c.get("kind")}» desconocido (spring | bolt | '
+                              'solid_bolt | mass).')
     steps = int((spec.get('contact_settings') or {}).get('load_steps') or 1)
     return {'ties': ties, 'contacts': contacts, 'couplings': cps, 'refs': refs, 'ref_bcs': presc_ref,
-            'ref_loads': rloads, 'springs': springs, 'bolts': bolts, 'masses': masses, 'load_steps': max(1, steps)}
+            'ref_loads': rloads, 'springs': springs, 'bolts': bolts, 'masses': masses, 'load_steps': max(1, steps),
+            'adhesives': adhesives, 'sections': sections}
+
+
+def _prepare(mesh, spec):
+    """The solid bolts need the cut mesh (kernel: ``split_pretension`` after the mesh build, FEMKernel.deck_mesh)."""
+    if any(c.get('kind') == 'solid_bolt' for c in spec.get('connectors') or []) and \
+            not getattr(mesh, 'pretension', None):
+        from app.design.services.fem import connectors as cn
+        try:
+            mesh = cn.split_pretension(mesh, spec['connectors'])
+        except cn.ConnectorError as e:
+            raise ExportError(str(e))
+    return mesh
+
+
+def adhesive_matrix(A, n_nodes: int):
+    """Σ Bᵀ C B of the adhesive layers on the node DOFs (3N × 3N, symmetric) = the kernel's layer stiffness."""
+    import scipy.sparse as sp
+    K = sp.csr_matrix((3 * n_nodes, 3 * n_nodes))
+    for a in A['adhesives']:
+        K = K + (a['B'].T @ a['Cb'] @ a['B']).tocsr()
+    K = 0.5 * (K + K.T)
+    K.eliminate_zeros()
+    return K.tocsr()
 
 
 # ── Abaqus / CalculiX ────────────────────────────────────────────────────────
 
 def write_inp(mesh, spec: dict, title: str = '') -> str:
     check_spec(spec)
+    mesh = _prepare(mesh, spec)
     mat = spec['material']
     rho = float(mat.get('rho') or 0.0)
     bcs, _ = _node_entries(spec.get('bcs'))
@@ -387,9 +437,12 @@ def write_inp(mesh, spec: dict, title: str = '') -> str:
     A = _assembly(mesh, spec)
     etype = 'C3D10' if mesh.elements.shape[1] == 10 else 'C3D4'
     N, NE = mesh.n_nodes, len(mesh.elements)
-    contact = bool(A and A['contacts'])
+    contact = bool(A and (A['contacts'] or A['adhesives']))
     modal = spec.get('analysis') or {} if (spec.get('analysis') or {}).get('type') == 'modal' else None
     buckle = spec.get('analysis') or {} if (spec.get('analysis') or {}).get('type') == 'buckling' else None
+    if A and A['adhesives'] and (modal or buckle):
+        raise ExportError('El adhesivo en un análisis modal o de pandeo no se exporta al .inp (CalculiX lo modela '
+                          'como contacto TIED, que necesita un paso estático): usa el .bdf (DMIG).')
     kind_txt = (f'Modal ({modal.get("n_modes", 10)} modes).' if modal else
                 f'Linear buckling (*BUCKLE, {buckle.get("n_modes", 4)} modes; the loads are the reference '
                 'loads).' if buckle else
@@ -399,9 +452,12 @@ def write_inp(mesh, spec: dict, title: str = '') -> str:
          f'** {N} nodes, {NE} {etype} elements. ' + kind_txt]
     L += [f'** {n}' for n in notes]
     L += [f'** CalculiX: {n}' for n in _calculix_limits(A)]
+    if A and A['adhesives']:
+        L.append('** Abaqus: PRESSURE-OVERCLOSURE=TIED is CalculiX syntax; in Abaqus use *COHESIVE BEHAVIOR '
+                 '(uncoupled Knn = K, Kss = Ktt = the stick slope) on the same contact pairs.')
     L.append('*NODE, NSET=NALL')
     L += [f'{k + 1}, {_fnum(x)}, {_fnum(y)}, {_fnum(z)}' for k, (x, y, z) in enumerate(mesh.nodes)]
-    model, pre_nodes = (_inp_assembly(mesh, A, L) if A else ([], []))
+    model, pre_nodes, zero_nodes = (_inp_assembly(mesh, A, L) if A else ([], [], []))
     L.append(f'*ELEMENT, TYPE={etype}, ELSET=EALL')
     L += [f'{k + 1}, ' + ', '.join(str(int(n) + 1) for n in e) for k, e in enumerate(mesh.elements)]
 
@@ -437,18 +493,19 @@ def write_inp(mesh, spec: dict, title: str = '') -> str:
     ref_bcs = sorted(A['ref_bcs'].items()) if A else []
     if modal:                                           # *FREQUENCY: supports at zero, no loads, no preload
         L += ['*STEP, NAME=MODES', '*FREQUENCY', str(int(modal.get('n_modes') or 10))]
-        L += [ln for ln in boundary_lines(groups, ref_bcs, N)]
+        L += [ln for ln in boundary_lines(groups, ref_bcs, N, [n for n, _ in pre_nodes] + zero_nodes)]
         L += ['*NODE FILE', 'U', '*END STEP', '']
         return '\n'.join(L)
 
     def boundary(zero: bool):
         out = []
-        if groups or ref_bcs:
+        if groups or ref_bcs or zero_nodes:
             out.append('*BOUNDARY')
             for i, d, v, _ in groups:
                 out.append(f'BC{i + 1}_{"XYZ"[d]}, {d + 1}, {d + 1}' + (f', {_fnum(v)}' if v != 0 and not zero else ''))
             for (r, d), v in ref_bcs:
                 out.append(f'{N + 1 + r}, {d + 1}, {d + 1}' + (f', {_fnum(v)}' if v != 0 and not zero else ''))
+            out += [f'{n}, 1, 1' for n in zero_nodes]   # solid bolts without preload: no shortening
         return out
 
     def static(name):
@@ -489,17 +546,17 @@ def write_inp(mesh, spec: dict, title: str = '') -> str:
     return '\n'.join(L)
 
 
-def boundary_lines(groups, ref_bcs, N):
-    """*BOUNDARY with every support at zero (modal step)."""
-    if not (groups or ref_bcs):
+def boundary_lines(groups, ref_bcs, N, zero_nodes=()):
+    """*BOUNDARY with every support at zero (modal step); solid-bolt shortenings at zero (no preload in a modal)."""
+    if not (groups or ref_bcs or zero_nodes):
         return []
     return (['*BOUNDARY'] + [f'BC{i + 1}_{"XYZ"[d]}, {d + 1}, {d + 1}' for i, d, v, _ in groups]
-            + [f'{N + 1 + r}, {d + 1}, {d + 1}' for (r, d), v in ref_bcs])
+            + [f'{N + 1 + r}, {d + 1}, {d + 1}' for (r, d), v in ref_bcs] + [f'{n}, 1, 1' for n in zero_nodes])
 
 
 def _inp_assembly(mesh, A, L):
     """Reference / bolt / pretension nodes appended to L (inside the *NODE block); → (model-data lines written after
-    the sections, [(pretension node, preload)])."""
+    the sections, [(pretension node, preload)], [shortening nodes held at zero])."""
     N, NE = mesh.n_nodes, len(mesh.elements)
     cps = A['couplings']
     if cps:
@@ -573,7 +630,37 @@ def _inp_assembly(mesh, A, L):
         if c['mu'] > 0:
             M += ['*FRICTION', _fnum(c['mu'])]
         M += [f'*CONTACT PAIR, INTERACTION={nm}_INT, SMALL SLIDING, TYPE=SURFACE TO SURFACE', f'{nm}_S, {nm}_M']
-    return M, pre
+    for k, a in enumerate(A['adhesives']):
+        nm = f'ADH{k + 1}'
+        M.append(f'** adhesive {a["label"]}: kn {a["kn"]:.6g} Pa/m, kt {a["kt"]:.6g} Pa/m (thickness '
+                 f'{a["thickness_m"]:.6g} m); slave = the {len(a["st"])} faces of A the kernel joins, projection '
+                 f'tolerance {a["tol"]:.6g} m')
+        M += _surface(f'{nm}_S', *face_elements(mesh.elements, a['st']))
+        M += _surface(f'{nm}_M', *face_elements(mesh.elements, a['mt']))
+        M += [f'*SURFACE INTERACTION, NAME={nm}_INT', '*SURFACE BEHAVIOR, PRESSURE-OVERCLOSURE=TIED', _fnum(a['kn']),
+              '*FRICTION', f'1000., {_fnum(a["kt"])}',
+              f'*CONTACT PAIR, INTERACTION={nm}_INT, TYPE=SURFACE TO SURFACE', f'{nm}_S, {nm}_M',
+              f'*CLEARANCE, MASTER={nm}_M, SLAVE={nm}_S, VALUE=0.']
+    zero = []
+    for k, s in enumerate(A['sections']):
+        nid += 1
+        s['node'] = nid
+        L.append(f'** solid bolt {s["label"]}: shortening node (DOF 1 = s)')
+        L.append(f'{nid}, ' + ', '.join(_fnum(x) for x in s['point']))
+        M.append(f'** solid bolt {s["label"]}: pretension cut, {s["n_pairs"]} node pairs, u+ = u- - s n, '
+                 f'n = ({", ".join(f"{x:.6g}" for x in s["axis"])})' +
+                 (f', preload {s["preload"]:g} N' if s['preload'] else ', no preload (s = 0)'))
+        M.append('*EQUATION')
+        for jp, jm, c in s['rows']:
+            nc = float(s['axis'][c])
+            terms = [(jp + 1, c + 1, 1.0), (jm + 1, c + 1, -1.0)] + ([(nid, 1, nc)] if abs(nc) > 1e-15 else [])
+            M.append(str(len(terms)))
+            M.append(', '.join(f'{n}, {d}, {_fnum(v)}' for n, d, v in terms))
+        if s['preload']:
+            pre.append((nid, s['preload']))
+        else:
+            zero.append(nid)
+    return M, pre, zero
 
 
 def _calculix_limits(A) -> list[str]:
@@ -595,8 +682,17 @@ def _calculix_limits(A) -> list[str]:
     if dist:
         out.append('*DISTRIBUTING weights are its own tributary areas (~0.2 % on a remote moment vs the kernel); '
                    'loads on its reference node are fine.')
+    if A['ties'] and A['contacts']:
+        out.append('softens a *TIE when the deck also has a *CONTACT PAIR (stack of blocks: the tied interface '
+                   'opened 9e-8 m under 1 MPa, 66 % of the displacement; explicit or automatic faces alike) - ties '
+                   'together with contact need Abaqus or the .bdf.')
     if A['ties'] or A['contacts']:
-        out.append('node-to-surface tie / penalty contact: within ~1e-4 / ~2e-3 of the kernel dual mortar.')
+        out.append('node-to-surface tie / penalty contact: within ~1e-4 / ~2e-3 of the kernel dual mortar'
+                   + ('; a weld nugget of a few triangles ~1 % (every patch node fully tied).'
+                      if any(t.get('weld') for t in A['ties']) else '.'))
+    if A.get('adhesives'):
+        out.append('adhesive = tied penalty contact (K = kn, stick slope = kt), face-to-face integration instead of '
+                   'the kernel dual-mortar jump.')
     if any(any(pm['I']) for pm in A.get('masses') or []):
         out.append('has no ROTARYI element (*ROTARY INERTIA of the point masses is fatal): delete those cards '
                    'or use Abaqus / the .bdf (CONM2).')
@@ -673,6 +769,7 @@ def _small(card: str, fields: list) -> list[str]:
 
 def write_bdf(mesh, spec: dict, title: str = '') -> str:
     check_spec(spec)
+    mesh = _prepare(mesh, spec)
     mat = spec['material']
     rho = float(mat.get('rho') or 0.0)
     bcs, _ = _node_entries(spec.get('bcs'))
@@ -690,15 +787,32 @@ def write_bdf(mesh, spec: dict, title: str = '') -> str:
     buckle = spec.get('analysis') or {} if (spec.get('analysis') or {}).get('type') == 'buckling' else None
     if modal:                                           # SOL 103: no loads, no preload
         has_static, grav, ref_F = False, [], []
+    secs = A['sections'] if A else []
+    solid_pre = [s for s in secs if s['preload']] if not (modal or buckle) else []
+    if solid_pre and (A['contacts'] or any(b['preload'] for b in A['bolts'])):
+        raise ExportError('Tornillo sólido pretensado con contacto o con tornillos-viga pretensados: el .bdf lo '
+                          'escribe como suma de dos subcasos lineales (SUBCOM), que no vale ahí; usa el .inp.')
+    kadh = adhesive_matrix(A, N) if A and A['adhesives'] else None
     L = [f'$ Exported by CAE Viewer {datetime.now(timezone.utc):%Y-%m-%d %H:%M} UTC. Units: m, N, Pa, kg/m3.',
          f'$ {N} nodes, {len(mesh.elements)} CTETRA({mesh.elements.shape[1]}). '
          + (f'Normal modes (SOL 103, {modal.get("n_modes", 10)} modes)' if modal else
             f'Linear buckling (SOL 105, {buckle.get("n_modes", 4)} modes)' if buckle else 'Linear static (SOL 101)')
          + (', glued / linear contact (BGSET / BCSET), bolt preload (BOLTLD).' if A and not modal else '.')]
     L += [f'$ {n}' for n in notes]
-    L += ['SOL 103' if modal else 'SOL 105' if buckle else 'SOL 101', 'CEND', f'TITLE = {(title or "CAE Viewer study")[:64]}', 'ECHO = NONE',
-          'SUBCASE 1']
-    if groups or ref_bcs:
+    L += ['SOL 103' if modal else 'SOL 105' if buckle else 'SOL 101', 'CEND', f'TITLE = {(title or "CAE Viewer study")[:64]}', 'ECHO = NONE']
+    if kadh is not None:
+        L.append('K2GG = KADH')                         # adhesive layers: the kernel's stiffness (DMIG)
+    if secs:
+        L.append('MPC = 1')                             # solid bolts: u+ = u- - s n
+    if solid_pre:                                       # preload alone (s free), then the loads with s locked
+        L += ['SUBCASE 1', '  LABEL = PRELOAD', '  SPC = 2', '  LOAD = 200']
+        if A['ties']:
+            L.append('  BGSET = 1')
+        L += ['  DISPLACEMENT = ALL', '  STRESS = ALL', '  SPCFORCES = ALL']
+        L += ['SUBCASE 2', '  LABEL = LOADS, BOLTS LOCKED']
+    else:
+        L.append('SUBCASE 1')
+    if groups or ref_bcs or secs:
         L.append('  SPC = 1')
     if modal:
         L.append('  METHOD = 10')
@@ -711,8 +825,11 @@ def write_bdf(mesh, spec: dict, title: str = '') -> str:
     if A and not modal and any(b['preload'] for b in A['bolts']):
         L.append('  BOLTLD = 1')
     L += ['  DISPLACEMENT = ALL', '  STRESS = ALL', '  SPCFORCES = ALL']
+    if solid_pre:
+        L += ['SUBCOM 3', '  LABEL = PRELOAD + LOADS', '  SUBSEQ = 1.0, 1.0', '  DISPLACEMENT = ALL',
+              '  STRESS = ALL', '  SPCFORCES = ALL']
     if buckle:
-        L += ['SUBCASE 2', '  STATSUB = 1', '  METHOD = 10'] + (['  SPC = 1'] if groups or ref_bcs else []) \
+        L += ['SUBCASE 2', '  STATSUB = 1', '  METHOD = 10'] + (['  SPC = 1'] if groups or ref_bcs or secs else []) \
             + ['  DISPLACEMENT = ALL']
     L += ['BEGIN BULK', 'PARAM,POST,-1']
     for k, (x, y, z) in enumerate(mesh.nodes):
@@ -741,6 +858,15 @@ def write_bdf(mesh, spec: dict, title: str = '') -> str:
         L += _large('EIGRL', [10, 0.0, None, int(buckle.get('n_modes') or 4)])
     for (r, d), v in ref_bcs:
         L += _large('SPC', [1, N + 1 + r, d + 1, v])
+    if solid_pre:                                       # SPC 2 = every support at zero (the preload subcase)
+        for i, d, v, nodes in groups:
+            L += _small('SPC1', [2, d + 1] + list(nodes + 1))
+        for (r, d), v in ref_bcs:
+            L += _small('SPC1', [2, d + 1, N + 1 + r])
+    if secs:
+        L += _bdf_sections(secs, N + len(A['couplings']), bool(solid_pre))
+    if kadh is not None:
+        L += _dmig('KADH', kadh, A)
     for n in np.flatnonzero(np.any(F != 0, axis=1)):
         L += _large('FORCE', [100, int(n) + 1, 0, 1.0, F[n, 0], F[n, 1], F[n, 2]])
     for r, f6 in ref_F:
@@ -763,6 +889,49 @@ def write_bdf(mesh, spec: dict, title: str = '') -> str:
         L += _large('LOAD', [2, 1.0, 1.0, 100, 1.0, 101])
     L += ['ENDDATA', '']
     return '\n'.join(L)
+
+
+def _bdf_sections(secs, first, preload: bool) -> list[str]:
+    """Solid bolts: one GRID per section (DOF 1 = the shortening s; 2-6 unused → SPC), MPC rows u+ - u- + n s = 0
+    (SID 1); s in SPC 1 (zero: no preload / locked in the loads subcase); preload → FORCE on s in LOAD 200."""
+    out = []
+    for k, s in enumerate(secs):
+        g = first + 1 + k
+        s['grid'] = g
+        out.append(f'$ solid bolt {s["label"]}: shortening GRID {g} (DOF 1), {s["n_pairs"]} node pairs, '
+                   f'u+ = u- - s n' + (f', preload {s["preload"]:g} N' if s['preload'] else ''))
+        out += _large('GRID', [g, 0, *map(float, s['point']), 0])
+        out += _small('SPC1', [1, 123456 if not s['preload'] or not preload else 23456, g])
+        if preload:
+            out += _small('SPC1', [2, 23456 if s['preload'] else 123456, g])
+            if s['preload']:
+                out += _small('SPC1', [1, 1, g])        # locked at zero in the loads subcase
+                out += _large('FORCE', [200, g, 0, float(s['preload']), 1.0, 0.0, 0.0])
+        for jp, jm, c in s['rows']:
+            nc = float(s['axis'][c])
+            f = [1, jp + 1, c + 1, 1.0, jm + 1, c + 1, -1.0]
+            if abs(nc) > 1e-15:
+                f = _line_pad(f) + [None, g, 1, nc]
+            out += _large('MPC', f)
+    return out
+
+
+def _dmig(name, K, A) -> list[str]:
+    """Symmetric DMIG (IFO 6, real double): one column per DOF with its upper-triangle terms (rows ≤ column)."""
+    out = [f'$ adhesive layers ({", ".join(a["label"] for a in A["adhesives"])}): the kernel\'s stiffness '
+           f'B^T C B, {K.nnz} terms']
+    out += _large('DMIG', [name, 0, 6, 2, 0, None, None])
+    import scipy.sparse as sp
+    U = sp.triu(K).tocsc()
+    for j in range(U.shape[1]):
+        lo, hi = U.indptr[j], U.indptr[j + 1]
+        if lo == hi:
+            continue
+        f = [name, j // 3 + 1, j % 3 + 1, None]
+        for i, v in zip(U.indices[lo:hi], U.data[lo:hi]):
+            f += [int(i) // 3 + 1, int(i) % 3 + 1, float(v), None]
+        out += _large('DMIG', f)
+    return out
 
 
 def _line_pad(fields: list) -> list:
