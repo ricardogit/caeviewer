@@ -12,7 +12,8 @@
 - ``KrigingEvaluator`` — a trained learned surrogate (FASE 11.8, ``learn.service``) with the same parameters: mean +
   std per metric, outside the training box flagged.
 
-Metrics (all evaluators): max_u_mm, max_vm_mpa, mass_kg, volume_cm3, safety_factor, f1_hz, wall_time_s.
+Metrics (all evaluators): max_u_mm, max_vm_mpa, mass_kg, volume_cm3, safety_factor, f1_hz, buckling_factor,
+wall_time_s.
 """
 from __future__ import annotations
 
@@ -29,13 +30,15 @@ METRICS = {   # key: (label, unit)
     'max_vm_mpa': ('σvM máx.', 'MPa'),
     'safety_factor': ('Factor de seguridad', ''),
     'f1_hz': ('1.ª frecuencia', 'Hz'),
+    'buckling_factor': ('Factor de pandeo λ₁', ''),
     'volume_cm3': ('Volumen', 'cm³'),
     'wall_time_s': ('Tiempo de cálculo', 's'),
 }
 # RESULT targets → constraints (FASE 11.2 objectives)
 TARGET_CONSTRAINTS = {'target_max_u_mm': ('max_u_mm', 'le'), 'target_max_vm_mpa': ('max_vm_mpa', 'le'),
                       'target_min_sf': ('safety_factor', 'ge'), 'target_max_mass_kg': ('mass_kg', 'le'),
-                      'target_min_f1_hz': ('f1_hz', 'ge'), 'target_max_wall_s': ('wall_time_s', 'le')}
+                      'target_min_f1_hz': ('f1_hz', 'ge'), 'target_max_wall_s': ('wall_time_s', 'le'),
+                      'target_min_buckling_factor': ('buckling_factor', 'ge')}
 REUSE_PURPOSES = ('run', 'reproduce', 'explore_point')
 
 
@@ -58,6 +61,9 @@ def metrics_from_rd(rd, summary: dict, rho, limit: float | None) -> dict:
     if not rd.dynamic:
         m['max_u_mm'] = float(np.linalg.norm(rd.u, axis=1).max() * 1000.0)
         m['max_vm_mpa'] = float(rd.vm.max() / 1e6)
+    elif rd.dynamic.get('kind') == 'buckling':           # the static state of the loads, not the mode shapes
+        pre = (summary.get('buckling') or {}).get('prestate') or {}
+        m['max_u_mm'], m['max_vm_mpa'] = pre.get('max_u_mm'), pre.get('max_vm_mpa')
     else:
         m['max_u_mm'] = summary.get('max_displacement_mm') if rd.dynamic.get('kind') != 'modes' else None
         m['max_vm_mpa'] = summary.get('max_von_mises_mpa') if rd.dynamic.get('kind') != 'modes' else None
@@ -70,6 +76,9 @@ def metrics_from_rd(rd, summary: dict, rho, limit: float | None) -> dict:
     el = [md for md in ((summary.get('modal') or {}).get('modes') or []) if not md.get('rigid')]
     if el:
         m['f1_hz'] = el[0]['f_hz']
+    bf = (summary.get('buckling') or {}).get('load_factors')
+    if bf:
+        m['buckling_factor'] = bf[0]
     return {k: (float(v) if v is not None and math.isfinite(float(v)) else None) for k, v in m.items()}
 
 

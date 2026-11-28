@@ -319,7 +319,10 @@ ANALYSIS = {
     'fields': {},
     'variants': {
         'static': {},
-        'modal': {'fields': {'n_modes': integer('Número de modos', ge=1, le=200), 'shift_hz': pos('Cerca de', 'Hz')}},
+        'modal': {'fields': {'n_modes': integer('Número de modos', ge=1, le=200), 'shift_hz': pos('Cerca de', 'Hz'),
+                             'prestress': boolean('Pretensado por las cargas'),
+                             'prestress_factor': num('Factor de pretensado')}},
+        'buckling': {'fields': {'n_modes': integer('Número de modos de pandeo', ge=1, le=50)}},
         'harmonic': {'fields': {'f_start': nonneg('f inicial', 'Hz'), 'f_end': pos('f final', 'Hz', required=True),
                                 'n_freq': integer('Frecuencias', ge=2, le=400), 'spacing': enum('Espaciado', ['linear', 'log']),
                                 'method': enum('Método', ['modal', 'direct']), 'n_modes': integer('Modos', ge=1, le=200),
@@ -353,6 +356,7 @@ RESULT = {'fields': {'target_max_u_mm': pos('Desplazamiento máximo admisible', 
                      'target_min_sf': num('Factor de seguridad mínimo', ge=1),
                      'target_max_mass_kg': pos('Masa máxima', 'kg'),
                      'target_min_f1_hz': pos('1.ª frecuencia mínima', 'Hz'),
+                     'target_min_buckling_factor': num('Factor de pandeo mínimo', gt=0),
                      'target_max_wall_s': pos('Tiempo de cálculo máximo', 's')}}
 TARGET_KEYS = tuple(RESULT['fields'])
 

@@ -33,6 +33,9 @@ export function calculixRows(s) {
   } else if (k?.kind === 'modal') {
     rows.push(['Contraste con el kernel', `${k.modes.length} modos · Δf máx ${f(k.max_rel_f * 100)} % · MAC mín. `
       + `${Number(k.min_mac).toFixed(6)}`]);
+  } else if (k?.kind === 'buckling') {
+    rows.push(['Contraste con el kernel', `${k.modes.length} modos de pandeo · Δλ máx ${f(k.max_rel_f * 100)} % · `
+      + `MAC mín. ${Number(k.min_mac).toFixed(6)}`]);
   }
   return rows;
 }

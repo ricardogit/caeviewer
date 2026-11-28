@@ -178,7 +178,7 @@ function FitOnce({ box, keyId }) {
 export function SummaryRows({ header }) {
   const s = header?.summary || {};
   const hasU = (header?.fields || ['u']).includes('u');
-  const modal = header?.dynamic?.kind === 'modes';
+  const modal = header?.dynamic?.kind === 'modes' || header?.dynamic?.kind === 'buckling';
   const rows = [
     ...dynamicRows(s),
     ...(hasU ? [
@@ -518,7 +518,8 @@ export default function ResultsViewer() {
   const norm = useMemo(() => {
     if (!values) return null;
     // frequency / time steps share one colour range for σvM (modes: each its own, amplitudes are arbitrary)
-    const dynAll = dyn && dyn.kind !== 'modes' && field === 'vm' ? [0, dyn.max_vm_all_mpa] : null;
+    const dynAll = dyn && dyn.kind !== 'modes' && dyn.kind !== 'buckling' && field === 'vm'
+      ? [0, dyn.max_vm_all_mpa] : null;
     let r = series ? [series.min_all, series.max_all] : dynAll || range(values);
     if (sbs) {
       const [lo, hi] = range(compareValues(pack, field));
@@ -566,7 +567,7 @@ export default function ResultsViewer() {
           </mesh>
         )}
         {isSW && pack && <SWOverlay pack={pack} field={field} values={values} arrows={arrows} level={level} />}
-        <ModeAnimator geometry={geometry} pack={pack} k={k} active={animate && dyn?.kind === 'modes'} />
+        <ModeAnimator geometry={geometry} pack={pack} k={k} active={animate && (dyn?.kind === 'modes' || dyn?.kind === 'buckling')} />
         {sbs && <CompareMesh pack={pack} field={field} k={k} norm={norm} offset={sbsOffset} />}
         {showHot && <HotspotMarkers pack={pack} hotspots={hotspots?.hotspots} k={k} />}
         <FitOnce box={box} keyId={runId} />

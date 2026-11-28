@@ -1491,9 +1491,17 @@ malla, el límite por espesor, el ROM POD, la topología, Monte Carlo, la simili
   rígidos, MAC), armónica (modal + residuo estático y directa, ζ modal / Rayleigh, FRF en puntos), transitorio
   (Newmark / HHT-α, escalón / rampa / pulso / seno / tabla), masas puntuales (CONNECTOR `mass`), nodo ANALYSIS,
   exportación modal (*FREQUENCY / SOL 103), visor (modos, animación, FRF, historias); hito `validate_dynamics.py`
-  (CalculiX *FREQUENCY = kernel con su regla de masa de 4 puntos). Pendiente: modal pretensado (rigidez geométrica),
-  excitación de base / espectro sísmico / PSD, MAC entre runs en el historial, correlación modal FASE 8, ROM modal,
-  armónico / transitorio en la exportación.
+  (CalculiX *FREQUENCY = kernel con su regla de masa de 4 puntos). Pendiente: excitación de base / espectro sísmico /
+  PSD, MAC entre runs en el historial, correlación modal FASE 8, ROM modal, armónico / transitorio en la exportación.
+- **Estado (2026-11-28): pandeo lineal y modal pretensado hechos** (`fem/buckling.py`): matriz de tensiones iniciales
+  del estado estático de las cargas del estudio, factores de carga crítica λ y modos de pandeo (nodo ANÁLISIS
+  «Pandeo lineal», sin densidad), modal pretensado (K + f·K_G: la tracción sube las frecuencias, la compresión las
+  baja hasta 0 en la carga crítica), métrica «Factor de pandeo λ₁» en el tablero / exploración con su objetivo en el
+  nodo RESULT, exportación *BUCKLE / SOL 105 y contraste CalculiX desde la cola. Hito `validate_buckling.py`: voladizo
+  de Euler +0.29 % (empotramiento 3-D), columna articulada +0.006 % frente a Euler-Engesser con el término 3-D Ik²/A,
+  (f/f₀)² = 1 − P/P_cr a 3e-9, pandeo lateral-torsional = Timoshenko-Gere salvo el alabeo impedido en el empotramiento
+  (+0.45 % extrapolado a K → 0), CalculiX = kernel a su precisión impresa. Pendiente: pandeo no lineal (imperfección,
+  longitud de arco), pandeo de láminas y pórticos, pretensado térmico / de tornillos.
 
 ### 11.2 Postproceso orientado a decisión
 

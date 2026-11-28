@@ -80,8 +80,8 @@ def check(spec: dict) -> None:
     from app.design.services.fem.export_deck import check_spec
     check_spec(spec)
     a = (spec.get('analysis') or {}).get('type') or 'static'
-    if a not in ('static', 'modal'):
-        raise CCXError(f'Análisis «{a}»: el contraste con CalculiX cubre estático lineal y modal.')
+    if a not in ('static', 'modal', 'buckling'):
+        raise CCXError(f'Análisis «{a}»: el contraste con CalculiX cubre estático lineal, modal y pandeo lineal.')
     src = spec.get('mesh_source', 'inline')
     if src in ('graph', 'domain_2d', 'frame', 'shell'):
         raise CCXError(f'Malla «{src}»: CalculiX necesita la malla de tetraedros del estudio.')
@@ -105,7 +105,7 @@ def deck_for(mesh, spec: dict, title: str) -> str:
     if fatal:
         raise CCXError('CalculiX no reproduce este modelo: ' + '; '.join(fatal))
     text = write_deck(mesh, spec, 'inp', title)
-    if (spec.get('analysis') or {}).get('type') == 'modal':
+    if (spec.get('analysis') or {}).get('type') in ('modal', 'buckling'):
         text = text.replace('*NODE FILE\nU\n*END STEP', '*NODE FILE\nU\n*EL FILE\nS\n*END STEP')
     return text
 
@@ -155,7 +155,9 @@ def build_result(mesh, res: dict, kernel_rd, spec: dict, info: dict) -> dict:
     steps = res['steps']
     if not steps:
         raise CCXError('El .frd de CalculiX no tiene resultados.')
-    modal = (spec.get('analysis') or {}).get('type') == 'modal'
+    an = (spec.get('analysis') or {}).get('type')
+    modal = an in ('modal', 'buckling')
+    buck = an == 'buckling'
     base = {'nodes': mesh.nodes.tolist(), 'elements': mesh.elements.tolist(),
             'surface_triangles': mesh.extract_surface_triangles()}
     s = {'n_nodes': N, 'n_elements': int(len(mesh.elements)), 'n_dof': 3 * N, 'element_type': mesh.element_type,
@@ -191,7 +193,10 @@ def build_result(mesh, res: dict, kernel_rd, spec: dict, info: dict) -> dict:
                 'rel_vm_top1pct': float(np.abs(vm[top] - vk[top]).max() / vk.max()) if vk.max() > 0 else None}
         return {**base, 'displacement': u.tolist(), 'displacement_magnitude': dmag.tolist(),
                 'von_mises_nodal': vm.tolist(), 'von_mises_elemental': el_vm.tolist(), 'summary': s}
-    modes = [st for st in steps if st['modal'] and 'DISP' in st['fields']]
+    # *FREQUENCY: steps flagged MODAL (value = f [Hz]); *BUCKLE: step 1 = the static reference state (value 0), then
+    # one step per mode (value = buckling factor)
+    modes = ([st for st in steps[1:] if 'DISP' in st['fields']] if buck else
+             [st for st in steps if st['modal'] and 'DISP' in st['fields']])
     disp, vms, freqs = [], [], []
     for st in modes:
         u = frd.nodal(*st['fields']['DISP'], N, 3)
@@ -205,10 +210,17 @@ def build_result(mesh, res: dict, kernel_rd, spec: dict, info: dict) -> dict:
         disp.append(u)
         vms.append(frd.von_mises(sig))
         freqs.append(float(st['value']))
-    labels = [f'Modo {i + 1} · {f:.4g} Hz' for i, f in enumerate(freqs)]
-    s['modal'] = {'frequencies_hz': freqs, 'modes': [{'n': i + 1, 'f_hz': f, 'rigid': f < 1e-3}
-                                                     for i, f in enumerate(freqs)],
-                  'normalisation': 'max |u| = 1 mm (amplitud arbitraria; tensiones relativas)'}
+    if buck:
+        labels = [f'Modo {i + 1} · λ = {f:.4g}' for i, f in enumerate(freqs)]
+        s['buckling'] = {'load_factors': freqs, 'modes': [{'n': i + 1, 'load_factor': f, 'critical_force_N': None}
+                                                          for i, f in enumerate(freqs)],
+                         'prestate': {'max_u_mm': None, 'max_vm_mpa': None},
+                         'note': 'Factores de pandeo de CalculiX (*BUCKLE).'}
+    else:
+        labels = [f'Modo {i + 1} · {f:.4g} Hz' for i, f in enumerate(freqs)]
+        s['modal'] = {'frequencies_hz': freqs, 'modes': [{'n': i + 1, 'f_hz': f, 'rigid': f < 1e-3}
+                                                         for i, f in enumerate(freqs)],
+                      'normalisation': 'max |u| = 1 mm (amplitud arbitraria; tensiones relativas)'}
     s['result_hash'] = array_hash(np.concatenate([np.asarray(freqs), np.abs(np.asarray(disp)).ravel()]))
     s['max_displacement_mm'] = 1.0
     if kernel_rd is not None and kernel_rd.dynamic:
@@ -224,12 +236,16 @@ def build_result(mesh, res: dict, kernel_rd, spec: dict, info: dict) -> dict:
                          'rel_f': fc / kf[i] - 1 if kf[i] else None,
                          'mac': _mac(phis[i], disp[i]), 'mac_cluster': subspace_mac(disp[i], [phis[j] for j in cl]),
                          'cluster': [j + 1 for j in cl]})
-        s['contrast'] = {'kind': 'modal', 'modes': rows,
-                         'max_rel_f': max((abs(r['rel_f']) for r in rows if r['rel_f'] is not None), default=None),
+        if buck:
+            for r in rows:
+                r['lambda_kernel'], r['lambda_ccx'], r['rel_lambda'] = r.pop('f_kernel_hz'), r.pop('f_ccx_hz'), r.pop('rel_f')
+        rel = 'rel_lambda' if buck else 'rel_f'
+        s['contrast'] = {'kind': 'buckling' if buck else 'modal', 'modes': rows,
+                         'max_rel_f': max((abs(r[rel]) for r in rows if r[rel] is not None), default=None),
                          'min_mac': min((r['mac_cluster'] for r in rows), default=None)}
-    default = next((i for i, f in enumerate(freqs) if f >= 1e-3), 0)
+    default = 0 if buck else next((i for i, f in enumerate(freqs) if f >= 1e-3), 0)
     return {**base, 'displacement': disp[default].tolist(), 'von_mises_nodal': vms[default].tolist(),
-            'summary': s, 'dynamic': {'kind': 'modes', 'values': freqs, 'labels': labels, 'default_step': default,
+            'summary': s, 'dynamic': {'kind': 'buckling' if buck else 'modes', 'values': freqs, 'labels': labels, 'default_step': default,
                                       'displacement': disp, 'von_mises': vms}}
 
 

@@ -178,6 +178,9 @@ def run_metrics(run, rd: RunData | None = None) -> dict:
     if rd is not None and not rd.dynamic:
         m['max_u_mm'] = float(np.linalg.norm(rd.u, axis=1).max() * 1000.0)
         m['max_vm_mpa'] = float(rd.vm.max() / 1e6)
+    elif (s.get('buckling') or {}).get('prestate'):          # static state of the loads (modes are relative)
+        m['max_u_mm'] = s['buckling']['prestate'].get('max_u_mm')
+        m['max_vm_mpa'] = s['buckling']['prestate'].get('max_vm_mpa')
     elif s.get('max_displacement_mm') is not None:
         m['max_u_mm'] = s.get('max_displacement_mm')
         m['max_vm_mpa'] = s.get('max_von_mises_nodal_mpa') or s.get('max_von_mises_mpa')
@@ -194,6 +197,8 @@ def run_metrics(run, rd: RunData | None = None) -> dict:
     el = [md for md in modal.get('modes') or [] if not md.get('rigid')]
     if el:
         m['f1_hz'] = el[0]['f_hz']
+    if (s.get('buckling') or {}).get('load_factors'):
+        m['buckling_factor'] = s['buckling']['load_factors'][0]
     an = s.get('analysis') or {}
     if an:
         m['analysis'] = an.get('type') if isinstance(an, dict) else an
@@ -206,6 +211,7 @@ METRICS = [  # (metric, target key, sense, label, unit)
     ('safety_factor', 'target_min_sf', 'min', 'Factor de seguridad', ''),
     ('mass_kg', 'target_max_mass_kg', 'max', 'Masa', 'kg'),
     ('f1_hz', 'target_min_f1_hz', 'min', '1.ª frecuencia', 'Hz'),
+    ('buckling_factor', 'target_min_buckling_factor', 'min', 'Factor de pandeo λ₁', ''),
     ('wall_time_s', 'target_max_wall_s', 'max', 'Coste (tiempo de cálculo)', 's'),
 ]
 WARN_BAND = 0.1
@@ -276,10 +282,12 @@ def history(graph_id, limit_runs: int = 200) -> dict:
         el = [md for md in (s.get('modal') or {}).get('modes') or [] if not md.get('rigid')]
         if el:
             res['f1_hz'] = el[0]['f_hz']
+        if (s.get('buckling') or {}).get('load_factors'):
+            res['buckling_factor'] = s['buckling']['load_factors'][0]
         out.append({'run_id': str(r.id), 'version': versions.get(r.graph_id), 'purpose': r.purpose,
                     'created_at': r.created_at.isoformat() if r.created_at else None,
                     'inputs': {k: f.get(k) for k in varying}, 'results': {k: v for k, v in res.items() if v is not None}})
     labels = {'max_u_mm': 'Desplazamiento máx. [mm]', 'max_vm_mpa': 'σvM máx. [MPa]', 'wall_time_s': 'Tiempo [s]',
-              'n_dof': 'GDL', 'f1_hz': '1.ª frecuencia [Hz]'}
+              'n_dof': 'GDL', 'f1_hz': '1.ª frecuencia [Hz]', 'buckling_factor': 'Factor de pandeo λ₁'}
     return {'inputs': varying, 'results': [k for k in labels if any(k in o['results'] for o in out)],
             'result_labels': labels, 'runs': out}

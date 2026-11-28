@@ -1433,8 +1433,39 @@ positive pushes inward), `gravity` (uses material rho). Solid elements have tran
   modal / direct vs exact 1.6e-6, beam 20 modes + residual = direct 3.5e-7, ω → 0 = static 1.5e-10; Newmark order
   2.00, step DAF 2.00004, HHT damps, damped beam settles on the static value; CalculiX *FREQUENCY = kernel with the
   4-point mass ≤ 2.2e-7 (exact mass: 1.3–1.9e-4 at mode 8 = CalculiX's under-integration); server: ANALYSIS node →
-  queue → 6 modes in the pack. Tests `tests/test_dynamics.py`, `AnalysisFields.test.jsx`. Not done: pre-stressed
-  modal, base excitation / spectrum / PSD, MAC between runs, modal correlation (FASE 8), modal ROM.
+  queue → 6 modes in the pack. Tests `tests/test_dynamics.py`, `AnalysisFields.test.jsx`. Not done: base excitation
+  / spectrum / PSD, MAC between runs, modal correlation (FASE 8), modal ROM.
+- **Linear buckling and pre-stressed modal** (`fem/buckling.py`, dispatched by `dyn_run`): static state of the study's
+  loads on the `dynamics.Reduced` system (supports or assembly constraints; u = Tq + g), σ₀ = D B u₀ at the
+  integration points, **initial-stress matrix** K_G = ∫ ∇Nᵀ S(σ₀) ∇N dV ⊗ I₃ (14-point degree-5 rule: exact for
+  straight T10; T4 one point), reduced Tᵀ K_G T (reference DOFs carry none: bolt / spring beams and bolt preload are
+  not in σ₀). `analysis {type: 'buckling', n_modes ≤ 50}`: (K + λK_G)φ = 0 solved as −K_G φ = μ K φ, λ = 1/μ > 0
+  (dense eigh ≤ `DENSE_MAX`, else Lanczos 'LA' with K⁻¹ by LU / AMG-PCG — a 'SA' search for the negative side never
+  converged); no density needed (M = 0); summary `buckling` {load_factors, modes [load_factor, critical_force_N =
+  λ·|ΣF|, shape_scale], applied_force_N, prestate {max_u_mm, max_vm_mpa}, eigen {method, reversed_load_buckles,
+  reversed_first_factor}}; warnings λ₁ < 1 and «load barely compresses» (λ₁ > 100 × the reversed factor: a clamped bar
+  in tension buckles at λ ~ 2e5 from local compressions at the clamp); no positive μ → error. `dynamic` kind
+  `buckling` (values λ, shapes max |u| = 1 mm) → pack / viewer like modes. Modal `prestress: true` +
+  `prestress_factor` f: (K + fK_G)φ = ω²Mφ, f past λ₁ (negative eigenvalue) → error; summary `modal.prestress`.
+  Metric `buckling_factor` (explore / dashboard / history; RESULT `target_min_buckling_factor`), dashboard u / σ of a
+  buckling run = its pre-state. Export: *BUCKLE step (loads = reference loads) / SOL 105 (subcase 1 static, subcase 2
+  `STATSUB = 1`, `METHOD`, EIGRL V1 = 0); pre-stressed modal, contact, preloaded bolts → ExportError. CalculiX
+  contrast (`ccx/service.py`): *BUCKLE .frd = step 1 static (value 0) + one step per mode (value = λ), contrast kind
+  `buckling` (rel_lambda, MAC cluster). Graph ANALYSIS `analysis_type: 'buckling'` (`n_modes`), modal `prestress`,
+  `prestress_factor` (schema; compat: buckling needs no ρ, buckling / prestress need a mechanical load). UI
+  `AnalysisFields.jsx` (option, switch + factor), `DynamicTools.jsx` (`BucklingTable`, rows), CalculiX rows. Hito
+  `python validate_buckling.py [--no-ccx] [--no-server] [--server-only]` (~4 min): T10 cantilever 25 × 25 × 500 mm
+  vs Euler + Engesser +1.45 / +0.53 / +0.29 % (clamp blocks Poisson, like the static −0.64 %), P₂/P₁ 8.86; pinned
+  column (distributing coupling at the pin, symmetric half) vs P_e / (1 + P_e/κGA + Ik²/A) +0.006 % — the Ik²/A
+  term is K_G acting on the axial displacement −z w′; a rigid end face (or u_y = u_z = 0) blocks the Poisson expansion
+  → −0.57 % at ν 0.3, exact at ν 0 (∝ ν a/L: do not take it for a bug); pre-stressed modal (f/f₀)² = 1 − P/P_cr from
+  −P_cr to 0.99 P_cr 2.8e-9, 1.2 P_cr → error; lateral-torsional narrow cantilever 5 × 50 mm vs 4.013 √(EI_z GJ)/L²
+  +5.9 / +3.1 / +1.8 % at L 0.5 / 1 / 2 m = warping restrained at the clamp (K 0.076 / 0.038 / 0.019), K → 0 +0.45 %,
+  mesh ×2 −0.5 %, reversed load 1e-4 (Kuhn split not symmetric); CalculiX *BUCKLE = the kernel with its 4-point
+  C3D10 rule 6.6e-8 / 2.1e-5 (exact rule 3.6e-6 / 1.8e-5); server: ANALYSIS node → queue λ₁ +0.39 %, pack, dashboard
+  light, CalculiX contrast through the queue 1.9e-7, pre-stressed modal study. Tests `tests/test_buckling.py`,
+  `AnalysisFields.test.jsx`, `CalculixTools.test.jsx`. Not done: non-linear (imperfection / arc-length) buckling,
+  shells / frames buckling (MITC3, Timoshenko members have no K_G), thermal pre-stress, bolt preload in σ₀.
 - **Performance caveat (Windows, OpenBLAS numpy):** batched tiny `np.linalg.solve` in `tet_batch._jac` is ~60× slower
   with OpenBLAS threading on a loaded machine (0.54 s vs 0.009 s per 8000 elements); `OPENBLAS_NUM_THREADS=1` for the
   worker / scripts (backend suite 82 s → 45 s). Not changed in code.

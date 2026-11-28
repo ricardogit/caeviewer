@@ -83,6 +83,13 @@ def check_spec(spec: dict) -> None:
     an = (spec.get('analysis') or {}).get('type')
     if an in ('harmonic', 'transient'):
         raise ExportError('Solo se exportan estudios estáticos y modales (el armónico / transitorio todavía no).')
+    if (spec.get('analysis') or {}).get('prestress'):
+        raise ExportError('El modal pretensado todavía no se exporta (solo el modal sin pretensado).')
+    if an == 'buckling':
+        if spec.get('contacts'):
+            raise ExportError('El pandeo lineal no admite contacto.')
+        if any(c.get('preload') for c in spec.get('connectors') or []):
+            raise ExportError('El pandeo con tornillos pretensados no se exporta (el pretensado no entra en σ₀).')
     if an == 'modal':
         if spec.get('contacts'):
             raise ExportError('El análisis modal no admite contacto.')
@@ -381,7 +388,10 @@ def write_inp(mesh, spec: dict, title: str = '') -> str:
     N, NE = mesh.n_nodes, len(mesh.elements)
     contact = bool(A and A['contacts'])
     modal = spec.get('analysis') or {} if (spec.get('analysis') or {}).get('type') == 'modal' else None
+    buckle = spec.get('analysis') or {} if (spec.get('analysis') or {}).get('type') == 'buckling' else None
     kind_txt = (f'Modal ({modal.get("n_modes", 10)} modes).' if modal else
+                f'Linear buckling (*BUCKLE, {buckle.get("n_modes", 4)} modes; the loads are the reference '
+                'loads).' if buckle else
                 'Static with contact.' if contact else 'Linear static.')
     L = ['*HEADING', (title or 'CAE Viewer study')[:80],
          f'** Exported by CAE Viewer {datetime.now(timezone.utc):%Y-%m-%d %H:%M} UTC. Units: m, N, Pa, kg/m3.',
@@ -441,6 +451,8 @@ def write_inp(mesh, spec: dict, title: str = '') -> str:
         return out
 
     def static(name):
+        if buckle:
+            return ['*STEP, NAME=BUCKLE', '*BUCKLE', str(int(buckle.get('n_modes') or 4))]
         if contact:
             n = A['load_steps']
             return [f'*STEP, NAME={name}, NLGEOM=NO, INC=1000', '*STATIC', f'{_fnum(1.0 / n)}, 1.0']
@@ -471,7 +483,8 @@ def write_inp(mesh, spec: dict, title: str = '') -> str:
             if gm > 0:
                 for es in ['EALL'] + [f'PMASS{k + 1}' for k in range(len(masses))]:
                     L.append(f'{es}, GRAV, {_fnum(gm)}, ' + ', '.join(_fnum(c / gm) for c in g))
-    L += ['*NODE FILE', 'U, RF', '*EL FILE', 'S, E', '*END STEP', '']
+    L += (['*NODE FILE', 'U', '*END STEP', ''] if buckle else
+          ['*NODE FILE', 'U, RF', '*EL FILE', 'S, E', '*END STEP', ''])
     return '\n'.join(L)
 
 
@@ -673,14 +686,16 @@ def write_bdf(mesh, spec: dict, title: str = '') -> str:
     load_sid = 2 if (has_static and grav) else (100 if has_static else 101)
     ref_bcs = sorted(A['ref_bcs'].items()) if A else []
     modal = spec.get('analysis') or {} if (spec.get('analysis') or {}).get('type') == 'modal' else None
+    buckle = spec.get('analysis') or {} if (spec.get('analysis') or {}).get('type') == 'buckling' else None
     if modal:                                           # SOL 103: no loads, no preload
         has_static, grav, ref_F = False, [], []
     L = [f'$ Exported by CAE Viewer {datetime.now(timezone.utc):%Y-%m-%d %H:%M} UTC. Units: m, N, Pa, kg/m3.',
          f'$ {N} nodes, {len(mesh.elements)} CTETRA({mesh.elements.shape[1]}). '
-         + (f'Normal modes (SOL 103, {modal.get("n_modes", 10)} modes)' if modal else 'Linear static (SOL 101)')
+         + (f'Normal modes (SOL 103, {modal.get("n_modes", 10)} modes)' if modal else
+            f'Linear buckling (SOL 105, {buckle.get("n_modes", 4)} modes)' if buckle else 'Linear static (SOL 101)')
          + (', glued / linear contact (BGSET / BCSET), bolt preload (BOLTLD).' if A and not modal else '.')]
     L += [f'$ {n}' for n in notes]
-    L += ['SOL 103' if modal else 'SOL 101', 'CEND', f'TITLE = {(title or "CAE Viewer study")[:64]}', 'ECHO = NONE',
+    L += ['SOL 103' if modal else 'SOL 105' if buckle else 'SOL 101', 'CEND', f'TITLE = {(title or "CAE Viewer study")[:64]}', 'ECHO = NONE',
           'SUBCASE 1']
     if groups or ref_bcs:
         L.append('  SPC = 1')
@@ -694,7 +709,11 @@ def write_bdf(mesh, spec: dict, title: str = '') -> str:
         L.append('  BCSET = 1')
     if A and not modal and any(b['preload'] for b in A['bolts']):
         L.append('  BOLTLD = 1')
-    L += ['  DISPLACEMENT = ALL', '  STRESS = ALL', '  SPCFORCES = ALL', 'BEGIN BULK', 'PARAM,POST,-1']
+    L += ['  DISPLACEMENT = ALL', '  STRESS = ALL', '  SPCFORCES = ALL']
+    if buckle:
+        L += ['SUBCASE 2', '  STATSUB = 1', '  METHOD = 10'] + (['  SPC = 1'] if groups or ref_bcs else []) \
+            + ['  DISPLACEMENT = ALL']
+    L += ['BEGIN BULK', 'PARAM,POST,-1']
     for k, (x, y, z) in enumerate(mesh.nodes):
         L += _large('GRID', [k + 1, 0, x, y, z, 0])
     L += _small('PSOLID', [1, 1])
@@ -717,6 +736,8 @@ def write_bdf(mesh, spec: dict, title: str = '') -> str:
                                   None, I1, 0.0, I2, 0.0, 0.0, I3])
     if modal:
         L += _large('EIGRL', [10, None, None, int(modal.get('n_modes') or 10)])
+    if buckle:                                          # positive buckling factors only (V1 = 0)
+        L += _large('EIGRL', [10, 0.0, None, int(buckle.get('n_modes') or 4)])
     for (r, d), v in ref_bcs:
         L += _large('SPC', [1, N + 1 + r, d + 1, v])
     for n in np.flatnonzero(np.any(F != 0, axis=1)):

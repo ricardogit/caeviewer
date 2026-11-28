@@ -26,6 +26,25 @@ describe('AnalysisFields', () => {
     expect(last.n_modes).toBe(12);
   });
 
+  it('buckling and pre-stressed modal', () => {
+    let last = {};
+    render(<Harness initial={{ analysis_type: 'buckling' }} onProps={(p) => { last = p; }} />);
+    expect(screen.getByText(/Pandeo lineal \(autovalores\)/)).toBeTruthy();
+    fireEvent.change(screen.getByLabelText('Número de modos de pandeo'), { target: { value: '6' } });
+    expect(last.n_modes).toBe(6);
+    cleanup();
+    render(<Harness initial={{ analysis_type: 'modal' }} onProps={(p) => { last = p; }} />);
+    expect(screen.queryByLabelText('Factor')).toBeNull();
+    fireEvent.click(screen.getByLabelText('Pretensado por las cargas'));
+    expect(last.prestress).toBe(true);
+    fireEvent.change(screen.getByLabelText('Factor'), { target: { value: '0.5' } });
+    expect(last.prestress_factor).toBe(0.5);
+    const rows = dynamicRows({ buckling: { modes: [{ n: 1, load_factor: 3.2, critical_force_N: 3200 }],
+      load_factors: [3.2], prestate: { max_u_mm: 0.1, max_vm_mpa: 5 } } });
+    expect(rows[1][1]).toContain('3.2');
+    expect(rows[2][1]).toContain('3.2 kN');
+  });
+
   it('harmonic: sweep, method, damping and probes', () => {
     render(<Harness initial={{ analysis_type: 'harmonic' }} />);
     expect(screen.getByLabelText('f final [Hz]')).toBeTruthy();

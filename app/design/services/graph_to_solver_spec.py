@@ -1815,7 +1815,7 @@ def _joint_node(ctx: dict, node, spec: dict, kind: str) -> None:
     spec.setdefault('welds', []).append(e)
 
 
-ANALYSIS_TYPES = ('static', 'modal', 'harmonic', 'transient')
+ANALYSIS_TYPES = ('static', 'modal', 'harmonic', 'transient', 'buckling')
 TIME_UNITS_S = {'s': 1.0, 'ms': 1e-3}
 
 
@@ -1833,11 +1833,19 @@ def _analysis(spec: dict, nodes: list) -> None:
     lbl = node.label
     kind = p.get('analysis_type')
     if kind not in ANALYSIS_TYPES:
-        raise GraphSpecError(f'"{lbl}": tipo de análisis «{kind}» desconocido (static | modal | harmonic | transient).')
+        raise GraphSpecError(f'"{lbl}": tipo de análisis «{kind}» desconocido (static | modal | harmonic | transient '
+                             '| buckling).')
+    if kind == 'buckling':
+        spec['analysis'] = {'type': 'buckling',
+                            'n_modes': int(_num(p, 'n_modes', lbl, 'el número de modos', default=4, positive=True))}
+        return
     if kind == 'modal':
         a = {'type': 'modal', 'n_modes': int(_num(p, 'n_modes', lbl, 'el número de modos', default=10, positive=True))}
         if p.get('shift_hz') not in (None, '', 0):
             a['shift_hz'] = _num(p, 'shift_hz', lbl, 'la frecuencia de desplazamiento', positive=True)
+        if p.get('prestress'):                       # pre-stressed modal: K + f·K_G(σ of the study's loads)
+            a['prestress'] = True
+            a['prestress_factor'] = _num(p, 'prestress_factor', lbl, 'el factor de pretensado', default=1.0)
         spec['analysis'] = a
         return
     a = {'type': kind}

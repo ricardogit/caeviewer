@@ -1,12 +1,14 @@
 /**
- * ANALYSIS node (FASE 11.1, fem/dynamics.py): static (default) | modal | harmonic | transient.
- * Properties: analysis_type; modal n_modes, shift_hz; harmonic f_start, f_end, n_freq, spacing, method, n_modes;
+ * ANALYSIS node (FASE 11.1, fem/dynamics.py + fem/buckling.py): static (default) | modal | harmonic | transient |
+ * buckling. Properties: analysis_type; modal n_modes, shift_hz, prestress + prestress_factor (K + f·K_G of the study's
+ * loads); buckling n_modes (load factors λ: critical load = λ × loads); harmonic f_start, f_end, n_freq, spacing, method, n_modes;
  * transient t_end, time_unit (s|ms), n_steps, scheme (newmark|hht), hht_alpha, load_time (step|ramp|half_sine|sine)
  * + t1 / f_load; damping_kind (modal zeta % | rayleigh alpha, beta); probes [{label, x, y, z} mm]; n_output.
  * The study's loads are the excitation amplitudes (harmonic) or the load multiplied by λ(t) (transient).
  */
 import React from 'react';
-import { Box, FormControl, InputLabel, MenuItem, Select, TextField, Typography } from '@mui/material';
+import { Box, FormControl, FormControlLabel, InputLabel, MenuItem, Select, Switch, TextField, Typography }
+  from '@mui/material';
 import { ProbeList } from './TransportFields';
 
 const tf = {
@@ -19,9 +21,10 @@ export const ANALYSIS_TYPES = [
   ['modal', 'Modal: frecuencias y modos propios'],
   ['harmonic', 'Armónico: respuesta en frecuencia (FRF)'],
   ['transient', 'Transitorio: respuesta en el tiempo'],
+  ['buckling', 'Pandeo lineal: cargas críticas y modos'],
 ];
 
-export const ANALYSIS_SHORT = { modal: 'modal', harmonic: 'armónico', transient: 'transitorio' };
+export const ANALYSIS_SHORT = { modal: 'modal', harmonic: 'armónico', transient: 'transitorio', buckling: 'pandeo' };
 
 function Num({ props, setProp, k, label, def }) {
   return (
@@ -87,9 +90,30 @@ export default function AnalysisFields({ props, setProp }) {
             <Num props={props} setProp={setProp} k="n_modes" label="Número de modos" def={10} />
             <Num props={props} setProp={setProp} k="shift_hz" label="Cerca de [Hz] (vacío = los más bajos)" />
           </Box>
+          <Box sx={{ display: 'flex', gap: 0.5, alignItems: 'center' }}>
+            <FormControlLabel
+              control={<Switch size="small" checked={!!props.prestress}
+                onChange={(e) => setProp('prestress', e.target.checked)}
+                inputProps={{ 'aria-label': 'Pretensado por las cargas' }} />}
+              label={<Typography sx={{ color: '#ccc', fontSize: 12 }}>Pretensado por las cargas</Typography>} />
+            {props.prestress && <Num props={props} setProp={setProp} k="prestress_factor" label="Factor" def={1} />}
+          </Box>
           <Typography sx={{ color: '#777', fontSize: 11 }}>
             Masa consistente; no necesita cargas. Sin apoyos aparecen 6 modos de sólido rígido (0 Hz) por cuerpo.
             Resultados: frecuencias, masas efectivas por dirección y la forma de cada modo (amplitud arbitraria).
+            {props.prestress && ' Con pretensado, las cargas del estudio (× factor) tensan la pieza antes de vibrar: '
+              + 'la tracción sube las frecuencias, la compresión las baja (0 Hz en la carga de pandeo).'}
+          </Typography>
+        </>
+      )}
+
+      {type === 'buckling' && (
+        <>
+          <Num props={props} setProp={setProp} k="n_modes" label="Número de modos de pandeo" def={4} />
+          <Typography sx={{ color: '#777', fontSize: 11 }}>
+            Pandeo lineal (autovalores): parte del estado estático de las cargas del estudio y da los factores λ
+            de cada modo — carga crítica = λ × cargas. No incluye imperfecciones ni plasticidad: úsalo como límite
+            superior y aplica el factor de reducción de tu norma. No necesita densidad.
           </Typography>
         </>
       )}

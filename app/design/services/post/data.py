@@ -51,7 +51,7 @@ class RunData:
     @property
     def is_mode_shape(self) -> bool:
         """Modal shapes are normalised: their stresses are relative, never compared with σy."""
-        return bool(self.dynamic and self.dynamic['kind'] == 'modes')
+        return bool(self.dynamic and self.dynamic['kind'] in ('modes', 'buckling'))
 
     def volume_m3(self) -> float:
         fr = self.summary.get('frame') or {}

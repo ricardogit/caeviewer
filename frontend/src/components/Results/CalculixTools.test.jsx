@@ -23,6 +23,9 @@ describe('CalculiX contrast (FASE 11.11)', () => {
     const mo = calculixRows({ calculix: { version: '2.24', wall_s: 1, deck_lines: 9 },
       contrast: { kind: 'modal', modes: [{}, {}], max_rel_f: 6.2e-6, min_mac: 0.9999955 } });
     expect(mo[1][1]).toMatch(/^2 modos · Δf máx 0.000620 % · MAC mín. 0.99999[56]$/);
+    const bk = calculixRows({ calculix: { version: '2.24', wall_s: 1, deck_lines: 9 },
+      contrast: { kind: 'buckling', modes: [{}], max_rel_f: 4e-7, min_mac: 1 } });
+    expect(bk[1][1]).toBe('1 modos de pandeo · Δλ máx 0.0000400 % · MAC mín. 1.000000');
   });
 
   it('only on finished normal runs; a CalculiX run offers the comparison with its kernel run', () => {

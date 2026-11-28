@@ -12,6 +12,7 @@ export const TARGETS = [
   ['target_min_sf', 'Factor de seguridad ≥', ''],
   ['target_max_mass_kg', 'Masa ≤', 'kg'],
   ['target_min_f1_hz', '1.ª frecuencia ≥', 'Hz'],
+  ['target_min_buckling_factor', 'Factor de pandeo λ₁ ≥', ''],
   ['target_max_wall_s', 'Tiempo de cálculo ≤', 's'],
 ];
 

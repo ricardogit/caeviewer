@@ -33,7 +33,7 @@ FIELD_MATERIALS = {'newtonian_fluid': 'un fluido', 'linear_magnetic': 'un materi
                    'scalar_transport': 'transporte de especies', 'porous_medium': 'agua subterránea (Darcy)',
                    'shallow_water': 'aguas someras', 'piezoelectric': 'un material piezoeléctrico',
                    'thermopiezoelectric': 'un material termo-piezoeléctrico'}
-DYNAMIC = ('modal', 'harmonic', 'transient')
+DYNAMIC = ('modal', 'harmonic', 'transient', 'buckling')
 
 
 def _r(kind: str, message: str) -> dict:
@@ -165,8 +165,11 @@ def check(spec: dict, workflow: str) -> list[dict]:
             if mt not in LINEAR_TYPES:
                 out.append(_r('dynamic_unsupported', 'El análisis dinámico necesita un material elástico lineal '
                                                      '(isótropo u ortótropo).'))
-            elif not float((spec.get('material') or {}).get('rho') or 0) > 0:
+            elif an != 'buckling' and not float((spec.get('material') or {}).get('rho') or 0) > 0:
                 out.append(_r('density_missing', 'El análisis dinámico necesita la densidad ρ > 0 del material.'))
+            if (an == 'buckling' or (spec.get('analysis') or {}).get('prestress')) and not _mechanical_loads(spec):
+                out.append(_r('loads_missing', 'El pandeo y el modal pretensado parten del estado estático de las '
+                                               'cargas del estudio: agrega al menos una carga.'))
         if has_connections(spec) and (phys != ['structural'] or mt not in LINEAR_TYPES or spec.get('time')):
             out.append(_r('connections_unsupported', 'Las uniones (tie, contacto, acoplamientos, muelles, '
                                                      'tornillos) solo están disponibles en estudios estructurales '

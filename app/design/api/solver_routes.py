@@ -954,7 +954,8 @@ def test_cantilever():
 
 ANALYSIS_LABELS = {'modal': 'análisis modal (frecuencias y modos propios)',
                    'harmonic': 'respuesta armónica (barrido en frecuencia)',
-                   'transient': 'dinámica transitoria (Newmark / HHT)'}
+                   'transient': 'dinámica transitoria (Newmark / HHT)',
+                   'buckling': 'pandeo lineal (factores de carga crítica)'}
 
 
 @bp.route('/<string:run_id>/surface', methods=['GET'])

@@ -44,7 +44,7 @@ export function DynamicBar({ dyn, animate, setAnimate, showCharts, setShowCharts
     const id = setTimeout(() => setStep((pos + 1) % n), 450);
     return () => clearTimeout(id);
   }, [playing, stepLoading, pos, n, setStep]);
-  const modes = dyn.kind === 'modes';
+  const modes = dyn.kind === 'modes' || dyn.kind === 'buckling';
   return (
     <Box data-testid="dynamic-bar" sx={{ display: 'flex', alignItems: 'center', gap: 1, bgcolor: '#1a1a1acc', px: 1,
       borderRadius: 1 }}>
@@ -133,6 +133,26 @@ function ModalTable({ modal }) {
   );
 }
 
+function BucklingTable({ b }) {
+  return (
+    <Box sx={{ maxHeight: 320, overflow: 'auto' }}>
+      <Typography sx={{ color: '#aaa', fontSize: 10, mb: 0.5 }}>
+        Factores de pandeo λ (carga crítica = λ × cargas del estudio)
+      </Typography>
+      <Box component="table" sx={{ borderCollapse: 'collapse', width: '100%', fontSize: 10.5, color: '#ddd',
+        fontFamily: 'monospace', '& td, & th': { px: 0.5, textAlign: 'right' }, '& th': { color: '#90caf9' } }}>
+        <thead><tr><th>Modo</th><th>λ</th><th>Fuerza crítica [kN]</th></tr></thead>
+        <tbody>
+          {b.modes.map((m) => (
+            <tr key={m.n}><td>{m.n}</td><td>{fmt(m.load_factor)}</td>
+              <td>{m.critical_force_N != null ? fmt(m.critical_force_N / 1000) : '—'}</td></tr>
+          ))}
+        </tbody>
+      </Box>
+    </Box>
+  );
+}
+
 export function DynamicCharts({ summary }) {
   const h = summary?.harmonic;
   const tr = summary?.transient;
@@ -164,6 +184,7 @@ export function DynamicCharts({ summary }) {
     <Box data-testid="dynamic-charts" sx={{ position: 'absolute', top: 56, right: 12, width: 420, bgcolor: '#1a1a1aee',
       border: '1px solid #333', borderRadius: 1, p: 1 }}>
       {summary?.modal && <ModalTable modal={summary.modal} />}
+      {summary?.buckling && <BucklingTable b={summary.buckling} />}
       {frf && (
         <>
           <Chart title="Respuesta en frecuencia (amplitud)" data={frf.data} keys={frf.keys} x="f" xUnit="Hz" unit="mm" log />
@@ -182,10 +203,23 @@ export function DynamicCharts({ summary }) {
 }
 
 export function dynamicRows(s) {
+  if (s.buckling) {
+    const b = s.buckling;
+    const m1 = b.modes[0];
+    return [
+      ['Análisis', `pandeo lineal · ${b.modes.length} modos`],
+      ['Factor de pandeo λ₁', `${fmt(m1.load_factor)}${m1.load_factor < 1 ? ' (< 1: la carga supera la crítica)' : ''}`],
+      ...(m1.critical_force_N != null ? [['Fuerza crítica (modo 1)', `${fmt(m1.critical_force_N / 1000)} kN`]] : []),
+      ['Factores', b.load_factors.slice(0, 4).map((x) => fmt(x)).join(' · ') + (b.load_factors.length > 4 ? ' …' : '')],
+      ['Estado previo', `|u| ${fmt(b.prestate.max_u_mm)} mm · σvM ${fmt(b.prestate.max_vm_mpa)} MPa`],
+    ];
+  }
   if (s.modal) {
     const el = s.modal.modes.filter((m) => !m.rigid);
+    const ps = s.modal.prestress;
     return [
-      ['Análisis', `modal · ${s.modal.modes.length} modos${s.modal.n_rigid ? ` (${s.modal.n_rigid} rígidos)` : ''}`],
+      ['Análisis', `modal · ${s.modal.modes.length} modos${s.modal.n_rigid ? ` (${s.modal.n_rigid} rígidos)` : ''}`
+        + (ps ? ` · pretensado × ${fmt(ps.factor)}` : '')],
       ['Frecuencias', el.slice(0, 4).map((m) => fmt(m.f_hz)).join(' · ') + (el.length > 4 ? ' … Hz' : ' Hz')],
       ['Masa total', `${fmt(s.modal.total_mass_kg)} kg`],
       ['Masa efectiva Σ', s.modal.cumulative_fraction.slice(0, 3).map((v) => `${(100 * v).toFixed(0)} %`).join(' / ')
