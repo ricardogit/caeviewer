@@ -1,6 +1,8 @@
 """FASE 11.2 — decision-oriented post-processing API (/api/design/post).
 
 GET /runs/<run_id>/hotspots[?step=&n=]     local σvM maxima per region, face, safety factor, mesh convergence
+GET /runs/<run_id>/failure[?step=&criterion=&settings=<json>]  failure criterion of the study (Tresca, principal,
+                                           Coulomb–Mohr, fatigue): summary + surface fields in /surface pack order
 GET /runs/<run_id>/compare/<other_id>      comparison summary (fields: /api/design/solver/<run>/surface?against=)
 GET /runs/<run_id>/report.html[?download=1] self-contained HTML report with the 3-D surface
 GET /<graph_id>/dashboard                  latest run per version of the study tree + traffic lights vs targets
@@ -33,6 +35,44 @@ def hotspots(run_id):
     except PostError as e:
         return jsonify({'error': str(e)}), 422
     return jsonify({'run_id': str(run.id), **res}), 200
+
+
+@bp.route('/runs/<string:run_id>/failure', methods=['GET'])
+def failure(run_id):
+    import json
+    import numpy as np
+    from app.design.services.post import service
+    from app.design.services.post.data import PostError
+    run, err = _run_or_404(run_id)
+    if err:
+        return err
+    try:
+        settings = json.loads(request.args.get('settings') or '{}')
+        if not isinstance(settings, dict):
+            raise ValueError
+    except ValueError:
+        return jsonify({'error': 'settings debe ser un objeto JSON.'}), 422
+    try:
+        rd, res = service.failure(run, step=request.args.get('step', type=int),
+                                  criterion=request.args.get('criterion') or None, settings=settings)
+    except PostError as e:
+        return jsonify({'error': str(e)}), 422
+    if res is None:
+        return jsonify({'run_id': str(run.id), 'criterion': 'von_mises', 'default': True}), 200
+    surf = rd.surface_nodes
+
+    def clean(a, cap=None):                   # JSON: ∞ → null (infinite life / unloaded node)
+        a = np.asarray(a, float)[surf]
+        if cap is not None:
+            a = np.minimum(a, cap)
+        return [None if not np.isfinite(x) else float(x) for x in a]
+    arr = res['arrays']
+    surface = {'eq_mpa': clean(arr['eq'] / 1e6), 'sf': clean(arr['sf'], 1e3)}
+    if 'life' in arr:
+        surface['log10_life'] = clean(np.log10(np.maximum(arr['life'], 1.0)))
+    if 'life_h' in arr:
+        surface['log10_life_h'] = clean(np.log10(np.maximum(arr['life_h'], 1e-6)))
+    return jsonify({'run_id': str(run.id), 'step': rd.step, **res['summary'], 'surface': surface}), 200
 
 
 @bp.route('/runs/<string:run_id>/compare/<string:other_id>', methods=['GET'])

@@ -26,6 +26,7 @@ import { ANIMATED_KINDS, DynamicBar, DynamicCharts, ModeAnimator, PICKED_KINDS, 
 import useDesignStore from '../../stores/designStore';
 import CalculixButton, { calculixRows, modflowRows, foamRows, telemacRows, dflowfmRows } from './CalculixTools';
 import { frameRows } from '../DesignGraph/FrameFields';
+import { failureRows } from './failureFields';
 
 const MORPH_CONSTRAINT = { hole: 'Agujero', flat: 'Planitud', straight: 'Rectitud', rigid: 'Forma rígida',
   clearance: 'Holguras' };
@@ -186,6 +187,7 @@ export function SummaryRows({ header }) {
         ? `${fmt(header.max_u_mm)} mm${modal ? ' (forma normalizada)' : ''}` : '—'],
       ['σvM máx. (nodal)', header?.max_vm_mpa != null ? `${fmt(header.max_vm_mpa)} MPa` : '—'],
     ] : []),
+    ...failureRows(header?.failure),
     ...(s.plasticity ? [
       ['εp máx.', fmt(s.plasticity.max_equivalent_plastic_strain)],
       ['Zona plástica', `${fmt(100 * s.plasticity.plastic_volume_fraction)} % vol.`],

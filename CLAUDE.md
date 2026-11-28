@@ -1802,8 +1802,41 @@ elements, surface triangles, u, nodal σvM at a step, volume, node areas); never
   with targets, two meshes + a version with another height through the queue → convergence reference found,
   interpolated comparison (30 % outside for the taller beam, u ratio = (25/30)³), exact mass, lights (v1 too
   flexible, v2 too heavy), history inputs, report from the API. Tests `tests/test_post.py`.
-- Not done: REQUIREMENT node, criteria other than σvM (Tresca, principal, fatigue), cost in money, hot spots on
-  thermal / fluid fields.
+- **Failure criteria** (`post/failure.py`, DB-free): every criterion maps the nodal stress to an equivalent stress
+  σ_eq and a limit so that n = limit / σ_eq (hot spots, dashboard `safety_factor`, `target_min_sf` work unchanged):
+  `von_mises` (σy / allowable), `tresca` (σ1 − σ3 vs σy), `max_principal` (Rankine: max(σ1⁺/σut, −σ3⁻/σuc)·σut),
+  `coulomb_mohr` (σ1⁺/σut − σ3⁻/σuc), `fatigue`: proportional cycle R·load → load, σa = |1 − R|/2 σvM, σm =
+  (1 + R)/2 **signed** σvM (sign of I1; a compressive mean is not credited), line goodman | gerber | soderberg | asme
+  scaled proportionally, Se = Se' × Marin (ka = a·Su^b surface, kb, kc load, kd, ke reliability), Se' given or 0.5·Su
+  (≤ 1400 MPa, else 700) **only for steel / stainless / cast iron** (`embedding.material_family`), Basquin S–N through
+  (10³, f·Su) and (10⁶, Se) (infinite below Se) with the Goodman σar, first-cycle yield n_y; on a **random** run:
+  **Dirlik** (closed form E[Z^k] with Γ functions) on the von Mises PSD moments, Basquin continued below Se, exposure
+  `duration_h` → damage, life, n = D^(−1/k). The kernel now stores the **nodal stress tensor** `fields/stress_nodal/
+  step_0` (N × 6 Voigt) for static runs (`_postprocess`, J2, Neo-Hookean (Cauchy), piezo, Maxwell; not shells /
+  frames / dynamic steps) and random runs `fields/vm_psd_moments` (m0 m1 m2 m4 per node: modal covariances weighted
+  by fᵏ, `dyn_run._random`); results / hashes unchanged, older runs → «repite el cálculo». Settings on the RESULT node
+  (schema; `TARGET_KEYS` stays the targets): `failure_criterion`, `failure_sut_mpa` / `failure_suc_mpa` (else the
+  MATERIAL node's `ultimate_strength` / `compressive_strength`, now copied from the library σu / σc), `fatigue_R`,
+  `fatigue_method`, `fatigue_se_prime_mpa`, `fatigue_surface`, `fatigue_load`, `fatigue_reliability`, `fatigue_kb`,
+  `fatigue_kd`, `fatigue_f`, `fatigue_duration_h` (`service.failure_settings` / `strengths` / `failure`). Hot spots
+  run on σ_eq (+ `criterion` summary, no mesh-convergence reference), `run_metrics` adds criterion, max_eq_mpa,
+  fatigue_life_cycles | fatigue_life_h. API `GET /api/design/post/runs/<run>/failure[?step=&criterion=&settings=json]`
+  (default criterion → `{default: true}`; arrays eq_mpa / sf (∞ → null, ≤ 1e3) / log10_life(_h) in /surface pack
+  order: the pack is cached 1 h, so the criterion is not packed). UI `TargetFields.jsx` (`FailureFields`),
+  `resultsStore.loadFailure` → `Results/failureFields.js` (`withFailure` → extra fields x_feq, x_fsf ≤ 10, x_flife |
+  x_flife_h; `failureRows`). Hito `python validate_failure.py [--no-server] [--server-only] [--quick]` (~6 min):
+  invariants (Tresca/σvM ∈ [1, 2/√3]); thick cylinder vs Lamé at the bore (h 4.2 mm): Tresca −0.12 %, σθ +0.02 %,
+  Coulomb–Mohr −0.04 %, σvM −0.12 %; cantilever mid-span σ +0.04 % vs Mc/I → Goodman / Gerber / ASME n −0.04 %,
+  compressive-mean fibre = Se/σa, R = −1 life 114.1 vs 114.5 cycles; Dirlik vs rainflow of synthesised Gaussian
+  processes (2 × 10⁵ s, ≥ 40 samples per cycle — coarser sampling clips peaks): narrow band 1.000 / 0.991 (k 4 / 8),
+  bimodal 5 + 35 Hz 0.890 / 0.765 (Dirlik's own error; Rayleigh 1.30 / 1.42), broadband 0.925 / 0.928; stored PSD
+  moments vs a direct FRF integration (60 modes) ≤ 4.3e-4 — **m4 needs modes well above the PSD** (24 modes up to
+  15 kHz: m4 2.8e-2 away from the clamp); server: Tresca study through the queue (hot spots, dashboard FS, /failure),
+  fatigue with Se' estimated for S355, Coulomb–Mohr without σuc → 422, Dirlik on a NAVMAT random run, schema 422.
+  Tests `tests/test_failure.py`, `Failure.test.jsx`.
+- Not done: REQUIREMENT node, cost in money, hot spots on thermal / fluid fields, rainflow fatigue of transient runs,
+  multiaxial non-proportional criteria (critical plane), Tresca / principal on spectrum / random results, notch
+  sensitivity (Kf from Kt, q).
 
 ## Design Exploration and Optimization (FASE 11.3)
 

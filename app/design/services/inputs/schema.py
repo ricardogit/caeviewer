@@ -372,6 +372,23 @@ RESULT = {'fields': {'target_max_u_mm': pos('Desplazamiento máximo admisible', 
                      'target_min_buckling_factor': num('Factor de pandeo mínimo', gt=0),
                      'target_max_wall_s': pos('Tiempo de cálculo máximo', 's')}}
 TARGET_KEYS = tuple(RESULT['fields'])
+# failure criterion of the study (post/failure.py): strengths in MPa, fatigue cycle / Marin / random exposure
+RESULT['fields'].update({
+    'failure_criterion': enum('Criterio de fallo', ['von_mises', 'tresca', 'max_principal', 'coulomb_mohr', 'fatigue']),
+    'failure_sut_mpa': pos('Resistencia a tracción σut', 'MPa'),
+    'failure_suc_mpa': pos('Resistencia a compresión σuc', 'MPa'),
+    'fatigue_R': num('Relación de carga R = mín/máx', le=1),
+    'fatigue_method': enum('Línea de tensión media', ['goodman', 'gerber', 'soderberg', 'asme']),
+    'fatigue_se_prime_mpa': pos("Límite de fatiga de probeta Se'", 'MPa'),
+    'fatigue_surface': enum('Acabado superficial', ['polished', 'ground', 'machined', 'cold_drawn', 'hot_rolled',
+                                                    'forged']),
+    'fatigue_load': enum('Tipo de carga (kc)', ['bending', 'axial', 'torsion']),
+    'fatigue_reliability': num('Fiabilidad', '%', ge=50, lt=100),
+    'fatigue_kb': num('Factor de tamaño kb', gt=0, le=1.2),
+    'fatigue_kd': num('Factor de temperatura kd', gt=0, le=1.2),
+    'fatigue_f': num('Fracción f de σu a 10³ ciclos', gt=0.5, le=1),
+    'fatigue_duration_h': pos('Duración de la exposición aleatoria', 'h'),
+})
 
 SCHEMA = {'MATERIAL': MATERIAL, 'GEOMETRY': GEOMETRY, 'BC': BC, 'LOAD': LOAD, 'CONNECTOR': CONNECTOR,
           'ANALYSIS': ANALYSIS, 'SPECIES': SPECIES, 'OPTIMIZATION': OPTIMIZATION,

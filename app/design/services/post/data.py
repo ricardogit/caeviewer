@@ -47,6 +47,20 @@ class RunData:
             self.vm = np.asarray(f[key][:], float) if key in f else np.zeros(len(self.nodes))
             self.summary = json.loads(f.attrs['summary_json']) if 'summary_json' in f.attrs else {}
         self.surface_nodes = np.unique(self.tris.ravel())
+        self.path = path
+
+    def _field(self, key):
+        import h5py
+        with h5py.File(self.path, 'r') as f:
+            return np.asarray(f[key][:], float) if key in f else None
+
+    def stress(self) -> np.ndarray | None:
+        """Nodal stress tensor (N, 6) Voigt [Pa] of static runs (failure criteria), None if not stored."""
+        return None if self.dynamic else self._field('fields/stress_nodal/step_0')
+
+    def psd_moments(self) -> np.ndarray | None:
+        """Random vibration: moments m0 m1 m2 m4 of the von Mises stress PSD per node (Dirlik)."""
+        return self._field('fields/vm_psd_moments') if self.dynamic and self.dynamic['kind'] == 'random' else None
 
     @property
     def is_mode_shape(self) -> bool:

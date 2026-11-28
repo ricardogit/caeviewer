@@ -109,6 +109,89 @@ def limit(run) -> tuple[float | None, str | None]:
     return (sy, 'σy del material del estudio') if sy else (None, None)
 
 
+# ── failure criteria (post/failure.py) ───────────────────────────────────────
+
+FAILURE_KEYS = {'R': 'fatigue_R', 'method': 'fatigue_method', 'surface': 'fatigue_surface', 'load': 'fatigue_load',
+                'reliability': 'fatigue_reliability', 'kb': 'fatigue_kb', 'kd': 'fatigue_kd', 'f': 'fatigue_f',
+                'duration_h': 'fatigue_duration_h'}
+
+
+def failure_settings(graph_id) -> dict:
+    """Criterion + settings declared on the study's RESULT nodes (first value of each key wins)."""
+    from app.design.models.graph import DesignNode
+    props = {}
+    for n in DesignNode.query.filter_by(graph_id=graph_id, node_type='RESULT').order_by(DesignNode.created_at):
+        for k, v in (n.properties or {}).items():
+            if (k.startswith('failure_') or k.startswith('fatigue_')) and v not in (None, '') and k not in props:
+                props[k] = v
+    out = {k: props[pk] for k, pk in FAILURE_KEYS.items() if pk in props}
+    if props.get('fatigue_se_prime_mpa') is not None:
+        out['se_prime'] = float(props['fatigue_se_prime_mpa']) * 1e6
+    return {'criterion': props.get('failure_criterion') or 'von_mises', 'settings': out, 'props': props}
+
+
+def _num(v):
+    try:
+        return float(v) if v not in (None, '') else None
+    except (TypeError, ValueError):
+        return None
+
+
+def strengths(run, props: dict) -> tuple[dict, str | None]:
+    """σy / allowable, σut, σuc [Pa] and the material family (RESULT overrides > MATERIAL node)."""
+    from app.design.models.graph import DesignNode
+    from app.design.services.validation.embedding import material_family
+    lim, src = limit(run)
+    mn = DesignNode.query.filter_by(graph_id=run.graph_id, node_type='MATERIAL').order_by(DesignNode.created_at).first()
+    mp = (mn.properties or {}) if mn else {}
+    su = (_num(props.get('failure_sut_mpa')) or 0) * 1e6 or _num(mp.get('ultimate_strength'))
+    sc = (_num(props.get('failure_suc_mpa')) or 0) * 1e6 or _num(mp.get('compressive_strength'))
+    sy_mat = material_limit((run.solver_config or {}).get('material')) or material_limit(mp)
+    family = material_family(mp.get('material_name') or (mn.label if mn else None))
+    return {'sy': lim, 'sy_label': src, 'sy_material': sy_mat, 'su': su or None, 'sc': sc or None}, family
+
+
+def failure(run, rd: RunData | None = None, step=None, criterion: str | None = None,
+            settings: dict | None = None) -> tuple[RunData, dict | None]:
+    """Evaluate the study's (or the given) failure criterion; None = plain von Mises (nothing to add)."""
+    from app.design.services.post import failure as fl
+    rd = rd or load(run, step)
+    fs = failure_settings(run.graph_id)
+    crit = criterion or fs['criterion']
+    if crit == 'von_mises' and criterion is None:
+        return rd, None
+    st = {**fs['settings'], **(settings or {})}
+    strength, family = strengths(run, fs['props'])
+    if rd.is_mode_shape:
+        raise fl.FailureError('Las formas modales están normalizadas: no hay criterio de fallo sobre ellas.')
+    if crit == 'von_mises':
+        if not strength['sy']:
+            raise fl.FailureError('von Mises necesita σy (o la σ admisible del estudio).')
+        out = {'eq': rd.vm, 'limit': strength['sy'], 'limit_label': strength['sy_label'], 'criterion': crit,
+               'label': fl.LABELS[crit]}
+    elif rd.dynamic and not (crit == 'fatigue' and rd.dynamic['kind'] == 'random'):
+        raise fl.FailureError(f'El criterio {fl.LABELS.get(crit, crit)} solo se evalúa en runs estáticos (la fatiga '
+                              'también en vibración aleatoria, por Dirlik); en este run solo hay σvM.')
+    else:
+        out = fl.evaluate(crit, strength, st, stress=rd.stress(), moments=rd.psd_moments(), family=family)
+    eq = np.asarray(out['eq'], float)
+    i = int(np.argmax(eq))
+    with np.errstate(divide='ignore'):
+        sf = np.where(eq > 0, out['limit'] / np.where(eq > 0, eq, 1.0), np.inf)
+    summary = {'criterion': crit, 'label': out['label'], 'limit_mpa': out['limit'] / 1e6,
+               'limit_label': out['limit_label'], 'max_eq_mpa': float(eq[i]) / 1e6, 'node': i,
+               'point_mm': (rd.nodes[i] * 1000.0).tolist(), 'safety_factor': float(sf[i]),
+               'strength_mpa': {k: (v / 1e6 if isinstance(v, float) else v) for k, v in strength.items()
+                                if k != 'sy_label'}, 'family': family, 'settings': st}
+    if 'fatigue' in out:
+        summary['fatigue'] = out['fatigue']
+    arrays = {'eq': eq, 'sf': sf}
+    for k in ('life', 'life_h', 'damage'):
+        if k in out:
+            arrays[k] = np.asarray(out[k], float)
+    return rd, {'summary': summary, 'arrays': arrays}
+
+
 # ── local convergence reference ──────────────────────────────────────────────
 
 def reference_run(run):
@@ -140,6 +223,9 @@ def reference_run(run):
 
 def hotspots(run, step=None, n_max=hsp.N_MAX) -> dict:
     rd = load(run, step)
+    rd, fail = failure(run, rd)
+    if fail is not None:                       # hot spots of the study's criterion (σ_eq instead of σvM)
+        rd.vm = fail['arrays']['eq']
     fs, labels = face_sets(run, rd)
     res = hsp.find(rd, n_max=n_max, face_sets=fs)
     for h in res['hotspots']:
@@ -148,10 +234,13 @@ def hotspots(run, step=None, n_max=hsp.N_MAX) -> dict:
             h['face_label'] = (labels.get(h['face']) or {}).get('label') or h['face']
             h['entity_id'] = (labels.get(h['face']) or {}).get('entity_id')
     lim, src = limit(run)
+    if fail is not None:
+        lim, src = fail['summary']['limit_mpa'] * 1e6, fail['summary']['limit_label']
+        res['criterion'] = fail['summary']
     hsp.assess(res, lim, src, relative=rd.is_mode_shape)
     res['step'] = rd.step
     res['dynamic'] = rd.dynamic
-    ref = None if rd.dynamic else reference_run(run)
+    ref = None if rd.dynamic or fail is not None else reference_run(run)
     if ref is not None:
         try:
             rref = load(ref)
@@ -193,6 +282,20 @@ def run_metrics(run, rd: RunData | None = None) -> dict:
     if lim and m.get('max_vm_mpa'):
         m['safety_factor'] = lim / (m['max_vm_mpa'] * 1e6)
         m['limit_mpa'], m['limit_source'] = lim / 1e6, src
+    if rd is not None and failure_settings(run.graph_id)['criterion'] != 'von_mises':
+        try:                                   # the study's criterion decides the safety factor
+            _, fail = failure(run, rd)
+            fsum = fail['summary']
+            m.update({'criterion': fsum['criterion'], 'max_eq_mpa': fsum['max_eq_mpa'],
+                      'safety_factor': fsum['safety_factor'], 'limit_mpa': fsum['limit_mpa'],
+                      'limit_source': fsum['limit_label']})
+            fat = fsum.get('fatigue') or {}
+            if fat.get('mode') == 'cycle':
+                m['fatigue_life_cycles'] = fat['min_life_cycles']
+            elif fat.get('mode') == 'random':
+                m['fatigue_life_h'] = fat['min_life_h']
+        except PostError as e:
+            m['criterion_error'] = str(e)
     modal = s.get('modal') or {}
     el = [md for md in modal.get('modes') or [] if not md.get('rigid')]
     if el:

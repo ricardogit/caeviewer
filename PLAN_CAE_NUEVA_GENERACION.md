@@ -1533,7 +1533,16 @@ malla, el límite por espesor, el ROM POD, la topología, Monte Carlo, la simili
   frente a los objetivos del nodo RESULT (`target_*`, en el esquema de 11.15); historial con las entradas que varían.
   Informe HTML de un archivo con visor WebGL propio (no Three.js: sin red). Hito `validate_post.py`: interpolación
   1e-15, diferencia exacta 0, placa con agujero +1.16 % vs Heywood con los dos picos en la cara del agujero.
-  Pendiente: nodo REQUIREMENT, criterios distintos de σvM (Tresca, principal, fatiga), coste económico.
+  Pendiente: nodo REQUIREMENT, coste económico.
+- **Estado (2026-11-28): criterios de fallo hechos** (`post/failure.py`): Tresca, tensión principal máxima (Rankine),
+  Coulomb–Mohr para frágiles y fatiga — ciclo proporcional con R, Goodman / Gerber / Soderberg / ASME, Se estimado
+  (aceros) con factores de Marin, vida S–N y fluencia del primer ciclo; en vibración aleatoria, daño de Dirlik sobre la
+  PSD de σvM con exposición en horas. El criterio se declara en el nodo RESULT y decide el FS de puntos calientes,
+  tablero y objetivos; el visor muestra σ equivalente, FS y vida. El kernel guarda ahora el tensor nodal y los momentos
+  espectrales. Hito `validate_failure.py`: cilindro de Lamé ≤ 0.12 %, Goodman / Gerber / ASME −0.04 % frente a Mc/I,
+  Dirlik = rainflow en banda estrecha (−11 % en bimodal separado: error propio del método), momentos de la PSD
+  4e-4 frente a la FRF directa, estudios por la cola. Pendiente: fatiga por rainflow de transitorios, criterios
+  multiaxiales no proporcionales (plano crítico), sensibilidad a la entalla.
 
 ### 11.3 Exploración y optimización de diseño (`app/design/services/explore/`)
 

@@ -446,6 +446,11 @@ def node_props_from_material(m: MaterialModel, props: dict) -> dict:
     elif 'sigma_u' in P:                    # brittle material (σu, no yield): drop a stale σy
         props.pop('yield_strength', None)
         props.pop('yield_std', None)
+    for k, key in (('sigma_u', 'ultimate_strength'), ('sigma_c', 'compressive_strength')):   # failure criteria
+        if k in P:
+            props[key] = P[k]['value']
+        else:
+            props.pop(key, None)
     for k in ('k', 'alpha'):               # thermal properties (used only when the study is thermal)
         if k in P:
             props[k] = P[k]['value']

@@ -4,6 +4,7 @@
 import { create } from 'zustand';
 import axios from 'axios';
 import { parsePack } from '../utils/romPack';
+import { withFailure } from '../components/Results/failureFields';
 
 const API = '/api/design/solver';
 const POST = '/api/design/post';
@@ -39,6 +40,7 @@ const useResultsStore = create((set, get) => ({
         params: { step, ...(get().against ? { against: get().against } : {}) }, responseType: 'arraybuffer' });
       if (get().runId !== runId) return;
       set({ pack: parsePack(r.data), stepLoading: false });
+      get().loadFailure();
     } catch (e) {
       if (get().runId === runId) set({ stepLoading: false, error: e.message });
     }
@@ -75,6 +77,7 @@ const useResultsStore = create((set, get) => ({
         params: against ? { against } : {}, responseType: 'arraybuffer' });
       if (get().runId !== runId) return;
       set({ pack: parsePack(r.data), loading: false });
+      get().loadFailure();
     } catch (e) {
       if (get().runId !== runId) return;
       let msg = e.message;
@@ -111,6 +114,22 @@ const useResultsStore = create((set, get) => ({
     }
   },
   clearHotspots: () => set({ hotspots: null }),
+
+  /** Failure criterion of the study (RESULT node: Tresca, principal, Coulomb–Mohr, fatigue) → extra fields of the
+   *  pack (σ equivalente, factor de seguridad, vida) + header.failure. Plain von Mises: nothing added. */
+  loadFailure: async () => {
+    const { runId, pack } = get();
+    if (!runId || !pack?.header?.run_id || pack.header.purpose === 'predicted') return;
+    const step = pack.header.dynamic ? pack.header.dynamic.step : undefined;
+    try {
+      const r = await axios.get(`${POST}/runs/${runId}/failure`, { params: step != null ? { step } : {} });
+      if (get().runId !== runId || get().pack !== pack || !r.data || r.data.default || !r.data.surface) return;
+      set({ pack: withFailure(pack, r.data) });
+    } catch (e) {
+      const msg = e.response?.data?.error;
+      if (msg && get().runId === runId && get().pack === pack) set({ pack: withFailure(pack, { error: msg }) });
+    }
+  },
 }));
 
 export default useResultsStore;

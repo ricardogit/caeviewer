@@ -597,6 +597,7 @@ class FEMKernel:
         results = {
             'displacement': disp.tolist(), 'displacement_magnitude': dmag.tolist(),
             'von_mises_elemental': el_vm.tolist(), 'von_mises_nodal': node_vm.tolist(),
+            'stress_nodal': np.asarray(nodal_sigma),
             'sigma_elemental': el_sigma.tolist(), 'equivalent_plastic_strain': ep_nodal.tolist(),
             'equivalent_plastic_strain_elemental': ep_el.tolist(),
             'solve_info': info, 'surface_triangles': mesh.extract_surface_triangles(),
@@ -683,6 +684,7 @@ class FEMKernel:
         return {
             'displacement': disp.tolist(), 'displacement_magnitude': dmag.tolist(),
             'von_mises_elemental': el_vm.tolist(), 'von_mises_nodal': node_vm.tolist(),
+            'stress_nodal': np.asarray(nodal_sigma),
             'sigma_elemental': el_sigma.tolist(), 'solve_info': info,
             'surface_triangles': mesh.extract_surface_triangles(),
             'nodes': mesh.nodes.tolist(), 'elements': mesh.elements.tolist(), 'summary': s, 'mesh': mesh,
@@ -786,6 +788,7 @@ class FEMKernel:
         return {
             'displacement': disp.tolist(), 'displacement_magnitude': dmag.tolist(),
             'von_mises_elemental': el_vm.tolist(), 'von_mises_nodal': node_vm.tolist(),
+            'stress_nodal': np.asarray(post['sigma_nodal']),
             'sigma_elemental': post['sigma_gp'].mean(axis=1).tolist(), 'potential': phi,
             'extra_fields': {'phi': phi, 'Emag': Emag / 1e6, **({'T': T} if T is not None else {})},
             'solve_info': {'method': 'direct_coupled', 'converged': s['converged'], 'final_residual': resid},
@@ -1542,7 +1545,8 @@ class FEMKernel:
         dmag = np.linalg.norm(disp_, axis=1)
         el_sigma = sig_gp.mean(axis=1)
         el_vm = tb.von_mises_v(el_sigma)
-        node_vm = tb.von_mises_v(pl.gp_to_nodal(mesh.n_nodes, mesh.elements, sig_gp))
+        sig_nodal_ve = pl.gp_to_nodal(mesh.n_nodes, mesh.elements, sig_gp)
+        node_vm = tb.von_mises_v(sig_nodal_ve)
         curve = r['curve']
         s = {
             'max_displacement_m': float(dmag.max()), 'max_displacement_mm': round(float(dmag.max()) * 1000, 6),
@@ -1570,6 +1574,7 @@ class FEMKernel:
         return {
             'displacement': disp_.tolist(), 'displacement_magnitude': dmag.tolist(),
             'von_mises_elemental': el_vm.tolist(), 'von_mises_nodal': node_vm.tolist(),
+            'stress_nodal': np.asarray(sig_nodal_ve),
             'sigma_elemental': el_sigma.tolist(), 'solve_info': info,
             'surface_triangles': mesh.extract_surface_triangles(),
             'nodes': mesh.nodes.tolist(), 'elements': mesh.elements.tolist(), 'summary': s, 'mesh': mesh,
@@ -1745,6 +1750,7 @@ class FEMKernel:
             'von_mises_elemental': el_von_mises.tolist(),
             'von_mises_nodal': node_vm.tolist(),
             'sigma_elemental': el_sigma.tolist(),
+            'stress_nodal': np.asarray(nodal_sigma),     # (N, 6) Voigt: failure criteria (post/failure.py)
             'solve_info': solve_info,
             'surface_triangles': mesh.extract_surface_triangles(),
             'nodes': mesh.nodes.tolist(),
@@ -1805,6 +1811,10 @@ class FEMKernel:
                 if result.get(name) is not None and f'{name}/step_0' not in fields:
                     fields.create_dataset(f'{name}/step_0', data=np.array(result[name]))
 
+            if not dyn and result.get('stress_nodal') is not None:       # failure criteria other than von Mises
+                fields.create_dataset('stress_nodal/step_0', data=np.asarray(result['stress_nodal'], np.float64))
+            if result.get('vm_psd_moments') is not None:                # random vibration: Dirlik fatigue
+                fields.create_dataset('vm_psd_moments', data=np.asarray(result['vm_psd_moments'], np.float64))
             series = result.get('time_series') or {}
             for key, data in (result.get('extra_fields') or {}).items():   # generic nodal fields (new physics)
                 if key in (series.get('fields') or {}):

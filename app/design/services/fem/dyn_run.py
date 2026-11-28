@@ -95,6 +95,9 @@ def run(kernel, mesh, mesh_meta, D, mat_spec, spec, K, F, bcs, ref_bcs, ref_load
         res['von_mises_nodal'], res['von_mises_elemental'] = vm.tolist(), el.tolist()
         res['summary'].update({'max_von_mises_pa': float(vm.max()), 'max_von_mises_mpa': round(float(vm.max()) / 1e6, 4),
                                'max_von_mises_nodal_mpa': round(float(vm.max()) / 1e6, 4)})
+    res.pop('stress_nodal', None)           # the static pre-state tensor is not the dynamic result
+    if out.get('vm_psd_moments') is not None:
+        res['vm_psd_moments'] = out['vm_psd_moments']
     res['mesh'] = mesh
     res['dynamic'] = dyn
     s = res['summary']
@@ -516,6 +519,8 @@ def _random(mesh, D, red, a, emit, warnings):
     S = _modal_stresses(mesh, D, Uphi, emit, 65, 88)
     u_rms = be.rms(Uphi.T, C)
     vm_rms = be.vm_rms(S, C)
+    # spectral moments m0 m1 m2 m4 [Hz] of the von Mises stress PSD (Preumont–Pitoiset): Dirlik fatigue (post)
+    mom = np.stack([vm_rms ** 2] + [be.vm_rms(S, be.covariance(Hq, G * fg ** k, fg)) ** 2 for k in (1, 2, 4)], 1)
     w2 = (2 * np.pi * fg) ** 2
     probes, Pm = _probes(mesh, a.get('probes'))
     prow = []
@@ -551,7 +556,7 @@ def _random(mesh, D, red, a, emit, warnings):
                 'componentes RMS. 3σ ≈ pico con probabilidad 99.7 % (gaussiano).'}}
     disp = [u_rms.reshape(-1, 3), 3 * u_rms.reshape(-1, 3)]
     vms = [vm_rms, 3 * vm_rms]
-    return {'method': 'random_psd', 'summary': summary, 'combined_vm': True,
+    return {'method': 'random_psd', 'summary': summary, 'combined_vm': True, 'vm_psd_moments': mom,
             'result_hash': array_hash(np.concatenate([u_rms, vm_rms, lam])),
             'dynamic': {'kind': 'random', 'values': [1.0, 3.0], 'labels': ['1σ (RMS)', '3σ'],
                         'default_step': 1,               # 3σ: the design value (dashboard, targets)
