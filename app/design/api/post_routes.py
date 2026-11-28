@@ -7,6 +7,7 @@ GET /runs/<run_id>/compare/<other_id>      comparison summary (fields: /api/desi
 GET /runs/<run_id>/report.html[?download=1] self-contained HTML report with the 3-D surface
 GET /<graph_id>/dashboard                  latest run per version of the study tree + traffic lights vs targets
 GET /<graph_id>/history                    runs with their varying numeric inputs and results (charts)
+GET /<graph_id>/requirements[?run_id=]     REQUIREMENT nodes vs the latest (or given) run: verification matrix
 """
 from flask import Blueprint, Response, jsonify, request
 
@@ -112,7 +113,10 @@ def report_html(run_id):
     except PostError as e:
         return jsonify({'error': str(e)}), 422
     graph = db.session.get(DesignGraph, run.graph_id)
-    body = rh.build(run, rd, graph, service.run_metrics(run, rd), hot, service.targets(run.graph_id))
+    from app.design.services.post import requirements as rq
+    met = service.run_metrics(run, rd)
+    reqs = rq.evaluate(rq.for_graph(run.graph_id), met)
+    body = rh.build(run, rd, graph, met, hot, service.targets(run.graph_id), reqs)
     headers = {}
     if request.args.get('download') in ('1', 'true'):
         headers['Content-Disposition'] = f'attachment; filename="informe_{run.hash[:12]}.html"'
@@ -127,6 +131,19 @@ def dashboard(graph_id):
         return jsonify(service.dashboard(graph_id)), 200
     except PostError as e:
         return jsonify({'error': str(e)}), 404
+
+
+@bp.route('/<string:graph_id>/requirements', methods=['GET'])
+def requirements(graph_id):
+    from app.design.services.post import requirements as rq
+    run = None
+    if request.args.get('run_id'):
+        run, err = _run_or_404(request.args['run_id'])
+        if err:
+            return err
+        if str(run.graph_id) != str(graph_id):
+            return jsonify({'error': 'El run no es de este estudio.'}), 422
+    return jsonify(rq.compliance(graph_id, run)), 200
 
 
 @bp.route('/<string:graph_id>/history', methods=['GET'])

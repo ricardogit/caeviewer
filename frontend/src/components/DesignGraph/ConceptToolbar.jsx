@@ -5,7 +5,7 @@
 import React from 'react';
 import { Box, Typography, Tooltip, Paper } from '@mui/material';
 import {
-  Lightbulb, ViewInAr, Science, Lock, ArrowDownward, AutoAwesome, CheckCircle, Opacity, Link, GraphicEq,
+  Lightbulb, ViewInAr, Science, Lock, ArrowDownward, AutoAwesome, CheckCircle, Opacity, Link, GraphicEq, Flag,
 } from '@mui/icons-material';
 import { NODE_COLORS } from './GraphEditor';
 
@@ -20,6 +20,7 @@ const NODE_TYPES_CONFIG = [
   { type: 'SPECIES',      label: 'Especie',      Icon: Opacity,      defaultLabel: 'Contaminante' },
   { type: 'CONNECTOR',    label: 'Unión',        Icon: Link,         defaultLabel: 'Unión' },
   { type: 'ANALYSIS',     label: 'Análisis',     Icon: GraphicEq,    defaultLabel: 'Análisis modal' },
+  { type: 'REQUIREMENT',  label: 'Requisito',    Icon: Flag,         defaultLabel: 'Requisito' },
 ];
 
 function NodeTypeButton({ type, label, Icon, defaultLabel }) {

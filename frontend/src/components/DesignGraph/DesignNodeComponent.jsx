@@ -7,9 +7,10 @@ import { Handle, Position } from 'reactflow';
 import { Box, Typography, Chip } from '@mui/material';
 import {
   Lightbulb, ViewInAr, Science, Lock, ArrowDownward,
-  CheckCircle, AutoAwesome, Opacity, Link, GraphicEq,
+  CheckCircle, AutoAwesome, Opacity, Link, GraphicEq, Flag,
 } from '@mui/icons-material';
 import { ANALYSIS_SHORT } from './AnalysisFields';
+import { requirementText } from './RequirementFields';
 
 const NODE_CONFIG = {
   CONCEPT:      { color: '#3f51b5', bg: '#1a237e22', Icon: Lightbulb,     label: 'Concepto' },
@@ -22,6 +23,7 @@ const NODE_CONFIG = {
   SPECIES:      { color: '#8bc34a', bg: '#33691e22', Icon: Opacity,       label: 'Especie' },
   CONNECTOR:    { color: '#ff7043', bg: '#bf360c22', Icon: Link,          label: 'Unión' },
   ANALYSIS:     { color: '#26a69a', bg: '#004d4022', Icon: GraphicEq,     label: 'Análisis' },
+  REQUIREMENT:  { color: '#ffb74d', bg: '#e6510022', Icon: Flag,          label: 'Requisito' },
 };
 
 function DesignNodeComponent({ data, selected }) {
@@ -161,6 +163,12 @@ function DesignNodeComponent({ data, selected }) {
               ? ` · M${data.properties.diameter_mm}` : ''}
             {data.properties?.connector_type === 'bolt' && data.properties?.preload
               ? ` · ${data.properties.preload} ${data.properties.preload_unit || 'kN'}` : ''}
+          </Typography>
+        )}
+        {data.node_type === 'REQUIREMENT' && (
+          <Typography variant="caption" sx={{ color: '#bbb', fontSize: 9, mt: 0.3, display: 'block' }}>
+            {data.properties?.req_id ? `${data.properties.req_id} · ` : ''}{requirementText(data.properties)}
+            {data.properties?.priority === 'should' ? ' · deseable' : ''}
           </Typography>
         )}
         {data.node_type === 'ANALYSIS' && (

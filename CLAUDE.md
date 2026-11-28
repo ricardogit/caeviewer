@@ -1834,7 +1834,30 @@ elements, surface triangles, u, nodal σvM at a step, volume, node areas); never
   15 kHz: m4 2.8e-2 away from the clamp); server: Tresca study through the queue (hot spots, dashboard FS, /failure),
   fatigue with Se' estimated for S355, Coulomb–Mohr without σuc → 422, Dirlik on a NAVMAT random run, schema 422.
   Tests `tests/test_failure.py`, `Failure.test.jsx`.
-- Not done: REQUIREMENT node, cost in money, hot spots on thermal / fluid fields, rainflow fatigue of transient runs,
+- **REQUIREMENT node** (`post/requirements.py`): one verifiable requirement = `metric` (max_u_mm, max_vm_mpa,
+  max_eq_mpa, safety_factor, mass_kg, f1_hz, buckling_factor, fatigue_life_cycles, fatigue_life_h, wall_time_s; sense
+  fixed per metric) + `limit` (both required in mode complete), `priority` must | should, `verification` analysis |
+  test | inspection | demonstration, free text `req_id`, `statement`, `source`, `rationale` (schema `REQUIREMENT`). No
+  edge needed (left out of the «componentes desconectados» check); optional edges `VERIFIES` (RESULT / ANALYSIS →
+  requirement) and `REFINES` (requirement → requirement). Not in the spec → run hashes unchanged; not an exploration
+  parameter (`params.SKIP_TYPES`). Analysis requirements **are targets**: `service.targets` = RESULT targets merged
+  with them, strictest wins (`strictest`) → dashboard lights, hot-spot allowable (σvM), exploration's suggested
+  constraints. `evaluate` against `run_metrics`: ok / warn (within 10 %) / fail / unverified (+ `why`: the run does
+  not give that metric) / other_method / incomplete, margin (limit − v)/limit or (v − limit)/limit; fatigue criterion
+  without a finite life = infinite life (ok). `overall`: fail if a must fails, warn if a should fails or is in the band,
+  unverified, ok. `issues` → validation warnings (f1 without a modal ANALYSIS, λ₁ without buckling, fatigue life
+  without the fatigue criterion / random run, σ_eq without a criterion, mass without ρ, repeated ids). `run_metrics`
+  no longer reports u / σ / FS of a **modal** run (normalised shapes gave u = 1 mm). API `GET /api/design/post/<graph>/
+  requirements[?run_id=]` (verification matrix vs the latest or given run; run of another study → 422); dashboard adds
+  `requirements` and per version `requirements {req_id: status, value, margin, limit}` (each version evaluates its own
+  copies) and folds the requirement overall into the row's light; HTML report section «Requisitos». UI
+  `DesignGraph/RequirementFields.jsx` (palette «Requisito», node text «u ≤ 2 mm», `RequirementMatrix` in the
+  dashboard), edges in `EdgeTypeDialog`. Hito `python validate_requirements.py [--keep]` (~11 s, worker needed):
+  schema 422, same run hash with / without requirements, statuses must / should / test / unverified and exact margins
+  on a 500 mm T10 cantilever, targets u ≤ 5 (RESULT 6, requirements 8 / 5), suggested constraints, report, v2 (h 30 mm,
+  SF ≥ 1.5) complies, v3 modal f1 83.80 vs Euler–Bernoulli 83.55 Hz verified (warning gone, deflection unverified).
+  Tests `tests/test_requirements.py`, `Requirement.test.jsx`.
+- Not done: cost in money, hot spots on thermal / fluid fields, rainflow fatigue of transient runs,
   multiaxial non-proportional criteria (critical plane), Tresca / principal on spectrum / random results, notch
   sensitivity (Kf from Kt, q).
 

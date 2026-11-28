@@ -82,16 +82,18 @@ def _cad_labels(geometry_id, fs: dict) -> dict:
 # ── limit and targets ────────────────────────────────────────────────────────
 
 def targets(graph_id) -> dict:
-    """Objectives declared on the study's RESULT nodes (first value of each key wins)."""
+    """Objectives declared on the study's RESULT nodes (first value of each key wins), merged with the REQUIREMENT
+    nodes verified by analysis (the strictest limit wins)."""
     from app.design.models.graph import DesignNode
     from app.design.services.inputs.schema import TARGET_KEYS, _as_number
+    from app.design.services.post import requirements as rq
     out = {}
     for n in DesignNode.query.filter_by(graph_id=graph_id, node_type='RESULT').order_by(DesignNode.created_at):
         for k in TARGET_KEYS:
             v = _as_number((n.properties or {}).get(k))
             if v is not None and k not in out:
                 out[k] = v
-    return out
+    return rq.strictest(rq.for_graph(graph_id), out)
 
 
 def limit(run) -> tuple[float | None, str | None]:
@@ -264,7 +266,12 @@ def run_metrics(run, rd: RunData | None = None) -> dict:
             rd = load(run)
         except PostError:
             rd = None
-    if rd is not None and not rd.dynamic:
+    an_ = s.get('analysis')
+    modes = ((rd is not None and bool(rd.dynamic) and rd.dynamic.get('kind') == 'modes')
+             or (rd is None and (an_.get('type') if isinstance(an_, dict) else an_) == 'modal'))
+    if modes:
+        pass                                  # mode shapes are normalised: no displacement / stress / safety factor
+    elif rd is not None and not rd.dynamic:
         m['max_u_mm'] = float(np.linalg.norm(rd.u, axis=1).max() * 1000.0)
         m['max_vm_mpa'] = float(rd.vm.max() / 1e6)
     elif (s.get('buckling') or {}).get('prestate'):          # static state of the loads (modes are relative)
@@ -335,7 +342,9 @@ def dashboard(graph_id) -> dict:
     tree = lineage(str(graph_id))
     if not tree:
         raise PostError('Estudio no encontrado.')
+    from app.design.services.post import requirements as rq
     tg = targets(graph_id)
+    reqs = rq.for_graph(graph_id)
     rows = []
     for g in tree:
         run = (SimulationRun.query.filter(SimulationRun.graph_id == g.id, SimulationRun.status == 'done',
@@ -349,10 +358,20 @@ def dashboard(graph_id) -> dict:
             for key, tkey, sense, *_ in METRICS:
                 row['lights'][key] = light(met.get(key), tg.get(tkey), sense)
             ls = [v for v in row['lights'].values() if v != 'none']
+            # requirements of this version (each version carries its own copies, matched by identifier)
+            ev = rq.evaluate(rq.for_graph(g.id) if str(g.id) != str(graph_id) else reqs, met)
+            row['requirements'] = {e['req_id']: {'status': e['status'], 'value': e['value'], 'margin': e['margin'],
+                                                 'limit': e['limit']} for e in ev}
+            rov = rq.overall(ev)
+            if rov in ('fail', 'warn'):
+                ls.append(rov)
             row['overall'] = ('fail' if 'fail' in ls else 'warn' if 'warn' in ls else 'ok') if ls else 'none'
         rows.append(row)
     return {'targets': tg, 'metrics': [{'key': k, 'target_key': t, 'sense': s, 'label': lab, 'unit': u}
-                                       for k, t, s, lab, u in METRICS], 'versions': rows}
+                                       for k, t, s, lab, u in METRICS], 'versions': rows,
+            'requirements': [{k: r[k] for k in ('node_id', 'req_id', 'statement', 'metric', 'metric_label', 'unit',
+                                                 'sense', 'limit', 'priority', 'verification', 'complete')}
+                             for r in reqs]}
 
 
 def history(graph_id, limit_runs: int = 200) -> dict:

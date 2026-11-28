@@ -16,6 +16,8 @@ const EDGE_OPTIONS = [
   { type: 'DEPENDS_ON',      label: 'Depende de',       desc: 'La simulación A necesita el resultado B', color: '#607d8b' },
   { type: 'PRODUCES',        label: 'Produce',          desc: 'A genera o produce B', color: '#00bcd4' },
   { type: 'USES_FLOW',       label: 'Usa flujo',        desc: 'El transporte toma la velocidad del run enlazado en el resultado', color: '#26c6da' },
+  { type: 'VERIFIES',        label: 'Verifica',         desc: 'El resultado / análisis A verifica el requisito B', color: '#ffb74d' },
+  { type: 'REFINES',         label: 'Deriva de',        desc: 'El requisito A se deriva del requisito B', color: '#ff8a65' },
 ];
 
 // Remap PRODUCED_BY to MANUFACTURED_BY for API compatibility

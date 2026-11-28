@@ -19,6 +19,7 @@ import ConnectorFields, { RemoteBCFields, RemoteLoadFields } from './ConnectorFi
 import AnalysisFields from './AnalysisFields';
 import AssemblyReviewDialog from './AssemblyReviewDialog';
 import TargetFields from './TargetFields';
+import RequirementFields from './RequirementFields';
 import PlasticityFields from './PlasticityFields';
 import OrthotropicFields from './OrthotropicFields';
 import HyperelasticFields from './HyperelasticFields';
@@ -805,6 +806,11 @@ export default function NodePanel({ node, graphId, onClose }) {
         )}
 
         {nodeType === 'ANALYSIS' && <AnalysisFields props={props} setProp={setProp} />}
+
+        {nodeType === 'REQUIREMENT' && (
+          <RequirementFields props={props} setProp={setProp}
+            errors={Object.fromEntries((serverErrors || fieldErrors).map((e) => [e.key, e.message]))} />
+        )}
 
         {nodeType === 'RESULT' && (
           <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.75, mt: 1 }}>

@@ -13,6 +13,8 @@ const EDGE_STYLES = {
   CONSTRAINS:      { color: '#f44336', dash: 'none',     label: 'RESTRINGE' },
   PRODUCES:        { color: '#00bcd4', dash: 'none',     label: 'PRODUCE' },
   USES_FLOW:       { color: '#26c6da', dash: '10,3',     label: 'USA FLUJO' },
+  VERIFIES:        { color: '#ffb74d', dash: '4,3',      label: 'VERIFICA' },
+  REFINES:         { color: '#ff8a65', dash: '2,3',      label: 'DERIVA DE' },
 };
 
 function DesignEdgeComponent({

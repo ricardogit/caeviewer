@@ -16,7 +16,7 @@ EXCLUDED = {'tier', 'E_std', 'nu_std', 'rho_std', 'yield_std', 'n_output', 'time
             'element_order', 'dir_x', 'dir_y', 'dir_z', 'hht_alpha', 'order', 'cfl', 'morph_clearance_tol_mm', 'as_built_factor', 'as_built_trim', 'as_built_tolerance_mm',
             'as_built_max_distance_mm', 'as_built_radius_mm', 'mesh_fillet_per_90', 'mesh_hole_per_360',
             'mesh_chamfer_across'}
-SKIP_TYPES = {'RESULT', 'OPTIMIZATION', 'CONCEPT'}
+SKIP_TYPES = {'RESULT', 'OPTIMIZATION', 'CONCEPT', 'REQUIREMENT'}
 CATEGORY = {'MATERIAL': 'material', 'GEOMETRY': 'geometry', 'LOAD': 'load', 'BC': 'bc', 'CONNECTOR': 'connector',
             'ANALYSIS': 'analysis', 'SPECIES': 'species'}
 

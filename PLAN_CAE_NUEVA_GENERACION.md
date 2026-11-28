@@ -1533,7 +1533,7 @@ malla, el límite por espesor, el ROM POD, la topología, Monte Carlo, la simili
   frente a los objetivos del nodo RESULT (`target_*`, en el esquema de 11.15); historial con las entradas que varían.
   Informe HTML de un archivo con visor WebGL propio (no Three.js: sin red). Hito `validate_post.py`: interpolación
   1e-15, diferencia exacta 0, placa con agujero +1.16 % vs Heywood con los dos picos en la cara del agujero.
-  Pendiente: nodo REQUIREMENT, coste económico.
+  Pendiente: coste económico.
 - **Estado (2026-11-28): criterios de fallo hechos** (`post/failure.py`): Tresca, tensión principal máxima (Rankine),
   Coulomb–Mohr para frágiles y fatiga — ciclo proporcional con R, Goodman / Gerber / Soderberg / ASME, Se estimado
   (aceros) con factores de Marin, vida S–N y fluencia del primer ciclo; en vibración aleatoria, daño de Dirlik sobre la
@@ -1543,6 +1543,15 @@ malla, el límite por espesor, el ROM POD, la topología, Monte Carlo, la simili
   Dirlik = rainflow en banda estrecha (−11 % en bimodal separado: error propio del método), momentos de la PSD
   4e-4 frente a la FRF directa, estudios por la cola. Pendiente: fatiga por rainflow de transitorios, criterios
   multiaxiales no proporcionales (plano crítico), sensibilidad a la entalla.
+- **Estado (2026-11-28): nodo REQUIREMENT hecho** (`post/requirements.py`): requisito verificable = magnitud
+  (desplazamiento, σvM, σ del criterio, FS, masa, f1, λ₁ de pandeo, vida a fatiga en ciclos u horas, tiempo de cálculo)
+  + límite, prioridad (debe / debería) y método de verificación (análisis, ensayo, inspección, demostración). Los
+  verificados por análisis son objetivos del estudio (gana el más estricto frente al nodo RESULT): semáforos del
+  tablero, límite de los puntos calientes y restricciones sugeridas de la exploración. Matriz de verificación por run
+  (cumple / al límite / no cumple / sin verificar con el motivo / otro método) en el tablero, la API y el informe HTML;
+  cada versión evalúa sus propios requisitos; avisos de validación cuando el estudio no puede verificarlos (f1 sin
+  modal…). No entran en el hash. Hito `validate_requirements.py`: márgenes exactos, objetivos fusionados, versión
+  modal que verifica f1 (83.80 Hz frente a 83.55 de Euler–Bernoulli).
 
 ### 11.3 Exploración y optimización de diseño (`app/design/services/explore/`)
 

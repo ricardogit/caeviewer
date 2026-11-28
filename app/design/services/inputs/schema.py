@@ -390,9 +390,18 @@ RESULT['fields'].update({
     'fatigue_duration_h': pos('Duración de la exposición aleatoria', 'h'),
 })
 
+# verifiable requirement (post/requirements.py METRICS): metric + limit, priority, verification method
+REQUIREMENT = {'fields': {
+    'metric': enum('Magnitud', ['max_u_mm', 'max_vm_mpa', 'max_eq_mpa', 'safety_factor', 'mass_kg', 'f1_hz',
+                                'buckling_factor', 'fatigue_life_cycles', 'fatigue_life_h', 'wall_time_s'],
+                   required=True),
+    'limit': pos('Límite', required=True),
+    'priority': enum('Prioridad', ['must', 'should']),
+    'verification': enum('Método de verificación', ['analysis', 'test', 'inspection', 'demonstration'])}}
+
 SCHEMA = {'MATERIAL': MATERIAL, 'GEOMETRY': GEOMETRY, 'BC': BC, 'LOAD': LOAD, 'CONNECTOR': CONNECTOR,
           'ANALYSIS': ANALYSIS, 'SPECIES': SPECIES, 'OPTIMIZATION': OPTIMIZATION,
-          'CONCEPT': {'fields': {}}, 'RESULT': RESULT}
+          'CONCEPT': {'fields': {}}, 'RESULT': RESULT, 'REQUIREMENT': REQUIREMENT}
 VERSION = 1
 
 

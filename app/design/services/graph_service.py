@@ -17,7 +17,8 @@ except ImportError:
 
 VALID_NODE_TYPES = {'CONCEPT', 'GEOMETRY', 'MATERIAL', 'BC', 'LOAD', 'RESULT', 'OPTIMIZATION', 'SPECIES',
                     'CONNECTOR',       # CONNECTOR: tie / spring / bolt between faces (assemblies, fem/connectors.py)
-                    'ANALYSIS'}        # ANALYSIS: static | modal | harmonic | transient (fem/dynamics.py, FASE 11.1)
+                    'ANALYSIS',        # ANALYSIS: static | modal | harmonic | transient (fem/dynamics.py, FASE 11.1)
+                    'REQUIREMENT'}     # REQUIREMENT: verifiable requirement (post/requirements.py, FASE 11.2)
 VALID_EDGE_TYPES = {
     # Semantic edges (Phase 2-3) — stronger meaning than Phase 1
     'CONSTRAINS_MATERIAL',      # MATERIAL → GEOMETRY: material assignment
@@ -29,6 +30,8 @@ VALID_EDGE_TYPES = {
     'PHYSICAL',                 # Physical connection
     'PRODUCES',                 # Output relationship
     'USES_FLOW',                # RESULT (linked flow run) → transport MATERIAL: velocity field (FASE 10.7)
+    'VERIFIES',                 # RESULT / ANALYSIS → REQUIREMENT: where the requirement is checked (FASE 11.2)
+    'REFINES',                  # REQUIREMENT → REQUIREMENT: derived from a higher-level requirement
 }
 
 
@@ -331,6 +334,10 @@ class DesignGraphService:
                 errors.append({'severity': 'warning', 'node_id': None,
                                'message': 'Nodos LOAD/BC no conectados a ningún GEOMETRY.'})
 
+        # FASE 11.2: requirements the study cannot verify (missing analysis / criterion / density)
+        from app.design.services.post import requirements as rq
+        errors.extend(rq.issues(rq.for_graph(graph_id), rq.study_facts(graph_id)))
+
         # Phase 2: DAG validity check
         if NX_AVAILABLE:
             dag_check = self.check_dag_validity(graph_id)
@@ -340,7 +347,9 @@ class DesignGraphService:
                                'message': f'⚠️ Ciclo detectado en el grafo: {cycle_str}. DAG requerido para Phase 2+.'})
 
             G = self.to_networkx(graph_id)
-            if not nx.is_weakly_connected(G) and len(G.nodes) > 1:
+            # requirements apply to the whole study: they need no edge
+            G = G.subgraph([k for k, d in G.nodes(data=True) if d.get('node_type') != 'REQUIREMENT'])
+            if len(G.nodes) > 1 and not nx.is_weakly_connected(G):
                 errors.append({'severity': 'warning', 'node_id': None,
                                'message': 'El grafo tiene componentes desconectados.'})
 

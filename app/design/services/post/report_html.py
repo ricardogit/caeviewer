@@ -42,7 +42,24 @@ def surface_payload(rd: RunData) -> dict:
             'n': int(len(used)), 'm': int(len(tris)), 'used': used}
 
 
-def build(run, rd: RunData, graph, metrics: dict, hot: dict, targets: dict) -> str:
+REQ_STATUS = {'ok': 'cumple', 'warn': 'cumple (margen < 10 %)', 'fail': 'NO CUMPLE', 'unverified': 'sin verificar',
+              'other_method': 'otro método', 'incomplete': 'incompleto'}
+
+
+def _req_rows(reqs) -> str:
+    rows = []
+    for r in reqs or []:
+        op = '≤' if r.get('sense') == 'max' else '≥'
+        mg = r.get('margin')
+        rows.append(f"<tr><td>{_e(r['req_id'])}</td><td>{_e(r.get('statement') or '')}</td>"
+                    f"<td>{_e(r.get('metric_label') or r.get('metric') or '')} {op} {_fmt(r.get('limit'))} "
+                    f"{_e(r.get('unit') or '')}</td><td>{_e(r.get('priority'))}</td><td>{_e(r.get('verification'))}</td>"
+                    f"<td>{_fmt(r.get('value'))}</td><td>{'—' if mg is None else f'{100 * mg:+.1f} %'}</td>"
+                    f"<td class='{_e(r.get('status'))}'>{_e(REQ_STATUS.get(r.get('status'), r.get('status')))}</td></tr>")
+    return ''.join(rows)
+
+
+def build(run, rd: RunData, graph, metrics: dict, hot: dict, targets: dict, requirements=None) -> str:
     s = run.summary or {}
     env = run.environment or {}
     prov = run.provenance or {}
@@ -87,7 +104,10 @@ def build(run, rd: RunData, graph, metrics: dict, hot: dict, targets: dict) -> s
         '%%LIMIT%%', _e(f"{hot.get('limit_source')}: {hot['limit_mpa']:.4g} MPa" if hot.get('limit_mpa') else
                         ('formas modales normalizadas: tensiones relativas' if hot.get('relative') else
                          'sin límite σy / σadm declarado'))).replace(
-        '%%DATA%%', json.dumps(data, separators=(',', ':')))
+        '%%REQ%%', ('<table class="hot"><tr><th>Id</th><th>Requisito</th><th>Criterio</th><th>Prioridad</th>'
+                    '<th>Verificación</th><th>Valor</th><th>Margen</th><th>Estado</th></tr>'
+                    + _req_rows(requirements) + '</table>') if requirements else '<p>Sin requisitos declarados.</p>'
+    ).replace('%%DATA%%', json.dumps(data, separators=(',', ':')))
 
 
 def _conv(c):
@@ -130,6 +150,7 @@ canvas{width:100%;height:100%;display:block;cursor:grab}
 <div id="view"><canvas id="c"></canvas><div class="legend"><div id="lmax"></div><div class="g"></div><div id="lmin"></div></div></div>
 <div class="cols"><div><h2>Resumen</h2>%%ROWS%%</div><div><h2>Objetivos del estudio</h2>%%TARGETS%%
 <h2>Cambios respecto al run padre</h2>%%DELTA%%</div></div>
+<h2>Requisitos</h2>%%REQ%%
 <h2>Puntos calientes</h2><div class="sub">Límite: %%LIMIT%%</div>
 <table class="hot"><tr><th>#</th><th>σvM [MPa]</th><th>Cara</th><th>Punto [mm]</th><th>Zona ≥ 90 % [mm²]</th><th>FS</th><th>Convergencia de malla</th></tr>%%HOT%%</table>
 <h2>Trazabilidad</h2>%%TRACE%%

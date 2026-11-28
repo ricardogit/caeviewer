@@ -21,6 +21,7 @@ import {
 } from 'recharts';
 import { colormap } from '../../utils/colormap';
 import { fmt } from './resultsField';
+import { RequirementMatrix } from '../DesignGraph/RequirementFields';
 
 const SF_COLOR = { ok: '#66bb6a', warn: '#ffa726', fail: '#ef5350' };
 export const LIGHT = { ok: ['#66bb6a', 'cumple'], warn: ['#ffa726', 'al límite (≤ 10 %)'],
@@ -249,7 +250,7 @@ export function StudyDashboard({ open, onClose, graphId }) {
         {dash && (
           <>
             <Typography sx={{ fontSize: 11, color: '#999', mb: 1 }}>
-              Última simulación terminada de cada versión. Objetivos del nodo RESULT:{' '}
+              Última simulación terminada de cada versión. Objetivos (nodo RESULT y requisitos por análisis, gana el más estricto):{' '}
               {Object.keys(dash.targets).length
                 ? metrics.filter((m) => dash.targets[m.target_key] != null).map((m) => `${m.label} ${m.sense === 'max' ? '≤' : '≥'} `
                   + `${fmt(dash.targets[m.target_key])} ${m.unit}`).join(' · ')
@@ -274,6 +275,7 @@ export function StudyDashboard({ open, onClose, graphId }) {
                 ))}
               </TableBody>
             </Table>
+            <Box sx={{ mt: 2 }}><RequirementMatrix graphId={graphId} /></Box>
           </>
         )}
         {hist && (
