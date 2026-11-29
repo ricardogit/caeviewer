@@ -127,7 +127,10 @@ def _T(R):
 
 
 def assemble(X, tris, t, E, nu):
-    """Global K (6N × 6N CSR) + the per-element data needed for stresses."""
+    """Global K (6N × 6N CSR) + the per-element data needed for stresses. 6-node triangles → MITC6 (``shell6``)."""
+    if np.shape(tris)[1] == 6:
+        from app.design.services.fem import shell6
+        return shell6.assemble(X, tris, t, E, nu)
     R, xy, A = frames(X, tris)
     Kl, Bm, Bb = _local_k(xy, A, t, E, nu)
     T = _T(R)
@@ -142,10 +145,21 @@ def assemble(X, tris, t, E, nu):
 
 def loads(X, tris, data, t, rho, spec_loads, node_sets) -> np.ndarray:
     F = np.zeros(6 * len(X))
-    R, A = data['R'], data['A']
+    A = data['A']
     tt = t if np.ndim(t) else np.full(len(tris), float(t))
+    six = data.get('order') == 2
     for ld in spec_loads or []:
         sel = _element_mask(ld, tris, node_sets)
+        if six and ('pressure' in ld or 'gravity' in ld or 'body_force' in ld):
+            from app.design.services.fem import shell6
+            if 'pressure' in ld:
+                F += shell6.loads_surface(X, tris, data, sel, pressure=ld['pressure'])
+            else:
+                g = np.asarray(ld.get('gravity') or ld.get('body_force'), float)
+                dens = (rho if 'gravity' in ld else 1.0) * tt[sel]
+                F += shell6.loads_surface(X, tris, data, sel, force_density=dens[:, None] * g[None])
+            continue
+        R = data.get('R')
         if 'pressure' in ld:                                       # along −e3 (pushes against the normal)
             f = -float(ld['pressure']) * A[sel, None] * R[sel, 2] / 3.0
             for i in range(3):
@@ -173,6 +187,9 @@ def edge_weights(X, tris, nodes) -> np.ndarray:
     nodes = np.asarray(nodes, np.int64)
     if len(nodes) == 1:
         return np.ones(1)
+    if tris.shape[1] == 6:
+        from app.design.services.fem import shell6
+        return shell6.edge_weights(X, tris, nodes)
     on = np.zeros(len(X), bool)
     on[nodes] = True
     E = np.sort(np.vstack([tris[:, [0, 1]], tris[:, [1, 2]], tris[:, [2, 0]]]), axis=1)
@@ -208,7 +225,13 @@ def _element_mask(entry, tris, node_sets):
 
 
 def stresses(X, tris, data, u6, t, E, nu):
-    """→ (σvM per element max of top / bottom [Pa], membrane N (m, 3), moments M (m, 3))."""
+    """→ (σvM per element max of top / bottom [Pa], membrane N (m, 3), moments M (m, 3)). MITC6: the values at the
+    element nodes go to ``data['vm_nodes']`` (nodal averaging)."""
+    if data.get('order') == 2:
+        from app.design.services.fem import shell6
+        vm, N, M, vn = shell6.stresses(X, tris, data, u6, t, E, nu)
+        data['vm_nodes'] = vn
+        return vm, N, M
     ul = np.einsum('mij,mj->mi', data['T'], u6[data['dofs']])
     Dm0 = np.array([[1, nu, 0], [nu, 1, 0], [0, 0, (1 - nu) / 2]]) * E / (1 - nu ** 2)
     tt = t if np.ndim(t) else np.full(len(tris), float(t))
@@ -222,16 +245,60 @@ def stresses(X, tris, data, u6, t, E, nu):
 
 
 def nodal_average(tris, A, values, n_nodes):
+    """Area-weighted average at the nodes of per-element values (m,) or per element node (m, k)."""
     w = np.zeros(n_nodes)
     acc = np.zeros(n_nodes)
-    for i in range(3):
+    values = np.asarray(values, float)
+    for i in range(tris.shape[1]):
+        v = values[:, i] if values.ndim == 2 else values
         np.add.at(w, tris[:, i], A)
-        np.add.at(acc, tris[:, i], A * values)
+        np.add.at(acc, tris[:, i], A * v)
     return acc / np.maximum(w, 1e-300)
 
 
-def solve(X, tris, t, mat, bcs, spec_loads, node_sets):
-    """Linear static shell solve → dict(u6 (N, 6), vm_el, vm_nodal, N, M, reactions)."""
+def vm_nodal(tris, data, vm_el, n_nodes):
+    return nodal_average(tris, data['A'], data['vm_nodes'] if 'vm_nodes' in data else vm_el, n_nodes)
+
+
+def draw_triangles(tris):
+    """Linear triangles for drawing / the surface pack (a T6 → 4)."""
+    tris = np.asarray(tris, np.int64)
+    if tris.shape[1] == 6:
+        from app.design.services.fem.shell6 import SUB
+        return tris[:, SUB].reshape(-1, 3)
+    return tris
+
+
+def tie_matrix(n_nodes: int, ties: dict):
+    """Node-level MPC u_d = Σ w_k u_k (all 6 DOFs; ``ties`` {nodes, masters, weights} from the mid-surface
+    junctions) → (T (6N × 6 N_indep) CSR, keep = independent nodes). Chains (a master that is itself tied) are
+    substituted until none is left; a cycle → ShellError."""
+    dep = np.asarray(ties['nodes'], np.int64)
+    if len(np.unique(dep)) != len(dep):
+        raise ShellError('Unión de láminas: un nodo atado dos veces.')
+    M, W = np.asarray(ties['masters'], np.int64), np.asarray(ties['weights'], float)
+    is_dep = np.zeros(n_nodes, bool)
+    is_dep[dep] = True
+    indep = np.flatnonzero(~is_dep)
+    rows = np.concatenate([indep, np.repeat(dep, M.shape[1])])
+    cols = np.concatenate([indep, M.ravel()])
+    vals = np.concatenate([np.ones(len(indep)), W.ravel()])
+    A = sp.csr_matrix((vals, (rows, cols)), shape=(n_nodes, n_nodes))
+    A.eliminate_zeros()
+    for _ in range(40):
+        if not A[:, dep].nnz:
+            break
+        A = (A @ A).tocsr()
+        A.eliminate_zeros()
+    else:
+        raise ShellError('Unión de láminas: ataduras en ciclo (un nodo depende de sí mismo).')
+    Wk = A[:, indep]
+    return sp.kron(Wk, sp.identity(6), format='csr'), indep
+
+
+def solve(X, tris, t, mat, bcs, spec_loads, node_sets, ties=None):
+    """Linear static shell solve → dict(u6 (N, 6), vm_el, vm_nodal, N, M, reactions). ``ties`` = node MPCs of the
+    mid-surface junctions (``tie_matrix``)."""
     E, nu, rho = float(mat['E']), float(mat['nu']), float(mat.get('rho') or 0.0)
     X = np.asarray(X, float)
     tris = np.asarray(tris, np.int64)
@@ -252,17 +319,32 @@ def solve(X, tris, t, mat, bcs, spec_loads, node_sets):
     used[tris.ravel()] = True
     for k in range(6):                                            # nodes outside the shell: fix all DOFs
         fixed[6 * np.where(~used)[0] + k] = True
-    free = ~fixed
-    u = val.copy()
-    Kff = K[free][:, free]
-    rhs = F[free] - K[free][:, fixed] @ val[fixed]
     from scipy.sparse.linalg import spsolve
-    u[free] = spsolve(Kff.tocsc(), rhs)
-    if not np.all(np.isfinite(u)):
-        raise ShellError('Sistema de lámina singular: faltan apoyos (mecanismo).')
-    r = K @ u - F
+    if ties is not None and len(ties['nodes']):
+        Tm, indep = tie_matrix(len(X), ties)
+        qd = (6 * indep[:, None] + np.arange(6)).ravel()           # q index → z DOF
+        Kq, Fq = (Tm.T @ K @ Tm).tocsr(), Tm.T @ F
+        fq, vq = fixed[qd], val[qd]
+        q = vq.copy()
+        q[~fq] = spsolve(Kq[~fq][:, ~fq].tocsc(), Fq[~fq] - Kq[~fq][:, fq] @ vq[fq])
+        u = Tm @ q
+        if not np.all(np.isfinite(u)):
+            raise ShellError('Sistema de lámina singular: faltan apoyos (mecanismo).')
+        r = np.zeros(n)
+        r[qd] = Kq @ q - Fq                                       # tie forces are internal
+        free = np.zeros(n, bool)
+        free[qd[~fq]] = True
+    else:
+        free = ~fixed
+        u = val.copy()
+        Kff = K[free][:, free]
+        rhs = F[free] - K[free][:, fixed] @ val[fixed]
+        u[free] = spsolve(Kff.tocsc(), rhs)
+        if not np.all(np.isfinite(u)):
+            raise ShellError('Sistema de lámina singular: faltan apoyos (mecanismo).')
+        r = K @ u - F
     vm, Nm, Mm = stresses(X, tris, data, u, t, E, nu)
-    return {'u6': u.reshape(-1, 6), 'vm_el': vm, 'vm_nodal': nodal_average(tris, data['A'], vm, len(X)),
+    return {'u6': u.reshape(-1, 6), 'vm_el': vm, 'vm_nodal': vm_nodal(tris, data, vm, len(X)),
             'N': Nm, 'M': Mm, 'reactions': r.reshape(-1, 6), 'F': F, 'area': data['A'],
             'free_residual': float(np.abs(r[free]).max() / max(np.abs(F).max(), 1e-300))}
 
@@ -283,25 +365,43 @@ def _grid_tris(nx, ny, pattern='cross'):
     return np.array(out, np.int64), idx
 
 
-def plate(Lx, Ly, nx, ny, pattern='cross'):
-    """Flat plate z = 0 → (X, tris, node_sets x0 x1 y0 y1 all + 'center' when the grid has one)."""
-    xs, ys = np.linspace(0, Lx, nx + 1), np.linspace(0, Ly, ny + 1)
+def _grid6(nx, ny, pattern='cross'):
+    """6-node triangles on the (2nx+1)×(2ny+1) grid (corners on even indices) → (tris6, fine index grid)."""
+    t3, _ = _grid_tris(nx, ny, pattern)
+    fine = np.arange((2 * nx + 1) * (2 * ny + 1)).reshape(2 * ny + 1, 2 * nx + 1)
+    J, Ix = 2 * (t3 // (nx + 1)), 2 * (t3 % (nx + 1))
+    mids = [(0, 1), (1, 2), (2, 0)]
+    cols = [fine[J[:, k], Ix[:, k]] for k in range(3)]
+    cols += [fine[(J[:, a] + J[:, b]) // 2, (Ix[:, a] + Ix[:, b]) // 2] for a, b in mids]
+    return np.column_stack(cols), fine
+
+
+def plate(Lx, Ly, nx, ny, pattern='cross', order=1):
+    """Flat plate z = 0 → (X, tris, node_sets x0 x1 y0 y1 all + 'center' when the grid has one); order 2 = T6."""
+    if order == 2:
+        tris, idx = _grid6(nx, ny, pattern)
+        xs, ys = np.linspace(0, Lx, 2 * nx + 1), np.linspace(0, Ly, 2 * ny + 1)
+    else:
+        tris, idx = _grid_tris(nx, ny, pattern)
+        xs, ys = np.linspace(0, Lx, nx + 1), np.linspace(0, Ly, ny + 1)
     XX, YY = np.meshgrid(xs, ys)
     X = np.column_stack([XX.ravel(), YY.ravel(), np.zeros(XX.size)])
-    tris, idx = _grid_tris(nx, ny, pattern)
     ns = {'x0': idx[:, 0], 'x1': idx[:, -1], 'y0': idx[0, :], 'y1': idx[-1, :], 'all': idx.ravel()}
-    if nx % 2 == 0 and ny % 2 == 0:
-        ns['center'] = np.array([idx[ny // 2, nx // 2]])
+    cy, cx = (idx.shape[0] - 1), (idx.shape[1] - 1)
+    if (order == 2 or (nx % 2 == 0 and ny % 2 == 0)):
+        ns['center'] = np.array([idx[cy // 2, cx // 2]])
     return X, tris, ns
 
 
-def cylinder(R, L, phi0, phi1, nphi, nl, pattern='cross'):
+def cylinder(R, L, phi0, phi1, nphi, nl, pattern='cross', order=1):
     """Cylindrical panel x = R sin φ, z = R cos φ, y along the axis (0…L), φ ∈ [phi0, phi1] rad → node sets
-    phi0, phi1 (straight edges), y0, y1 (curved ends), all; the normal points away from the axis."""
-    ph = np.linspace(phi0, phi1, nphi + 1)
-    ys = np.linspace(0, L, nl + 1)
+    phi0, phi1 (straight edges), y0, y1 (curved ends), all; the normal points away from the axis. Order 2 = T6 with
+    the mid nodes on the cylinder."""
+    k = 2 if order == 2 else 1
+    ph = np.linspace(phi0, phi1, k * nphi + 1)
+    ys = np.linspace(0, L, k * nl + 1)
     PP, YY = np.meshgrid(ph, ys)
     X = np.column_stack([R * np.sin(PP.ravel()), YY.ravel(), R * np.cos(PP.ravel())])
-    tris, idx = _grid_tris(nphi, nl, pattern)
+    tris, idx = _grid6(nphi, nl, pattern) if order == 2 else _grid_tris(nphi, nl, pattern)
     ns = {'phi0': idx[:, 0], 'phi1': idx[:, -1], 'y0': idx[0, :], 'y1': idx[-1, :], 'all': idx.ravel()}
     return X, tris, ns

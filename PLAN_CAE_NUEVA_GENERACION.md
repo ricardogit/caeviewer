@@ -1696,8 +1696,15 @@ malla, el límite por espesor, el ROM POD, la topología, Monte Carlo, la simili
   del ensamblaje se mallan con tetraedros y se unen automáticamente a los bordes de la lámina que los tocan (enlace
   rígido por nodo interpolado a lo largo del borde). Hito: placa CAD en voladizo +0,01 % frente a T10, tubo con presión
   interior −0,89 % / +0,76 % frente a la membrana, patch test de la interfaz exacto, bloque T10 + chapa como lámina
-  −0,19 % frente a la pieza entera en T10. **FASE 11.7 cerrada.** Pendiente (fuera de 11.7): MITC6, uniones en T entre
-  láminas, láminas en dinámica y exportación, láminas no lineales / compuestas.
+  −0,19 % frente a la pieza entera en T10. **FASE 11.7 cerrada.** Pendiente (fuera de 11.7): láminas en dinámica y
+  exportación, láminas no lineales / compuestas.
+- **MITC6 y uniones entre paredes (2026-11-28)**: triángulo curvo de 6 nodos (continuo degenerado, directores por
+  elemento y nodo, cortante MITC6a), elegible en el nodo GEOMETRY (`shell_element`) para placa, cilindro y superficie
+  media CAD. Superficie media de piezas con varias paredes: cada pared con su espesor, los bordes que tocan otra pared se
+  llevan a su plano medio (prolongación o recorte repartido en una banda), nodos coincidentes fusionados y el resto atado
+  a la superficie vecina. Hito: patch tests exactos, Kirchhoff +0,04 / +0,07 %, Scordelis–Lo 0,995 con 16 × 16 (MITC3
+  0,989 con los mismos nodos), cilindro pellizcado 1,003 del valor con cortante; viga en T y angular en L CAD frente a la
+  pieza en T10: −1,0…−0,5 % (T) y +2,1…+3,2 % (L, idealización de un angular grueso, igual que una L estructurada).
 
 ### 11.8 Modelos sustitutos con aprendizaje (`app/design/services/learn/`)
 

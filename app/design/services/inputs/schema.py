@@ -177,6 +177,7 @@ GEOMETRY = {
                'thickness_mm': pos('Espesor de la lámina', 'mm'), 'radius_mm': pos('Radio', 'mm'),
                'angle_deg': num('Ángulo abierto', '°', gt=0, le=360), 'n_div_y': integer('Divisiones (ancho)', ge=1, le=2000),
                'shell_face_ids': {'type': 'list', 'label': 'Caras de referencia de la lámina'},
+               'shell_element': enum('Elemento de lámina', ['MITC3', 'MITC6']),
                'length_mm': pos('Longitud', 'mm'), 'width_mm': pos('Ancho', 'mm'), 'height_mm': pos('Alto', 'mm'),
                'n_div': integer('Divisiones', ge=1, le=2000), 'element_order': enum('Orden de elemento', [1, 2, '1', '2']),
                'mesh_size_mm': pos('Tamaño de elemento', 'mm'), 'tier': integer('Tier', ge=0, le=3),

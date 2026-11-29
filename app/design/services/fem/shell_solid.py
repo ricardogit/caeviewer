@@ -26,6 +26,11 @@ class CouplingError(ValueError):
 
 
 def shell_boundary_segments(tris: np.ndarray) -> np.ndarray:
+    """Boundary segments (k, 2) of the shell; a quadratic (T6) edge gives its two halves corner–mid–corner."""
+    if tris.shape[1] == 6:
+        from app.design.services.fem.shell6 import boundary_edges
+        e = boundary_edges(tris)
+        return np.vstack([e[:, [0, 1]], e[:, [1, 2]]])
     E = np.sort(np.vstack([tris[:, [0, 1]], tris[:, [1, 2]], tris[:, [2, 0]]]), axis=1)
     u, c = np.unique(E, axis=0, return_counts=True)
     return u[c == 1]
@@ -70,7 +75,7 @@ def find_interface(Xs, solid_bnd, Xsh, tris, t_node, rel=0.02):
 def node_thickness(tris, t_el, n):
     t = np.zeros(n)
     w = np.zeros(n)
-    for k in range(3):
+    for k in range(tris.shape[1]):
         np.add.at(t, tris[:, k], t_el)
         np.add.at(w, tris[:, k], 1.0)
     return t / np.maximum(w, 1)
@@ -111,8 +116,28 @@ def coupling_matrix(Xs, Xsh, ns, nsh, s_nodes, seg, xi, skip_dofs=()):
     return T, qi, int(dep.sum() // 3)
 
 
-def solve(solid_mesh, D, solid_F, solid_presc, Xsh, tris, t_el, mat, shell_bcs, shell_loads, shell_sets):
-    """``solid_presc`` = (dofs, values) in the solid's 3-DOF numbering (``assembler.dirichlet``)."""
+def compose_ties(T, qi, ns, nsh, ties):
+    """Shell-junction ties (``shell.tie_matrix``) after the coupling: the coupling's independent shell DOFs are
+    themselves z_shell = T_tie q_shell. → (T, qi) over the new reduced DOFs."""
+    Tt, indep = sh.tie_matrix(nsh, ties)
+    zsol = np.flatnonzero(qi[:3 * ns] >= 0)                        # independent solid DOFs (z index)
+    n_s, n_t = len(zsol), Tt.shape[1]
+    zsh = 3 * ns + np.arange(6 * nsh)
+    S = sp.vstack([sp.hstack([sp.identity(n_s, format='csr'), sp.csr_matrix((n_s, n_t))]),
+                   sp.hstack([sp.csr_matrix((6 * nsh, n_s)), Tt])]).tocsr()
+    order = np.concatenate([qi[zsol], qi[zsh]])                   # rows of S in q_c order
+    P = sp.csr_matrix((np.ones(len(order)), (order, np.arange(len(order)))), shape=(T.shape[1], len(order)))
+    T2 = (T @ (P @ S)).tocsr()
+    qi2 = np.full(len(qi), -1, np.int64)
+    qi2[zsol] = np.arange(n_s)
+    sd = (6 * indep[:, None] + np.arange(6)).ravel()
+    qi2[3 * ns + sd] = n_s + np.arange(len(sd))
+    return T2, qi2
+
+
+def solve(solid_mesh, D, solid_F, solid_presc, Xsh, tris, t_el, mat, shell_bcs, shell_loads, shell_sets, ties=None):
+    """``solid_presc`` = (dofs, values) in the solid's 3-DOF numbering (``assembler.dirichlet``); ``ties`` =
+    mid-surface junction MPCs."""
     from scipy.sparse.linalg import spsolve
     from app.design.services.fem.assembler import assemble_K
     from app.design.services.fem import tet_batch as tb
@@ -129,6 +154,8 @@ def solve(solid_mesh, D, solid_F, solid_presc, Xsh, tris, t_el, mat, shell_bcs, 
                             '(a menos de medio espesor).')
     sdofs, svals = solid_presc
     T, qi, n_coupled = coupling_matrix(Xs, Xsh, ns, nsh, s_nodes, seg, xi, skip_dofs=sdofs)
+    if ties is not None and len(ties['nodes']):
+        T, qi = compose_ties(T, qi, ns, nsh, ties)
     K = sp.block_diag([Ks, Ksh], format='csr')
     F = np.concatenate([solid_F, Fsh])
     presc = {int(d): float(v) for d, v in zip(sdofs, svals)}
@@ -149,7 +176,8 @@ def solve(solid_mesh, D, solid_F, solid_presc, Xsh, tris, t_el, mat, shell_bcs, 
     used = np.zeros(nsh, bool)
     used[tris.ravel()] = True
     for n in np.flatnonzero(~used):
-        fixed[qi[3 * ns + 6 * n: 3 * ns + 6 * n + 6]] = True
+        k = qi[3 * ns + 6 * n: 3 * ns + 6 * n + 6]
+        fixed[k[k >= 0]] = True
     free = ~fixed
     q = val.copy()
     q[free] = spsolve(Kq[free][:, free].tocsc(), Fq[free] - Kq[free][:, fixed] @ val[fixed])
@@ -164,7 +192,7 @@ def solve(solid_mesh, D, solid_F, solid_presc, Xsh, tris, t_el, mat, shell_bcs, 
     vm_el, Nm, Mm = sh.stresses(Xsh, tris, data, z[3 * ns:], t_el, float(mat['E']), float(mat['nu']))
     res = Kq[free][:, free] @ q[free] - (Fq[free] - Kq[free][:, fixed] @ val[fixed])
     return {'u_solid': us, 'u6': u6, 'vm_solid': vm_s, 'vm_solid_el': tb.von_mises_v(el_sig),
-            'vm_shell_el': vm_el, 'vm_shell': sh.nodal_average(tris, data['A'], vm_el, nsh), 'N': Nm, 'M': Mm,
+            'vm_shell_el': vm_el, 'vm_shell': sh.vm_nodal(tris, data, vm_el, nsh), 'N': Nm, 'M': Mm,
             'reactions_solid': R[:3 * ns].reshape(-1, 3), 'reactions_shell': R[3 * ns:].reshape(-1, 6),
             'F': F, 'area': data['A'], 'n_coupled': n_coupled,
             'residual': float(np.abs(res).max() / max(np.abs(Fq).max(), 1e-300))}

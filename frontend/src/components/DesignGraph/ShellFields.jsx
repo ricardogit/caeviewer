@@ -28,6 +28,21 @@ const tf = {
   InputLabelProps: { style: { color: '#888' } },
 };
 
+/** MITC3 (flat 3-node) or MITC6 (curved 6-node: mid nodes on the surface, faster convergence on curved shells). */
+export function ShellElementSelect({ props, setProp }) {
+  return (
+    <FormControl size="small" sx={{ minWidth: 150 }}>
+      <InputLabel sx={{ color: '#888', fontSize: 12 }}>Elemento</InputLabel>
+      <Select label="Elemento" value={props.shell_element || 'MITC3'} data-testid="shell-element"
+        sx={{ color: '#fff', fontSize: 12 }}
+        onChange={(e) => setProp('shell_element', e.target.value === 'MITC3' ? undefined : e.target.value)}>
+        <MenuItem value="MITC3">MITC3 (3 nodos, plano)</MenuItem>
+        <MenuItem value="MITC6">MITC6 (6 nodos, curvo)</MenuItem>
+      </Select>
+    </FormControl>
+  );
+}
+
 function Num({ k, label, props, setProp, def }) {
   return (
     <TextField {...tf} label={label} value={props[k] ?? def ?? ''}
@@ -61,8 +76,9 @@ export function ShellGeometryFields({ props, setProp }) {
         <Num k="n_div" label={plate ? 'Divisiones en x' : 'Divisiones en y'} def={16} props={props} setProp={setProp} />
         <Num k="n_div_y" label={plate ? 'Divisiones en y' : 'Divisiones en φ'} def={16} props={props} setProp={setProp} />
       </Box>
+      <ShellElementSelect props={props} setProp={setProp} />
       <Typography sx={{ color: '#777', fontSize: 11 }}>
-        Lámina MITC3 (6 GDL por nodo). Bordes para apoyos y cargas: {SHELL_EDGES[props.shape].map(([k]) => k).join(', ')}.
+        Lámina {props.shell_element || 'MITC3'} (6 GDL por nodo). Bordes para apoyos y cargas: {SHELL_EDGES[props.shape].map(([k]) => k).join(', ')}.
         {plate ? ' Placa en el plano z = 0.' : ' Cilindro x = R sen φ, z = R cos φ, eje y.'}
       </Typography>
     </Box>
@@ -159,11 +175,14 @@ export function CadShellFields({ props, setProp, FaceSelector }) {
       {on && (
         <>
           <Typography sx={{ color: '#888', fontSize: 11 }}>
-            Caras de un lado de la pared (la lámina se coloca a medio espesor; los demás sólidos se mallan con
-            tetraedros y se acoplan a sus bordes):
+            Caras de un lado de cada pared (la lámina se coloca a medio espesor de cada pared; nervios, esquinas y
+            uniones en T se unen solos; los demás sólidos se mallan con tetraedros y se acoplan a sus bordes):
           </Typography>
           <FaceSelector entityIds={props.shell_face_ids} onChange={(ids) => setProp('shell_face_ids', ids)} required />
-          <Num k="thickness_mm" label="Espesor t [mm] (vacío = medido)" props={props} setProp={setProp} />
+          <Box sx={{ display: 'flex', gap: 1 }}>
+            <Num k="thickness_mm" label="Espesor t [mm] (vacío = medido)" props={props} setProp={setProp} />
+            <ShellElementSelect props={props} setProp={setProp} />
+          </Box>
           <Typography sx={{ color: '#777', fontSize: 11 }}>
             Apoyos y cargas de borde: sobre las caras laterales de la pared; presión: sobre las caras elegidas.
           </Typography>

@@ -15,6 +15,11 @@
    mallada en T10; tubo Ø100 × 3 con presión interior frente a la membrana (σθ = pR/t, u = pR²(1 − ν²)/(E t)).
 8. Acoplamiento lámina–sólido: patch test de la interfaz (tracción uniforme exacta); ensamblaje CAD bloque (T10) +
    chapa (lámina de su superficie media) con interfaz automática frente a todo sólido T10.
+9. MITC6 (6 nodos, curvo): modos rígidos, patch tests en malla distorsionada, placa de Kirchhoff, Scordelis–Lo y
+   cilindro pellizcado frente a MITC3 con el mismo número de nodos.
+10. Uniones entre paredes de la superficie media: viga en T (chapa por abajo + un lado del nervio → atado; chapa por
+   arriba → hueco bajo el nervio cerrado y fusionado) y angular en L (caras exteriores → recorte, interiores →
+   prolongación) en voladizo frente a la pieza en T10 (flecha conjugada de la carga: Σ F·u / P).
 """
 import argparse
 import os
@@ -361,6 +366,163 @@ def section_8(d, quick):
           f'bit a bit {same}')
 
 
+def _t6(n, o):
+    X, T, ns = sh.plate(2.0, 1.0, n, n, order=2)
+    bnd = np.concatenate([ns['x0'], ns['x1'], ns['y0'], ns['y1']])
+    inner = np.setdiff1d(np.unique(T[:, :3]), bnd)
+    X[inner, :2] += np.random.default_rng(1).uniform(-o, o, (len(inner), 2)) * [2.0 / n, 1.0 / n]
+    for a, m, b in ((0, 3, 1), (1, 4, 2), (2, 5, 0)):
+        X[T[:, m]] = 0.5 * (X[T[:, a]] + X[T[:, b]])
+    return X, T, ns
+
+
+def section_9(quick):
+    print('── 9. MITC6: triángulo curvo de 6 nodos ──')
+    X, T, ns = sh.cylinder(1.0, 1.0, 0, 1.0, 3, 3, order=2)
+    K, _ = sh.assemble(X, T, 0.01, 1e7, 0.3)
+    ev = np.linalg.eigvalsh(K.toarray())
+    om = np.array([0.3, -1.1, 0.7])
+    u = np.hstack([np.cross(om, X) + 1.0, np.tile(om, (len(X), 1))]).ravel()
+    rig = abs(u @ K @ u) / abs(K).max()
+    check(np.all(np.abs(ev[:6]) < 1e-12 * ev[-1]) and ev[6] > 1e-9 * ev[-1] and rig < 1e-12,
+          f'panel cilíndrico 3 × 3: exactamente 6 modos de energía nula (7.º {ev[6] / ev[-1]:.1e}), movimiento rígido '
+          f'{rig:.1e}')
+    L, B, t, P = 2.0, 1.0, 0.01, 1000.0
+    X, T, ns = _t6(8, 0.3)
+    ns['c00'] = np.intersect1d(ns['x0'], ns['y0'])
+    r = sh.solve(X, T, t, ISO, [{'node_set': 'x0', 'dofs': [0]}, {'node_set': 'c00', 'dofs': [1]},
+                                {'node_set': 'all', 'dofs': [2, 3, 4]}], [{'node_set': 'x1', 'force': [P, 0, 0]}], ns)
+    eps = P / (B * t) / ISO['E']
+    em = np.abs(r['u6'][:, 0] - eps * X[:, 0]).max() / (eps * L)
+    m = 50.0
+    ns['c0B'], ns['cL0'] = np.intersect1d(ns['x0'], ns['y1']), np.intersect1d(ns['x1'], ns['y0'])
+    r = sh.solve(X, T, t, ISO, [{'node_set': 'c00', 'dofs': [0, 1, 2]}, {'node_set': 'c0B', 'dofs': [0, 2]},
+                                {'node_set': 'cL0', 'dofs': [2]}],
+                 [{'node_set': 'x1', 'moment': [0, m * B, 0]}, {'node_set': 'x0', 'moment': [0, -m * B, 0]}], ns)
+    k = 12 * m / (ISO['E'] * t ** 3)
+    th = r['u6']
+    eb = max(np.abs((th[:, 4] - th[ns['c00'][0], 4]) - k * X[:, 0]).max(),
+             np.abs((-th[:, 3] + th[ns['c00'][0], 3]) + ISO['nu'] * k * X[:, 1]).max()) / (k * L)
+    check(em < 1e-10 and eb < 1e-8, f'patch tests en malla distorsionada ±30 %: membrana {em:.1e}, '
+                                    f'flexión pura con anticlástica {eb:.1e}')
+    for clamped, ref, name in ((False, 0.00406235, 'apoyada'), (True, 0.00126532, 'empotrada')):
+        nn = (4, 8, 16) if quick else (4, 8, 16, 32)
+        vals = []
+        for n in nn:
+            X, T, nsx = sh.plate(1.0, 1.0, n, n, order=2)
+            nsx['edge'] = np.unique(np.concatenate([nsx['x0'], nsx['x1'], nsx['y0'], nsx['y1']]))
+            rr = sh.solve(X, T, 1e-3, {'E': 1e7, 'nu': 0.3}, [{'node_set': 'edge', 'dofs': [0, 1, 2, 3, 4, 5]
+                                                               if clamped else [0, 1, 2]}], [{'pressure': -1.0}], nsx)
+            vals.append(rr['u6'][nsx['center'][0], 2] * 1e7 * 1e-9 / (12 * 0.91) / ref - 1)
+        print(f'     placa {name} a/t 1000: ' + ' · '.join(f'n {n} {v:+.2%}' for n, v in zip(nn, vals)))
+        check(abs(vals[-1]) < (0.006 if quick else 0.002), f'placa {name}: n {nn[-1]} {vals[-1]:+.3%} vs Timoshenko')
+
+    def scord(n, o):
+        X, T, nsx = sh.cylinder(25.0, 25.0, 0, np.radians(40), n, n, order=o)
+        rr = sh.solve(X, T, 0.25, {'E': 4.32e8, 'nu': 0.0}, [{'node_set': 'y0', 'dofs': [0, 2]},
+                                                             {'node_set': 'y1', 'dofs': [1, 3, 5]},
+                                                             {'node_set': 'phi0', 'dofs': [0, 4, 5]}],
+                      [{'body_force': [0, 0, -90 / 0.25]}], nsx)
+        return rr['u6'][np.intersect1d(nsx['y1'], nsx['phi1'])[0], 2] / -0.3024
+
+    def pinch(n, o):
+        X, T, nsx = sh.cylinder(300.0, 300.0, 0, np.pi / 2, n, n, order=o)
+        nsx['load'] = np.intersect1d(nsx['y1'], nsx['phi0'])
+        bc = [{'node_set': 'y0', 'dofs': [0, 2]}, {'node_set': 'y1', 'dofs': [1, 3, 5]},
+              {'node_set': 'phi0', 'dofs': [0, 4, 5]}, {'node_set': 'phi1', 'dofs': [2, 3, 4]}]
+        rr = sh.solve(X, T, 3.0, {'E': 3e6, 'nu': 0.3}, bc, [{'node_set': 'load', 'force': [0, 0, -0.25]}], nsx)
+        return rr['u6'][nsx['load'][0], 2] / -1.8248e-5
+    nn = (4, 8) if quick else (4, 8, 16)
+    s6v, s3v = [scord(n, 2) for n in nn], [scord(2 * n, 1) for n in nn]
+    pairs = (f'MITC6 n {n} {a:.4f} / MITC3 n {2 * n} {b:.4f}' for n, a, b in zip(nn, s6v, s3v))
+    print('     Scordelis–Lo: ' + ' · '.join(pairs))
+    check(abs(s6v[-1] - 1) < (0.03 if quick else 0.006) and abs(s6v[-1] - 1) < abs(s3v[-1] - 1),
+          f'Scordelis–Lo MITC6 n {nn[-1]} {s6v[-1]:.4f}, más cerca que MITC3 con los mismos nodos ({s3v[-1]:.4f})')
+    nn = (8, 16) if quick else (8, 16, 32)
+    t0 = time.perf_counter()
+    pv = [pinch(n, 2) for n in nn]
+    ref_rm = 1.8541 / 1.8248
+    print('     cilindro pellizcado MITC6: ' + ' · '.join(f'n {n} {v:.4f}' for n, v in zip(nn, pv))
+          + f' ({time.perf_counter() - t0:.1f} s)')
+    check(abs(pv[-1] / ref_rm - 1) < (0.03 if quick else 0.005),
+          f'cilindro pellizcado n {nn[-1]}: {pv[-1]:.4f} de 1,8248e-5 = {pv[-1] / ref_rm:.4f} del valor con cortante '
+          '1,8541e-5')
+
+
+def _tl(d):
+    import gmsh
+    from app.gmsh_init import initialize
+    initialize()
+    try:
+        gmsh.option.setNumber('General.Terminal', 0)
+        occ = gmsh.model.occ
+        gmsh.model.add('t')
+        occ.fuse([(3, occ.addBox(0, 0, 0, 200, 60, 4))], [(3, occ.addBox(0, 28.5, 4, 200, 3, 40))])
+        occ.synchronize()
+        gmsh.write(str(d / 'T.brep'))
+        gmsh.model.add('l')
+        occ.fuse([(3, occ.addBox(0, 0, 0, 200, 40, 4))], [(3, occ.addBox(0, 0, 0, 200, 4, 40))])
+        occ.synchronize()
+        gmsh.write(str(d / 'L.brep'))
+    finally:
+        gmsh.finalize()
+
+
+def _solid_work(brep, o, h, P):
+    """All-solid T10 cantilever, clamp x = 0, total −P z on x = 200 → Σ F·u / P (the load's conjugate deflection)."""
+    from app.design.services.fem import cad_mesh as cm
+    from app.design.services.fem.assembler import assemble_F
+    from app.design.services.fem.kernel import FEMKernel
+    clamp, tip = _plane(o, 0, 0.0)[0], _plane(o, 0, 200.0)[0]
+    with cm._gmsh_lock:
+        m, _, _ = cm.mesh_brep(brep, o, h, 2, 1e-3)
+    loads = [{'face_set': f'F_{tip}', 'force': [0, 0, -P]}]
+    mat = {'type': 'linear_elastic_isotropic', **ISO, 'rho': 7850.0}
+    spec = {'mesh_source': 'inline', 'nodes': m.nodes, 'elements': m.elements, 'face_sets': dict(m.face_sets),
+            'physics': ['structural'], 'tier': 2, 'material': mat,
+            'bcs': [{'face_set': f'F_{clamp}', 'dofs': [0, 1, 2], 'values': [0, 0, 0]}], 'loads': loads}
+    u = np.asarray(FEMKernel().solve_sync(spec)['displacement']).ravel()
+    return float(assemble_F(m, loads) @ u / -P), m.n_elements
+
+
+def section_10(d, quick):
+    print('── 10. Uniones entre paredes (nervios, esquinas, uniones en T) ──')
+    from app.design.services.fem import cad_mesh as cm
+    from app.design.services.fem.midsurface import mid_surface
+    _tl(d)
+    P = 500.0
+    h_sol = 3.0 if quick else 2.0
+    cases = (('T', 'viga en T, chapa por abajo + un lado del nervio',
+              lambda o: _plane(o, 2, 0.0) + _plane(o, 1, 28.5)),
+             ('T', 'viga en T, chapa por arriba + un lado del nervio',
+              lambda o: _plane(o, 2, 4.0) + _plane(o, 1, 28.5)),
+             ('L', 'angular en L, caras exteriores', lambda o: _plane(o, 2, 0.0) + _plane(o, 1, 0.0)),
+             ('L', 'angular en L, caras interiores', lambda o: _plane(o, 2, 4.0) + _plane(o, 1, 4.0)))
+    refs = {}
+    for name, label, pick in cases:
+        brep = str(d / f'{name}.brep')
+        o = _sig(brep)
+        if name not in refs:
+            refs[name] = _solid_work(brep, o, h_sol, P)
+        w_ref, n_ref = refs[name]
+        x0, x1 = _plane(o, 0, 0.0), _plane(o, 0, 200.0)
+        out = []
+        for order in (1, 2):
+            with cm._gmsh_lock:
+                m = mid_surface(brep, o, pick(o), 5.0 if quick else 2.5, 1e-3, order=order)
+            ns = m['node_sets']
+            ns['tip'] = np.unique(np.concatenate([ns[f'F_{f}'] for f in x1]))
+            r = sh.solve(m['nodes'], m['tris'], m['thickness'], ISO,
+                         [{'node_set': f'F_{f}', 'dofs': [0, 1, 2, 3, 4, 5]} for f in x0],
+                         [{'node_set': 'tip', 'force': [0, 0, -P]}], ns, ties=m['ties'])
+            out.append((float(r['F'] @ r['u6'].ravel()) / -P / w_ref - 1, m['report']['junction'], r['free_residual']))
+        j = out[1][1]
+        lim = 0.03 if name == 'T' else 0.045          # L: load off the shear centre, thick angle (t / b = 0.1)
+        check(all(abs(e) < lim and res < 1e-8 for e, _, res in out) and j['walls'] >= 2,
+              f"{label}: {j['walls']} paredes, {j['merged']} nodos fusionados, {j['tied']} atados; flecha MITC3 "
+              f"{out[0][0]:+.2%} / MITC6 {out[1][0]:+.2%} vs T10 ({n_ref:,} tets)")
+
+
 def section_6(keep):
     print('── 6. Estudio del grafo por la cola (app en proceso + worker) ──')
     import logging
@@ -445,6 +607,8 @@ def main():
         _cad(dd)
         section_7(dd, a.quick)
         section_8(dd, a.quick)
+        section_9(a.quick)
+        section_10(dd, a.quick)
     if a.server:
         section_6(a.keep)
     print(f'({time.perf_counter() - t0:.0f} s)')

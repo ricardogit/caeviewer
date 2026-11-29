@@ -2,6 +2,8 @@
 (or ``shell_solid.solve`` when the study also has solids).
 
 ``spec['shell']``:
+- ``element`` MITC3 (default, 3-node flat) | MITC6 (6-node curved, ``shell6``): parametric and mid-surface meshes are
+  built quadratic; an inline mesh with 6 columns is MITC6 whatever the key;
 - parametric {shape plate | cylinder, thickness m, plate: length, width, nx, ny; cylinder: radius, length, angle_deg,
   n_phi, n_l} — node sets plate x0 x1 y0 y1 all (+ center), cylinder phi0 phi1 y0 y1 all;
 - inline {nodes, tris, node_sets, thickness (scalar or per triangle)};
@@ -38,6 +40,7 @@ def build(spec: dict):
     if s.get('shape') == 'midsurface':
         m = _midsurface(spec)
         return m['nodes'], m['tris'], m['node_sets'], m['thickness']
+    # inline meshes may carry junction ties {nodes, masters, weights} (tests / hito): see ``ties_of``
     t = s.get('thickness')
     if t is None or np.any(np.asarray(t, float) <= 0):
         raise sh.ShellError('La lámina necesita un espesor > 0.')
@@ -46,11 +49,13 @@ def build(spec: dict):
         ns = {k: np.asarray(v, np.int64) for k, v in (s.get('node_sets') or {}).items()}
         ns.setdefault('all', np.arange(len(X)))
     elif s.get('shape', 'plate') == 'plate':
-        X, T, ns = sh.plate(float(s['length']), float(s['width']), int(s.get('nx') or 16), int(s.get('ny') or 16))
+        X, T, ns = sh.plate(float(s['length']), float(s['width']), int(s.get('nx') or 16), int(s.get('ny') or 16),
+                            order=order(s))
     elif s['shape'] == 'cylinder':
         a = np.radians(float(s.get('angle_deg') or 90))
         X, T, ns = sh.cylinder(float(s['radius']), float(s['length']), -a / 2 if s.get('centered') else 0.0,
-                               a / 2 if s.get('centered') else a, int(s.get('n_phi') or 16), int(s.get('n_l') or 16))
+                               a / 2 if s.get('centered') else a, int(s.get('n_phi') or 16), int(s.get('n_l') or 16),
+                               order=order(s))
     else:
         raise sh.ShellError(f"Forma de lámina desconocida: {s.get('shape')}")
     if len(T) == 0:
@@ -59,12 +64,21 @@ def build(spec: dict):
     return X, T, ns, (float(t) if t.ndim == 0 else t)
 
 
+def order(s: dict) -> int:
+    e = s.get('element') or 'MITC3'
+    if e not in ('MITC3', 'MITC6'):
+        raise sh.ShellError(f'Elemento de lámina desconocido: {e} (MITC3 | MITC6).')
+    return 2 if e == 'MITC6' else 1
+
+
 def _midsurface_key(geo, s: dict) -> str:
     import gmsh
     from app.design.services.fem.midsurface import MIDSURFACE_VERSION
     key = {'digest': geo.digest, 'sha256': geo.sha256, 'faces': sorted(int(f) for f in s['faces']),
            'h': round(float(s['mesh_size']), 9), 't': s.get('thickness'), 'gmsh': gmsh.GMSH_API_VERSION,
            'mid': MIDSURFACE_VERSION}
+    if order(s) == 2:
+        key['order'] = 2
     return hashlib.sha256(json.dumps(key, sort_keys=True).encode()).hexdigest()[:24]
 
 
@@ -92,7 +106,8 @@ def _midsurface(spec: dict) -> dict:
     if path.exists():
         z = np.load(path, allow_pickle=False)
         sets = json.loads(str(z['sets']))
-        return {'nodes': z['nodes'], 'tris': z['tris'], 'thickness': z['thickness'],
+        ties = {k: z[f'tie_{k}'] for k in ('nodes', 'masters', 'weights')} if 'tie_nodes' in z.files else None
+        return {'nodes': z['nodes'], 'tris': z['tris'], 'thickness': z['thickness'], 'ties': ties,
                 'node_sets': {k: np.asarray(v, np.int64) for k, v in sets.items()},
                 'report': {**json.loads(str(z['report'])), 'cache_hit': True}, **base}
     scale = cm.UNIT_TO_M.get(geo.units or 'mm', 1e-3)
@@ -102,11 +117,13 @@ def _midsurface(spec: dict) -> dict:
     t_model = float(s['thickness']) / scale if s.get('thickness') else None
     try:
         with cm._gmsh_lock:
-            m = mid_surface(str(abs_path(geo.brep_uri)), occ, picked, h, scale, t_model, isolate=one)
+            m = mid_surface(str(abs_path(geo.brep_uri)), occ, picked, h, scale, t_model, isolate=one,
+                            order=order(s))
     except MidSurfaceError as e:
         raise sh.ShellError(str(e)) from e
     path.parent.mkdir(parents=True, exist_ok=True)
     np.savez(path, nodes=m['nodes'], tris=m['tris'], thickness=m['thickness'],
+             **{f'tie_{k}': v for k, v in m['ties'].items()},
              sets=json.dumps({k: v.tolist() for k, v in m['node_sets'].items()}), report=json.dumps(m['report']))
     return {**m, 'report': {**m['report'], 'cache_hit': False}, **base}
 
@@ -206,6 +223,7 @@ def run(spec: dict, emit, tier: int, check_tier) -> dict:
     if s_in.get('shape') == 'midsurface':
         mid = _midsurface(spec)
         X, T, ns, t = mid['nodes'], mid['tris'], mid['node_sets'], mid['thickness']
+        ties = mid.get('ties')
         mesh_info['midsurface'] = mid['report']
         others = [i for i in mid['solids'] if i != mid['solid']]
         if others:
@@ -222,8 +240,10 @@ def run(spec: dict, emit, tier: int, check_tier) -> dict:
         solid = FEMMesh(np.asarray(so['nodes'], float), np.asarray(so['elements'], np.int64),
                         face_sets={k: np.asarray(v, np.int64) for k, v in (so.get('face_sets') or {}).items()})
         X, T, ns, t = build(spec)
+        ties = ties_of(s_in)
     else:
         X, T, ns, t = build(spec)
+        ties = ties_of(s_in)
     nsol = solid.n_nodes if solid is not None else 0
     n_dof = 6 * len(X) + 3 * nsol
     check_tier(len(X) + nsol, len(T) + (solid.n_elements if solid is not None else 0), n_dof, tier)
@@ -232,7 +252,7 @@ def run(spec: dict, emit, tier: int, check_tier) -> dict:
     t_el = np.asarray(t, float) if np.ndim(t) else np.full(len(T), float(t))
     n_coupled = 0
     if solid is None:
-        r = sh.solve(X, T, t_el, mat, bcs, loads, ns)
+        r = sh.solve(X, T, t_el, mat, bcs, loads, ns, ties=ties)
         u6, vm_sh, vm_sh_el, Nm, Mm, A, F = r['u6'], r['vm_nodal'], r['vm_el'], r['N'], r['M'], r['area'], r['F']
         Rsh = r['reactions']
         us, vm_s, vm_s_el, Rs = np.zeros((0, 3)), np.zeros(0), np.zeros(0), np.zeros((0, 3))
@@ -245,7 +265,7 @@ def run(spec: dict, emit, tier: int, check_tier) -> dict:
         Fs = assemble_F(solid, sloads) if sloads else np.zeros(3 * nsol)
         presc = dirichlet(solid, sbcs) if sbcs else (np.zeros(0, np.int64), np.zeros(0))
         try:
-            r = ss.solve(solid, D, Fs, presc, X, T, t_el, mat, bcs, loads, ns)
+            r = ss.solve(solid, D, Fs, presc, X, T, t_el, mat, bcs, loads, ns, ties=ties)
         except ss.CouplingError as e:
             raise sh.ShellError(str(e)) from e
         u6, vm_sh, vm_sh_el, Nm, Mm, A = r['u6'], r['vm_shell'], r['vm_shell_el'], r['N'], r['M'], r['area']
@@ -269,23 +289,27 @@ def run(spec: dict, emit, tier: int, check_tier) -> dict:
     area = float(A.sum())
     vol_sh = float((A * t_el).sum())
     pad = np.zeros(nsol)
+    six = T.shape[1] == 6
+    Td = sh.draw_triangles(T)                            # MITC6: 4 linear triangles per element for drawing
+    vm_sh_draw = np.repeat(vm_sh_el, 4) if six else vm_sh_el
+    etype = 'MITC6' if six else 'MITC3'
     if solid is not None:
         from app.design.services.fem import tet_batch as tb
         nodes = np.vstack([solid.nodes, X])
-        surf = np.vstack([tb.boundary_faces(solid.elements)[:, :3], T + nsol])
+        surf = np.vstack([tb.boundary_faces(solid.elements)[:, :3], Td + nsol])
         elements = solid.elements
         vol_s = _tet_volume(solid)
     else:
-        nodes, surf, elements, vol_s = X, T, T, 0.0
+        nodes, surf, elements, vol_s = X, Td, Td, 0.0
     nmag = np.concatenate([pad, sh.nodal_average(T, A, np.linalg.norm(Nm, axis=1), len(X))])
     mmag = np.concatenate([pad, sh.nodal_average(T, A, np.linalg.norm(Mm, axis=1), len(X))])
     rho = float(mat.get('rho') or 0.0)
     vmax = float(max(vm_sh_el.max(), vm_s_el.max() if len(vm_s_el) else 0.0))
     s = {'physics': ['structural'], 'n_nodes': int(len(nodes)),
          'n_elements': int(len(T) + (solid.n_elements if solid is not None else 0)), 'n_dof': int(n_dof),
-         'element_type': 'MITC3' if solid is None else f'MITC3 + {solid.element_type}',
+         'element_type': etype if solid is None else f'{etype} + {solid.element_type}',
          'tier': tier, 'converged': residual < 1e-8, 'n_iterations': 1, 'final_residual': residual,
-         'solver_method': 'lámina MITC3, directo' + (' + sólidos acoplados' if solid is not None else ''),
+         'solver_method': f'lámina {etype}, directo' + (' + sólidos acoplados' if solid is not None else ''),
          'wall_time_s': round(time.perf_counter() - t0, 3), 'material_model': 'linear_elastic_isotropic',
          'max_displacement_m': float(umag.max()), 'max_displacement_mm': round(float(umag.max()) * 1e3, 6),
          'max_von_mises_pa': vmax, 'max_von_mises_mpa': round(vmax / 1e6, 4),
@@ -299,7 +323,8 @@ def run(spec: dict, emit, tier: int, check_tier) -> dict:
                    'max_moment_N': float(np.linalg.norm(Mm, axis=1).max()),
                    'applied_force_N': Fsum.tolist(), 'reaction_N': Rsum.tolist(),
                    'edges': sorted(k for k in ns if not k.startswith('@')), 'points': snaps,
-                   'node_offset': int(nsol), 'kernel_version': SHELL_KERNEL_VERSION},
+                   'node_offset': int(nsol), 'kernel_version': SHELL_KERNEL_VERSION, 'element': etype,
+                   'ties': int(len(ties['nodes'])) if ties is not None else 0},
          'extra_fields': [{'key': 'rot', 'label': 'Giro', 'unit': 'mrad'},
                           {'key': 'nmem', 'label': 'Esfuerzo de membrana |N|', 'unit': 'N/mm'},
                           {'key': 'mbend', 'label': 'Momento flector |M|', 'unit': 'N·mm/mm'}],
@@ -312,11 +337,19 @@ def run(spec: dict, emit, tier: int, check_tier) -> dict:
     emit(95, 'resultados')
     return {'nodes': nodes.tolist(), 'elements': np.asarray(elements).tolist(), 'surface_triangles': surf.tolist(),
             'displacement': u_all.tolist(), 'displacement_magnitude': umag.tolist(),
-            'von_mises_nodal': vm_all.tolist(), 'von_mises_elemental': np.concatenate([vm_s_el, vm_sh_el]).tolist(),
+            'von_mises_nodal': vm_all.tolist(), 'von_mises_elemental': np.concatenate([vm_s_el, vm_sh_draw]).tolist(),
             'extra_fields': {'rot': np.concatenate([pad, rot * 1e3]), 'nmem': nmag * 1e-3, 'mbend': mmag},
             'solve_info': {'method': s['solver_method'], 'converged': s['converged'],
                            'final_residual': s['final_residual']},
             'summary': s, 'u6': u6}
+
+
+def ties_of(s: dict):
+    t = s.get('ties')
+    if not t:
+        return None
+    return {'nodes': np.asarray(t['nodes'], np.int64), 'masters': np.asarray(t['masters'], np.int64),
+            'weights': np.asarray(t['weights'], float)}
 
 
 def _tet_volume(mesh) -> float:

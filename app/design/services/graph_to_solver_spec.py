@@ -1398,6 +1398,8 @@ def _shell_geometry(node) -> dict:
     if t in (None, '') or float(t) <= 0:
         raise GraphSpecError(f'"{node.label}": la lámina necesita el espesor (mm).')
     out = {'thickness': float(t) / 1000.0}
+    if p.get('shell_element') == 'MITC6':                 # absent / MITC3 → key left out: hashes unchanged
+        out['element'] = 'MITC6'
     if p['shape'] == 'shell_plate':
         out.update(shape='plate', length=float(p.get('length_mm') or 1000) / 1000.0,
                    width=float(p.get('width_mm') or 1000) / 1000.0, nx=int(p.get('n_div') or 16),
@@ -1415,6 +1417,8 @@ def _cad_shell(geometry_id: str, node) -> dict:
     p = node.properties or {}
     names = _face_names({'geometry_id': geometry_id}, p['shell_face_ids'], f'"{node.label}" (caras de la lámina)')
     out = {'shape': 'midsurface', 'faces': sorted(int(n[2:]) for n in names), 'thickness': None}
+    if p.get('shell_element') == 'MITC6':
+        out['element'] = 'MITC6'
     if p.get('thickness_mm') not in (None, ''):
         if float(p['thickness_mm']) <= 0:
             raise GraphSpecError(f'"{node.label}": el espesor de la lámina debe ser > 0.')

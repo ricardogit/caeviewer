@@ -417,11 +417,39 @@ once meshed). Graph: CAD GEOMETRY + `shell_face_ids` (entity ids of the referenc
 'shell_cad' (support kind without edge selector, load faces from the FaceSelector), Results rows «Superficie media /
 Acoplamiento lámina–sólido». Hito sections 7–8 of `validate_shells.py`: plate 200 × 40 × 4 mid-surface at z 2 mm,
 thickness measured 4.0000, cantilever +0.01 % vs T10 (21.5K tets); tube Ø100 × 3 internal pressure (R 48.505, t
-2.990 measured on a 6 mm faceted mesh) u −0.89 %, σvM +0.76 % vs membrane theory; coupling patch test (ν = 0) exact
+2.995 measured on a 6 mm faceted mesh) u −0.73 %, σvM +0.89 % vs membrane theory; coupling patch test (ν = 0) exact
 6e-10 / σ 2e-11; CAD block (T10, 2.5K tets) + 4 mm plate as shell (616 triangles), 61 coupled nodes: tip −0.19 % vs
-the fused part all T10 (34K tets), 4 s, repeated from the cache bit for bit. Not done: MITC6, mid-surface of parts
-with varying-side walls (ribs, T-junctions between shells), shells in dynamics / export, non-linear shells, offsets /
-composites.
+the fused part all T10 (34K tets), 4 s, repeated from the cache bit for bit.
+**MITC6** (`fem/shell6.py`, DB-free; spec `shell.element` 'MITC6', absent / MITC3 = the old path, hashes unchanged):
+continuum-degenerated curved 6-node triangle (corners 0 1 2, mids 3 (0-1) 4 (1-2) 5 (2-0)), u = Σh u + ζt/2 Σh θ × V;
+**directors per (element, node)** = averaged normals of the elements within `FOLD_DEG` 20° (folds / junctions keep one
+director per wall); covariant strains → local Cartesian frame, plane-stress D + κ G shear, 7 × 2 points; transverse
+shear = MITC6a assumed field (Nédélec 2nd-order, 8 terms, tied tangentially at 2 Gauss points per edge + both
+components at the centroid, tying matrix inverted once); drilling penalty `DRILL` G t on (θ·e3 − ω)² (rigid motions
+exact). `shell.assemble / loads / stresses / edge_weights` dispatch on 6 columns (edge weights L/6, 2L/3, L/6;
+pressure / gravity consistent on the curved surface); `plate` / `cylinder(order=2)` (mids on the cylinder); drawn as 4
+sub-triangles (`draw_triangles`), σvM nodal from the 6 node values (`vm_nodal`). Graph GEOMETRY `shell_element`
+MITC3 | MITC6 (schema enum; plate, cylinder and CAD mid-surface), UI `ShellElementSelect`, summary `shell.element`.
+**Wall junctions** (`midsurface.build`, DB-free, `MIDSURFACE_VERSION` 2, T6 with `order=2`): walls = connected
+reference triangles across edges turning < `WALL_DEG` 30°, each offset by its own t/2; thickness rays > `OUTLIER` 2 × the
+CAD face median → the median (rays from an outer face cross into the other leg of an L). A wall's boundary node within
+0.55 (t_V + t_W) of another wall's mid-plane moves inside its own tangent plane onto that plane, along a direction across
+the wall's end (|d·n_boundary| > 0.5: extend or trim; edge normals of the true boundary edges — one element's centroid
+moved a free-edge mid node 4 mm); **trims are spread over `TRIM_BAND` 3 × their length** (a 2 mm trim folded 1.25 mm
+elements: −7.5 %); coincident nodes merged (1e-3 h), the rest **tied** to the other wall's surface (node MPC u, θ =
+interpolation of the V element, `ties` {nodes, masters, weights}). `shell.tie_matrix` eliminates them (chains by
+repeated products, cycle → ShellError; Kq = TᵀKT, tie forces internal), composed with the shell–solid coupling
+(`shell_solid.compose_ties`); inline spec `shell.ties`; cached with the mid-surface. Report `midsurface.junction` {walls,
+moved, merged, tied, max_extension_m}, `thickness_outliers` → Results row «Uniones entre paredes». Hito sections 9–10:
+MITC6 6 rigid modes, patch tests on a ±30 % distorted mesh 8.5e-14 / 1.7e-10, Kirchhoff a/t 1000 n 32 simply supported
++0.04 % / clamped +0.07 %, Scordelis–Lo n 4 / 8 / 16 0.747 / 0.974 / 0.995 (MITC3 with the same nodes 0.870 / 0.960 /
+0.989), pinched cylinder n 32 1.0187 of 1.8248e-5 = 1.0026 of the shear-deformable 1.8541e-5; CAD T beam 200 mm (plate +
+rib 3 mm) and L angle 40 × 40 × 4 in cantilever vs the all-T10 part (76K / 41K tets), deflection conjugate to the load (Σ
+F·u / P — a mean of tip nodes depends on how the mesh shares the load): plate below + one rib side (2 walls, 158 tied)
+MITC3 −1.00 % / MITC6 −0.61 %, plate above (3 walls, gap under the rib closed, 483 merged) −0.86 / −0.49 %, L outer faces
+(trim) +2.54 / +3.16 %, inner (extension) +2.10 / +2.75 % (a structured L shell with matching legs: +2.6 %: idealisation
+of a t/b 0.1 angle). Tests `tests/test_shell6.py`. Not done: MITC6 in shell–solid coupling of curved edges beyond the
+chord, shells in dynamics / export, non-linear shells, offsets / composites, walls meeting at < 30° (one wall).
 
 **Geometric parameters / RBF mesh morphing (`fem/morph.py`):** change the geometry without re-meshing. GEOMETRY node
 `morphs` [{label, kind normal|translate, entity_ids (CAD) | face_set (parametric beam), dx dy dz, amount_mm}] +
