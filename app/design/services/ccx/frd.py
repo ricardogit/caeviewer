@@ -4,11 +4,14 @@ Layout: ``    2C`` node block, ``    3C`` element block, then one result block p
 ``    1PSTEP`` + ``  100CL`` (step value: time / load factor, or the frequency in Hz for *FREQUENCY steps — flag
 ``MODAL``), ``-4  NAME  ncomp`` + ``-5`` component lines, ``-1`` value lines (node id in columns 3–13, then fixed
 12-character fields: values run together when negative), ``-3`` end of block. Only what the contrast needs is kept:
-DISP (3 components) and STRESS (SXX SYY SZZ SXY SYZ SZX) per step.
+DISP (3 components), STRESS (SXX SYY SZZ SXY SYZ SZX), NDTEMP (temperature), FLUX (heat flux, 3) and PE (equivalent
+plastic strain) per step.
 """
 from __future__ import annotations
 
 import numpy as np
+
+WANT = {'DISP': 3, 'STRESS': 6, 'NDTEMP': 1, 'FLUX': 3, 'PE': 1}     # block → components kept
 
 
 def _values(line: str, n: int) -> tuple[int, list]:
@@ -45,13 +48,12 @@ def read(path) -> dict:
             elif line.startswith(' -4'):
                 p = line.split()
                 name, ncomp, rows, ids = p[1], int(p[2]), [], []
-            elif tag.startswith(' -1') and name in ('DISP', 'STRESS'):
-                n = 3 if name == 'DISP' else 6
-                node, vals = _values(line.rstrip('\n'), n)
+            elif tag.startswith(' -1') and name in WANT:
+                node, vals = _values(line.rstrip('\n'), WANT[name])
                 ids.append(node)
                 rows.append(vals)
             elif line.startswith(' -3'):
-                if name in ('DISP', 'STRESS') and cur_step is not None:
+                if name in WANT and cur_step is not None:
                     cur_step['fields'][name] = (np.asarray(ids, int), np.asarray(rows, float))
                 name = None
     for s in steps:

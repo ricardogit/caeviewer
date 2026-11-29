@@ -7,6 +7,9 @@
  * stratified σ-layer model (sw_layers > 1) to TELEMAC-3D through the same route and job. 2-D shallow water also
  * offers D-Flow FM (Delft3D FM, job dflowfm.solve): one button per solver (`solversFor`). Structural runs also offer
  * Code_Aster (job aster.solve: one-body static / modal / buckling, .mail + .comm, MED back; same rows as CalculiX).
+ * Thermal / thermo-mechanical runs and J2 / Neo-Hookean / orthotropic materials: CalculiX only (`ccx/nonlinear.py`
+ * decks; rows «Procedimiento / Contraste térmico / Deformación plástica»; a thermal-only contrast has no u: its ΔT
+ * field is the comparison).
  *
  * On a normal run: «Contrastar con CalculiX | MODFLOW 6» → POST /solver/<run>/calculix | modflow, waits for the
  * external run and opens it compared with the kernel run (same mesh → node by node). On an external run: «Comparar con
@@ -22,14 +25,34 @@ import { useStudy } from '../../stores/designStore';
 const API = '/api/design/solver';
 const f = (x, d = 3) => (x == null || !Number.isFinite(Number(x)) ? '—' : Number(x).toPrecision(d));
 
+// J2, Neo-Hookean and orthotropic runs: CalculiX only (the Code_Aster adapter is linear isotropic)
+const CCX_ONLY_MATERIALS = ['elastoplastic_vonmises', 'hyperelastic_neohookean', 'linear_elastic_orthotropic'];
+const NL_KINDS = ['thermal', 'thermo_mechanical', 'plastic', 'hyperelastic', 'orthotropic'];
+
 export function calculixRows(s) {
   const c = s?.calculix || s?.code_aster;
   if (!c) return [];
   const deck = s.calculix ? `CalculiX ${c.version || ''} · ${f(c.wall_s)} s · mazo ${c.deck_lines} líneas`
     : `Code_Aster ${c.version || ''} · ${f(c.wall_s)} s · fichero de comandos ${c.deck_lines} líneas`;
   const rows = [['Solver externo', deck + (c.warnings?.length ? ` · ${c.warnings.length} aviso(s)` : '')]];
+  if (c.procedure) rows.push(['Procedimiento', c.procedure]);
+  (c.notes || []).filter(() => c.procedure).forEach((n) => rows.push(['Nota', n]));
   const k = s.contrast;
-  if (k?.kind === 'static') {
+  const pct = (v) => `${v >= 0 ? '+' : ''}${f(v * 100)} %`;
+  if (k && NL_KINDS.includes(k.kind)) {
+    if (k.rel_dT != null) {
+      rows.push(['Contraste térmico', `|ΔT| máx ${f(k.max_abs_dT)} °C (${f(k.rel_dT * 100)} % del rango `
+        + `${f(k.T_range_kernel)} °C)` + (k.rel_peak_q != null ? ` · flujo de calor pico ${pct(k.rel_peak_q)}` : '')]);
+    }
+    if (k.rel_du != null) {
+      rows.push(['Contraste con el kernel', `|Δu| máx ${f(k.rel_du * 100)} % de |u| máx · σvM pico `
+        + `${pct(k.rel_peak_vm)} · Δσ en el 1 % más cargado ${f(k.rel_vm_top1pct * 100)} %`]);
+    }
+    if (k.max_ep_kernel != null) {
+      rows.push(['Deformación plástica', `εp máx ${f(k.max_ep_kernel, 5)} (kernel) / ${f(k.max_ep_ccx, 5)} `
+        + `(CalculiX) · |Δεp| máx ${f(k.rel_dep * 100)} % de εp máx`]);
+    }
+  } else if (k?.kind === 'static') {
     rows.push(['Contraste con el kernel', `|Δu| máx ${f(k.rel_du * 100)} % de |u| máx · σvM pico `
       + `${k.rel_peak_vm >= 0 ? '+' : ''}${f(k.rel_peak_vm * 100)} % · Δσ en el 1 % más cargado ${f(k.rel_vm_top1pct * 100)} %`]);
   } else if (k?.kind === 'modal') {
@@ -174,6 +197,8 @@ export function solversFor(run) {
   if (ph.includes('darcy')) return ['modflow'];
   if (ph.includes('shallow_water')) return run.sw_layers > 1 ? ['telemac3d'] : ['telemac', 'dflowfm'];
   if (ph.includes('transport')) return [run.porous_transport ? 'gwt' : 'openfoam'];
+  if (ph.includes('thermal')) return ph.every((p) => ['structural', 'thermal'].includes(p)) ? ['calculix'] : [];
+  if (CCX_ONLY_MATERIALS.includes(run.material_type)) return ['calculix'];
   if (!ph.length || ph.every((p) => p === 'structural')) return ['calculix', 'code_aster'];
   return [];
 }
@@ -199,7 +224,8 @@ function SolverButton({ run, which, testid }) {
         if (st === 'done') {
           await listRuns(activeGraphId);
           await open(id);
-          if (which === 'calculix' || which === 'code_aster') await setAgainst(run.run_id);
+          const thermalOnly = (run.physics || []).length === 1 && run.physics[0] === 'thermal';   // no u: ΔT field
+          if ((which === 'calculix' || which === 'code_aster') && !thermalOnly) await setAgainst(run.run_id);
           break;
         }
         if (st === 'failed' || st === 'cancelled') {
@@ -233,7 +259,8 @@ export default function CalculixButton({ run }) {
   if (!run || run.status !== 'done') return null;
   if (EXTERNAL_PURPOSES.includes(run.purpose)) return null;   // their «… − kernel» field is the comparison
   if (run.purpose === 'ccx' || run.purpose === 'aster') {
-    return run.parent_run_id ? (
+    const thermalOnly = (run.physics || []).length === 1 && run.physics[0] === 'thermal';
+    return run.parent_run_id && !thermalOnly ? (
       <Button size="small" variant="outlined" startIcon={<Science />} sx={{ fontSize: 10, py: 0.25 }}
         onClick={() => setAgainst(run.parent_run_id)} data-testid="ccx-compare">Comparar con el kernel</Button>
     ) : null;

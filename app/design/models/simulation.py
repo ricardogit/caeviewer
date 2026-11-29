@@ -80,6 +80,7 @@ class SimulationRun(BaseModel):
             'physics': self.physics or [],
             'porous_transport': self._porous_transport(),
             'sw_layers': int(((self.solver_config or {}).get('material') or {}).get('layers') or 1),
+            'material_type': ((self.solver_config or {}).get('material') or {}).get('type'),
             'cad_writeback': self._writeback_kind(),
             'created_at': self.created_at.isoformat() if self.created_at else None,
             'wall_time_s': self.wall_time,

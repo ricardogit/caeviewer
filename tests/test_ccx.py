@@ -88,8 +88,10 @@ def test_model_checks():
     from app.design.services.fem.export_deck import ExportError
     with pytest.raises((ccx.CCXError, ExportError)):
         ccx.check(_beam(analysis={'type': 'transient', 't_end': 1}))
-    with pytest.raises(Exception):                                   # export check: non-linear material
-        ccx.check(_beam(material={'type': 'elastoplastic_vonmises', 'E': 210e9, 'nu': 0.3, 'sigma_y': 2e8}))
+    j2 = {'type': 'elastoplastic_vonmises', 'E': 210e9, 'nu': 0.3, 'sigma_y': 2e8}
+    ccx.check(_beam(material=j2))                                    # non-linear decks: ccx/nonlinear.py
+    with pytest.raises(Exception):                                   # … for one body only
+        ccx.check(_beam(material=j2, ties=[{'auto': True}]))
 
 
 def test_limits_split_refusals_from_notes():

@@ -28,7 +28,7 @@ import time
 
 import numpy as np
 
-from . import frd
+from . import frd, nonlinear
 
 CCX_ADAPTER_VERSION = 1
 DEFAULT_IMAGE = 'caeviewer-ccx'
@@ -75,9 +75,22 @@ def available() -> dict:
     return {'available': True, 'via': 'docker' if cmd[0] == 'docker' else 'local', 'command': cmd[0]}
 
 
+def _mesh_check(spec: dict) -> None:
+    src = spec.get('mesh_source', 'inline')
+    if src in ('graph', 'domain_2d', 'frame', 'shell'):
+        raise CCXError(f'Malla «{src}»: CalculiX necesita la malla de tetraedros del estudio.')
+    if src == 'inline' and not spec.get('nodes'):
+        raise CCXError('Malla en línea no guardada con el run: el trabajo no puede reconstruirla para CalculiX.')
+
+
 def check(spec: dict) -> None:
-    """Spec-level checks (web process, before enqueueing). Raises ExportError / CCXError."""
+    """Spec-level checks (web process, before enqueueing). Raises ExportError / CCXError. Thermal, thermo-mechanical,
+    J2, Neo-Hookean and orthotropic runs go to ``nonlinear`` (their own deck writer)."""
     from app.design.services.fem.export_deck import check_spec
+    if nonlinear.kind_of(spec):
+        nonlinear.check(spec)
+        _mesh_check(spec)
+        return
     check_spec(spec)
     a = (spec.get('analysis') or {}).get('type') or 'static'
     if a not in ('static', 'modal', 'buckling'):
@@ -85,11 +98,7 @@ def check(spec: dict) -> None:
     if spec.get('adhesives') and a in ('modal', 'buckling'):
         raise CCXError('El adhesivo va a CalculiX como contacto TIED, que necesita un paso estático: el contraste '
                        'modal / de pandeo con adhesivo no está disponible.')
-    src = spec.get('mesh_source', 'inline')
-    if src in ('graph', 'domain_2d', 'frame', 'shell'):
-        raise CCXError(f'Malla «{src}»: CalculiX necesita la malla de tetraedros del estudio.')
-    if src == 'inline' and not spec.get('nodes'):
-        raise CCXError('Malla en línea no guardada con el run: el trabajo no puede reconstruirla para CalculiX.')
+    _mesh_check(spec)
 
 
 FATAL = ('rejects', 'ignores', 'elements on', 'has no ROTARYI', 'softens')   # _calculix_limits lines that refuse
@@ -296,21 +305,35 @@ def solve(run_id: str, progress=None) -> dict:
         graph = db.session.get(DesignGraph, parent.graph_id)
         title = f'{graph.name if graph else "Estudio"} run {parent.hash[:12]}'
         emit(25, 'escribiendo el mazo .inp')
-        text = deck_for(mesh, spec, title)
+        kind = nonlinear.kind_of(spec)
+        if kind == 'plastic' and ((parent.summary or {}).get('plasticity') or {}).get('limit_load_reached'):
+            raise CCXError('El run del kernel se detuvo en la carga límite: CalculiX no llegaría a la misma carga '
+                           '(contrasta un run que alcance λ = 1).')
+        if kind:
+            text, nl_info = nonlinear.write(mesh, spec, title)
+        else:
+            text, nl_info = deck_for(mesh, spec, title), None
         work = tempfile.mkdtemp(prefix='ccx_')
         try:
             emit(35, 'CalculiX en marcha')
             info = run_ccx(text, work)
             info['deck_lines'] = text.count('\n') + 1
-            info['notes'] = limits(mesh, spec)[1]
+            info['notes'] = nl_info['notes'] if nl_info else limits(mesh, spec)[1]
             emit(85, 'leyendo el .frd')
             res = frd.read(info['frd'])
-            try:
-                krd = RunData(run_path(parent))
-                krd.path = run_path(parent)
-            except Exception:                                      # noqa: BLE001
-                krd = None
-            result = build_result(mesh, res, krd, spec, info)
+            if nl_info:
+                try:
+                    kf = nonlinear.kernel_fields(run_path(parent))
+                except Exception:                                  # noqa: BLE001
+                    kf = None
+                result = nonlinear.build_result(mesh, res, kf, spec, info, kind)
+            else:
+                try:
+                    krd = RunData(run_path(parent))
+                    krd.path = run_path(parent)
+                except Exception:                                  # noqa: BLE001
+                    krd = None
+                result = build_result(mesh, res, krd, spec, info)
         finally:
             if not current_app.config.get('CCX_KEEP_WORKDIR'):
                 shutil.rmtree(work, ignore_errors=True)

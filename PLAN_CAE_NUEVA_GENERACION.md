@@ -1810,8 +1810,18 @@ nodo, con las mismas filas que CalculiX. Solo modelos de un sólido (los ensambl
 impuesto, 19K GDL en 3.7 s), modal Δf 2e-10 y MAC 1.000000000 (misma masa consistente; CalculiX 1e-4), libre-libre con
 6 modos rígidos, pandeo Δλ 1e-10; placa con agujero en T10 1.9e-5 por los elementos curvos (en T4 2.7e-11); por la cola
 viga estática / modal exactas y modelo con muelle rechazado (422).
-Pendiente: Nastran (licencia del usuario), contraste térmico y no lineal (los mazos solo exportan estático lineal /
-modal), ensamblajes y ortótropos en Code_Aster, contraste automático en cada hito (hoy `validate_calculix.py` + estos
+**Estado (2026-11-29): contraste térmico y no lineal con CalculiX hecho.** `ccx/nonlinear.py`: el mismo botón
+«Contrastar con CalculiX» en runs de conducción estacionaria (*HEAT TRANSFER), termomecánicos (*COUPLED TEMPERATURE-
+DISPLACEMENT), plasticidad J2 con carga y descarga (*PLASTIC, un paso por tramo), Neo-Hookean (NLGEOM) y ortótropos
+(constantes de ingeniería + orientación), de un sólido: cargas como el vector nodal del kernel, campo ΔT en el visor.
+Hito `validate_ccx_nonlinear.py`: conducción con flujo y fuente 4e-6 del rango (los 6 dígitos del .frd), convección
+1.4e-5, barra calentada empotrada σ igual en ambos (−256.57 MPa), flexión térmica 6.0817 mm en ambos (teoría 6.0000), J2
+uniaxial exacto, voladizo con descarga |Δεp| ≤ 7.5e-6 con endurecimiento lineal / Voce / tabla, cilindro grueso a 0.9
+del colapso 2.8e-6, Neo-Hookean con gran flecha 1.8e-4 (la ley volumétrica de CalculiX es otra: uniaxial +30 % −7 % a
+ν 0.3, −0.7 % a ν 0.49; cada código = su solución cerrada); CalculiX lee como mucho 200 filas de *PLASTIC (más → 422);
+por la cola aleta y voladizo J2.
+Pendiente: Nastran (licencia del usuario), térmico transitorio y ensamblajes térmicos en el contraste, ensamblajes y
+ortótropos en Code_Aster, contraste automático en cada hito (hoy `validate_calculix.py` + estos
 hitos).
 
 ### 11.15 Validación unificada de entradas (añadida 2026-11-25)

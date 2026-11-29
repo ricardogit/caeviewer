@@ -50,6 +50,35 @@ describe('CalculiX contrast (FASE 11.11)', () => {
     expect(setAgainst).toHaveBeenLastCalledWith('k1');
   });
 
+  it('thermal and non-linear runs: CalculiX only, rows of the procedure / ΔT / εp, no u comparison when thermal only', async () => {
+    expect(solversFor({ physics: ['structural', 'thermal'] })).toEqual(['calculix']);
+    expect(solversFor({ physics: ['structural'], material_type: 'elastoplastic_vonmises' })).toEqual(['calculix']);
+    expect(solversFor({ physics: ['structural'], material_type: 'linear_elastic_orthotropic' })).toEqual(['calculix']);
+    const rows = calculixRows({ calculix: { version: '2.24', wall_s: 1.2, deck_lines: 900, warnings: [],
+      procedure: 'plasticidad J2 (*PLASTIC)', notes: ['Endurecimiento de Voce muestreado en 151 puntos'] },
+    contrast: { kind: 'plastic', rel_du: 2.4e-6, rel_peak_vm: -2e-6, rel_vm_top1pct: 3e-6, max_ep_kernel: 8.5e-5,
+      max_ep_ccx: 8.5e-5, rel_dep: 8e-6 } });
+    expect(rows.map((r) => r[0])).toEqual(['Solver externo', 'Procedimiento', 'Nota', 'Contraste con el kernel',
+      'Deformación plástica']);
+    const th = calculixRows({ calculix: { version: '2.24', wall_s: 1, deck_lines: 10, procedure: 'conducción' },
+      contrast: { kind: 'thermal', max_abs_dT: 0.004, rel_dT: 7e-6, T_range_kernel: 550, rel_peak_q: -7.6e-6 } });
+    expect(th[2][0]).toBe('Contraste térmico');
+    expect(th[2][1]).toContain('% del rango 550 °C');
+    const open = vi.fn();
+    const setAgainst = vi.fn();
+    useResultsStore.setState({ open, setAgainst, listRuns: vi.fn() });
+    axios.post.mockResolvedValue({ data: { run_id: 't1' } });
+    axios.get.mockResolvedValue({ data: { status: 'done' } });
+    const { rerender } = render(<CalculixButton run={{ run_id: 'k9', status: 'done', purpose: 'run', physics: ['thermal'] }} />);
+    expect(screen.queryByTestId('ccx-btn-code_aster')).toBeNull();
+    fireEvent.click(screen.getByTestId('ccx-btn'));
+    await waitFor(() => expect(open).toHaveBeenCalledWith('t1'));
+    expect(axios.post).toHaveBeenCalledWith('/api/design/solver/k9/calculix');
+    expect(setAgainst).not.toHaveBeenCalled();
+    rerender(<CalculixButton run={{ run_id: 't1', status: 'done', purpose: 'ccx', parent_run_id: 'k9', physics: ['thermal'] }} />);
+    expect(screen.queryByTestId('ccx-compare')).toBeNull();
+  });
+
   it('only on finished normal runs; a CalculiX run offers the comparison with its kernel run', () => {
     const setAgainst = vi.fn();
     useResultsStore.setState({ setAgainst });
@@ -95,7 +124,8 @@ describe('CalculiX contrast (FASE 11.11)', () => {
     expect(rows[2][1]).toMatch(/^h 10\.036 \(kernel\) \/ 10\.03[01] m \(MODFLOW\)$/);
     expect(solverFor({ physics: ['darcy'] })).toBe('modflow');
     expect(solverFor({ physics: ['structural'] })).toBe('calculix');
-    expect(solverFor({ physics: ['thermal'] })).toBeNull();
+    expect(solverFor({ physics: ['thermal'] })).toBe('calculix');
+    expect(solverFor({ physics: ['piezoelectric'] })).toBeNull();
     const open = vi.fn();
     const setAgainst = vi.fn();
     useResultsStore.setState({ open, setAgainst, listRuns: vi.fn() });
@@ -222,7 +252,7 @@ describe('CalculiX contrast (FASE 11.11)', () => {
   it('D-Flow FM: 2-D shallow water offers a second button (/dflowfm), rows for η, cell masses and notes', async () => {
     expect(solversFor({ physics: ['shallow_water'], sw_layers: 1 })).toEqual(['telemac', 'dflowfm']);
     expect(solversFor({ physics: ['shallow_water'], sw_layers: 6 })).toEqual(['telemac3d']);
-    expect(solversFor({ physics: ['thermal'] })).toEqual([]);
+    expect(solversFor({ physics: ['thermal', 'piezoelectric'] })).toEqual([]);
     expect(dflowfmRows({ telemac: {} })).toEqual([]);
     const rows = dflowfmRows({ dflowfm: { version: '1.2.200', wall_s: 8.5, elements: 420, n_steps: 1300, dt_mean_s: 33.2,
       dt_max_s: 60, warnings: 1, notes: ['Coriolis con una latitud'],

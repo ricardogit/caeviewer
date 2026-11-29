@@ -721,7 +721,38 @@ validate_ccx_adapter.py [--no-server] [--no-cad]` (~35 s, worker needed for 2): 
 prints 6 digits), distributing 1.6e-4, tie 1.3e-4; modal 6 modes Δf 6.2e-6, cluster MAC 1.000000 (coarse 6-element
 beam: 3e-5 = ccx's 4-point C3D10 mass); bolt refused; through the queue beam static 1.1e-6 / modal / CAD plate with a
 hole σvM peak −7e-6, comparison exact, a ccx run cannot be contrasted again (422). Tests `tests/test_ccx.py`,
-`CalculixTools.test.jsx`. Not done: Nastran adapter, thermal / non-linear contrast.
+`CalculixTools.test.jsx`. Not done: Nastran adapter.
+**Thermal / non-linear CalculiX contrast** (`ccx/nonlinear.py`, DB-free; `service.check` / `solve` dispatch on
+`kind_of(spec)`, the linear path is unchanged): **one body only** (ties, couplings, connectors, contact, welds, adhesives
+→ 422), static, no time / as-built. Kinds: `thermal` → *HEAT TRANSFER, STEADY STATE (temperatures *BOUNDARY DOF 11 grouped
+by value; heat flux and sources as the kernel's consistent nodal heat loads on *CFLUX; convection → *FILM per element
+face with h, T∞ — CalculiX's face rule, the one non-identical term; *CONDUCTIVITY, TYPE=ORTHO for k lists; *SPECIFIC HEAT
+1 because ccx asks for it); `thermo_mechanical` → *COUPLED TEMPERATURE-DISPLACEMENT, STEADY STATE (= the one-way problem),
+*EXPANSION ZERO = T_ref (+ ORTHO) + *INITIAL CONDITIONS TEMPERATURE = T_ref; `plastic` (J2) → *PLASTIC table (perfect 1
+row, linear 2 rows to εp `EP_FAR` 10, Voce `VOCE_POINTS` 150 rows, table as is) and one *STEP per `load_path` segment
+(*CLOAD OP=NEW λ_k F, prescribed λ_k v, increments 1/n_load_steps, geometrically linear) — **CalculiX 2.24 reads only
+the first 200 *PLASTIC rows and ignores the rest silently** (401 rows: εp 6.4e-3 off) → `MAX_PLASTIC_ROWS` 200, longer
+tables → 422; a kernel run stopped at the limit load → error; `hyperelastic` (Neo-Hookean) → *HYPERELASTIC, NEO HOOKE
+C10 = μ/2, D1 = 2/K + NLGEOM: same isochoric law and moduli, **another volumetric function** ((J − 1)²/D1 vs −μ ln J +
+λ/2 (ln J)²: uniaxial +30 % at ν 0.3 σ −7.2 %, at ν 0.49 −0.67 %; each code = its own closed form to 1e-5) — note;
+`orthotropic` → *ELASTIC, TYPE=ENGINEERING CONSTANTS + *ORIENTATION (axis_1, axis_2). All mechanical loads go in as
+the kernel's `assemble_F` vector on *CLOAD (dead loads: *DSLOAD would follow the surface under NLGEOM); `@free` resolved
+first. Steps get explicit `1., 1.` / min increment 1e-5 (ccx warnings otherwise). `frd.WANT` reads NDTEMP, FLUX, PE too.
+`build_result` (last step): temperature / heat_flux_nodal / u / σ / εp fields, summary `calculix.procedure`, `kind`,
+`contrast` {kind, max_abs_dT, rel_dT (of the kernel's range), rel_peak_q, rel_q_top1pct, rel_du, rel_peak_vm,
+rel_vm_top1pct, max_ep_kernel / _ccx, rel_max_ep, rel_dep}; extra field `dT` (CalculiX − kernel); kernel fields read
+from its HDF5 (`kernel_fields`: thermal runs have no u for RunData). Run list `material_type`; UI `solversFor`: thermal
+/ thermo-mechanical and J2 / Neo-Hookean / orthotropic → CalculiX only; a thermal-only contrast opens without
+`against` (no u); rows «Procedimiento / Nota / Contraste térmico / Deformación plástica». Hito `python
+validate_ccx_nonlinear.py [--no-server] [--server-only]` (~40 s local + 15 s server): parabolic conduction (flux + source)
+kernel 1e-11 °C vs closed form, CalculiX 4e-6 of the range (6 .frd digits), fin with *FILM 1.4e-5, orthotropic k 1e-6;
+bar clamped at both ends +100 K σ −256.57 MPa in both (−EαΔT −252, +1.7 % clamp), linear T through the height tip
+6.0817 mm in both (αΔT L²/2h 6.0000), orthotropic CFRP heated 2.4e-6; J2 uniaxial εp = (σ − σy)/H 2.5e-2 and permanent
+elongation exact, cantilever loaded + unloaded with linear / Voce / 40-point table |Δεp| ≤ 7.5e-6, thick cylinder at 0.9
+of collapse 2.8e-6; Neo-Hookean large-deflection cantilever (51 % of L) 1.8e-4; orthotropic 1.3e-6; refusals. Server:
+graph fin (temperature + convection) through the queue 1.4e-5, ΔT in the pack, J2 cantilever 8.5e-5, `/surface?against=`
+exact, Code_Aster on both → 422. Tests `tests/test_ccx_nonlinear.py`, `CalculixTools.test.jsx`. Not done: thermal
+assemblies, transient heat, J2 / Neo-Hookean with thermal strains, contrast of thermal runs in Code_Aster.
 **Code_Aster** (`app/design/services/aster/`, same pattern): `POST /api/design/solver/<run>/code_aster` → run
 `purpose='aster'` + job `aster.solve` (queue solve; `GET /code_aster/status`), 422 `code_aster_unsupported` (`deck.check`:
 export check + static / modal / buckling, **one body only** — ties, couplings, connectors, contact, references → use
