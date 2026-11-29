@@ -159,6 +159,13 @@ def ccx_solve(ctx, payload):
     return solve(payload['run_id'], progress=lambda p, m: ctx.progress(p, m, force=True))
 
 
+@handler('aster.solve', queue='solve')
+def aster_solve(ctx, payload):
+    """FASE 11.11: Code_Aster contrast of a kernel run (.mail + .comm, run_aster local or Docker, MED → run)."""
+    from app.design.services.aster.service import solve
+    return solve(payload['run_id'], progress=lambda p, m: ctx.progress(p, m, force=True))
+
+
 @handler('mf6.solve', queue='solve')
 def mf6_solve(ctx, payload):
     """FASE 10.8: MODFLOW 6 contrast of a groundwater kernel run (DIS grid on the study box, mf6 local or Docker)."""

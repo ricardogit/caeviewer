@@ -8,7 +8,7 @@ import { withFailure } from '../components/Results/failureFields';
 
 const API = '/api/design/solver';
 const POST = '/api/design/post';
-export const FIELD_RUN_PURPOSES = ['run', 'reproduce', 'adaptive', 'compensation', 'env_rom', 'env_mc', 'ccx', 'mf6', 'foam', 'telemac', 'dflowfm'];
+export const FIELD_RUN_PURPOSES = ['run', 'reproduce', 'adaptive', 'compensation', 'env_rom', 'env_mc', 'ccx', 'aster', 'mf6', 'foam', 'telemac', 'dflowfm'];
 
 const useResultsStore = create((set, get) => ({
   runs: [],

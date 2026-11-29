@@ -26,6 +26,28 @@ describe('CalculiX contrast (FASE 11.11)', () => {
     const bk = calculixRows({ calculix: { version: '2.24', wall_s: 1, deck_lines: 9 },
       contrast: { kind: 'buckling', modes: [{}], max_rel_f: 4e-7, min_mac: 1 } });
     expect(bk[1][1]).toBe('1 modos de pandeo · Δλ máx 0.0000400 % · MAC mín. 1.000000');
+    const ca = calculixRows({ code_aster: { version: '18.1.11', wall_s: 4.2, deck_lines: 14, warnings: [] },
+      contrast: { kind: 'static', rel_du: 1.7e-10, rel_peak_vm: 2e-10, rel_vm_top1pct: 3e-10 } });
+    expect(ca[0]).toEqual(['Solver externo', 'Code_Aster 18.1.11 · 4.20 s · fichero de comandos 14 líneas']);
+    expect(ca[1][0]).toBe('Contraste con el kernel');
+  });
+
+  it('structural runs offer CalculiX and Code_Aster; the Code_Aster run opens against the kernel run', async () => {
+    const open = vi.fn();
+    const setAgainst = vi.fn();
+    useResultsStore.setState({ open, setAgainst, listRuns: vi.fn() });
+    expect(solversFor({ physics: ['structural'] })).toEqual(['calculix', 'code_aster']);
+    axios.post.mockResolvedValue({ data: { run_id: 'a1' } });
+    axios.get.mockResolvedValue({ data: { status: 'done' } });
+    const { rerender } = render(<CalculixButton run={{ run_id: 'k1', status: 'done', purpose: 'run' }} />);
+    expect(screen.getByTestId('ccx-btn-code_aster').textContent).toBe('Contrastar con Code_Aster');
+    fireEvent.click(screen.getByTestId('ccx-btn-code_aster'));
+    await waitFor(() => expect(setAgainst).toHaveBeenCalledWith('k1'));
+    expect(axios.post).toHaveBeenCalledWith('/api/design/solver/k1/code_aster');
+    expect(open).toHaveBeenCalledWith('a1');
+    rerender(<CalculixButton run={{ run_id: 'a1', status: 'done', purpose: 'aster', parent_run_id: 'k1' }} />);
+    fireEvent.click(screen.getByTestId('ccx-compare'));
+    expect(setAgainst).toHaveBeenLastCalledWith('k1');
   });
 
   it('only on finished normal runs; a CalculiX run offers the comparison with its kernel run', () => {

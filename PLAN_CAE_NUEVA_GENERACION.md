@@ -1800,8 +1800,19 @@ motivo. Ficha `calculix` del catálogo → disponible. Hito `validate_ccx_adapte
 acoplamientos rígidos, muelles, distribuido, tie) |Δu|/|u| ≤ 2.7e-6 (exactos a los 6 dígitos del `.frd`; distribuido y
 tie 1.6e-4 / 1.3e-4, formulaciones distintas), modal 6 modos Δf 6e-6 y MAC 1.000000, por la cola viga estática /
 modal y placa CAD con agujero (Gmsh en el worker) σvM pico −7e-6.
-Pendiente: Code_Aster / Nastran (licencia del usuario), contraste térmico y no lineal (los mazos solo exportan
-estático lineal / modal), contraste automático en cada hito (hoy `validate_calculix.py` + este hito).
+**Estado (2026-11-29): Code_Aster hecho.** `app/design/services/aster/`: «Contrastar con Code_Aster» (o `POST
+/api/design/solver/<run>/code_aster`) vuelve a resolver un run del kernel con Code_Aster 18.1 en el worker (job
+`aster.solve`; `run_aster` local, `ASTER_COMMAND` o la imagen Docker `caeviewer-aster` de conda-forge): malla .mail
+con el orden de nodos del kernel, fichero de comandos .comm (apoyos, presión, tracción de caras, fuerzas nodales,
+gravedad, fuerza volumétrica; estático, modal y pandeo lineal), resultados MED → run `purpose aster` comparable nodo a
+nodo, con las mismas filas que CalculiX. Solo modelos de un sólido (los ensamblajes siguen con CalculiX). Hito
+`validate_code_aster.py`: misma discretización que el kernel — estático |Δu|/|u| ≤ 1.8e-10 (T10, T4, desplazamiento
+impuesto, 19K GDL en 3.7 s), modal Δf 2e-10 y MAC 1.000000000 (misma masa consistente; CalculiX 1e-4), libre-libre con
+6 modos rígidos, pandeo Δλ 1e-10; placa con agujero en T10 1.9e-5 por los elementos curvos (en T4 2.7e-11); por la cola
+viga estática / modal exactas y modelo con muelle rechazado (422).
+Pendiente: Nastran (licencia del usuario), contraste térmico y no lineal (los mazos solo exportan estático lineal /
+modal), ensamblajes y ortótropos en Code_Aster, contraste automático en cada hito (hoy `validate_calculix.py` + estos
+hitos).
 
 ### 11.15 Validación unificada de entradas (añadida 2026-11-25)
 

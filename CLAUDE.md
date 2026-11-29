@@ -721,7 +721,37 @@ validate_ccx_adapter.py [--no-server] [--no-cad]` (~35 s, worker needed for 2): 
 prints 6 digits), distributing 1.6e-4, tie 1.3e-4; modal 6 modes Δf 6.2e-6, cluster MAC 1.000000 (coarse 6-element
 beam: 3e-5 = ccx's 4-point C3D10 mass); bolt refused; through the queue beam static 1.1e-6 / modal / CAD plate with a
 hole σvM peak −7e-6, comparison exact, a ccx run cannot be contrasted again (422). Tests `tests/test_ccx.py`,
-`CalculixTools.test.jsx`. Not done: Code_Aster / Nastran adapters, thermal / non-linear contrast.
+`CalculixTools.test.jsx`. Not done: Nastran adapter, thermal / non-linear contrast.
+**Code_Aster** (`app/design/services/aster/`, same pattern): `POST /api/design/solver/<run>/code_aster` → run
+`purpose='aster'` + job `aster.solve` (queue solve; `GET /code_aster/status`), 422 `code_aster_unsupported` (`deck.check`:
+export check + static / modal / buckling, **one body only** — ties, couplings, connectors, contact, references → use
+CalculiX —, no shell / frame / 2-D meshes). `deck.write_case` (DB-free): mesh in Aster's native **.mail** (TETRA4 /
+TETRA10 in the kernel's canonical order = Aster's, no permutation; GROUP_MA VOLUME; skin TRIA3 / TRIA6 built from the
+elements' faces for loaded faces, `skin`, oriented by MODI_MAILLAGE ORIE_PEAU; GROUP_NO per (BC, DOF, value) from
+`dirichlet`) + **.comm**: DDL_IMPO, PRES_REP (positive into the body), face force → FORCE_FACE with the uniform traction
+F / A (= the kernel's area split), node / node-set forces → FORCE_NODALE on one GROUP_NO per distinct vector, gravity →
+PESANTEUR, body force → FORCE_INTERNE; MECA_STATIQUE + CALC_CHAMP SIGM_NOEU; modal = ASSEMBLAGE RIGI / MASS + CALC_MODES
+**CENTRE at a negative shift** −0.05 √(E/ρ) / diagonal (PLUS_PETITE shifts at 0: free bodies stop with ALGELINE3_81);
+buckling = static → SIEF_ELGA → RIGI_GEOM, CALC_MODES MODE_FLAMB PLUS_PETITE for 2n modes, **CHAR_CRIT = the kernel's λ**
+(positive = the loads buckle it), only λ > 0 kept (`to_res`). IMPR_RESU MED (DEPL, SIGM_NOEU); `med.read_fields` (h5py:
+`CHA/<result><field>/<NDT><NOR>/NOE/<profile>/CO`, component by component, PDT = frequency / λ at full precision).
+`command()`: `ASTER_COMMAND` → `run_aster` on PATH → `docker run caeviewer-aster run_aster job.export`
+(`docker/code_aster.Dockerfile`: conda-forge code-aster 18.1.11, sequential MUMPS; **not in the worker image**),
+`ASTER_TIMEOUT_S`, `ASTER_KEEP_WORKDIR`; errors = the first <EXCEPTION> / <F> / <S> box of the .mess, `<A>` alarms →
+warnings. Result through `ccx.service.build_result(solver='code_aster')` (generalised: summary key, `solver_method`,
+contrast keys `*_aster`, `res['static_first']`; rigid modes now relative: |f| < max(1e-3, 1e-4 f_max) — Code_Aster's
+rigid modes come out at 1.8e-3 Hz). UI: structural runs show **two buttons** (`solversFor` → calculix, code_aster;
+`ccx-btn-code_aster`), `calculixRows` reads `code_aster` too, run list «Code_Aster (contraste)», `FIELD_RUN_PURPOSES`
++ aster; catalog card `code-aster` → available. Hito `python validate_code_aster.py [--no-server] [--server-only]
+[--keep]` (~65 s local + 20 s server): **same discretisation as the kernel** — T10 beam (face force + pressure + gravity
++ body force + node-set force) |Δu|/|u| 1.7e-10, σvM peak 1.8e-10, prescribed displacement 5.7e-11, T4 2.6e-11, 6306-node
+beam 1.8e-10 in 3.7 s; plate with a Ø 40 hole T10 1.9e-5 / peak +7.3e-4 (curved T10 at the hole: the two Gauss rules
+differ — the kernel's direct solve gives the same difference, its T4 version 2.7e-11 / 9e-12); modal 6 modes Δf 2.2e-10,
+MAC 1.000000000 (Aster's TETRA10 mass = the kernel's exact one; CalculiX 1e-4); free-free 6 rigid modes, first elastic
+−1.2e-8; column buckling Δλ 9.6e-11; tie / harmonic / shell refused. Server: graph beam static (|Δu| 4.4e-11, `/surface?
+against=` exact) and modal through the queue, aster run → 422, spring study → 422. Tests `tests/test_aster.py`,
+`CalculixTools.test.jsx`. Not done: assemblies (LIAISON_MAIL / RBE), orthotropic (ELAS_ORTH + ANGL_REP), thermal /
+non-linear (THER_LINEAIRE, STAT_NON_LINE) contrast, MITC shells (DKT / COQUE_3D).
 
 **Assemblies: ties, couplings, springs, bolts (`fem/connectors.py`):** several solids in one mesh (CAD with more than
 one solid — `cad_mesh` meshes each on its own, non-matching interfaces, `MESHER_VERSION 7`: contact faces of two solids

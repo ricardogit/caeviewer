@@ -5,7 +5,8 @@
  * of a Darcy run, porous medium: `porous_transport` in the run list) goes to MODFLOW 6 GWT (same job mf6.solve).
  * Shallow water (2-D domain of the Mapa mode) goes to TELEMAC-2D (job telemac.solve; decay through WAQTEL); the
  * stratified σ-layer model (sw_layers > 1) to TELEMAC-3D through the same route and job. 2-D shallow water also
- * offers D-Flow FM (Delft3D FM, job dflowfm.solve): one button per solver (`solversFor`).
+ * offers D-Flow FM (Delft3D FM, job dflowfm.solve): one button per solver (`solversFor`). Structural runs also offer
+ * Code_Aster (job aster.solve: one-body static / modal / buckling, .mail + .comm, MED back; same rows as CalculiX).
  *
  * On a normal run: «Contrastar con CalculiX | MODFLOW 6» → POST /solver/<run>/calculix | modflow, waits for the
  * external run and opens it compared with the kernel run (same mesh → node by node). On an external run: «Comparar con
@@ -22,10 +23,11 @@ const API = '/api/design/solver';
 const f = (x, d = 3) => (x == null || !Number.isFinite(Number(x)) ? '—' : Number(x).toPrecision(d));
 
 export function calculixRows(s) {
-  if (!s?.calculix) return [];
-  const c = s.calculix;
-  const rows = [['Solver externo', `CalculiX ${c.version || ''} · ${f(c.wall_s)} s · mazo ${c.deck_lines} líneas`
-    + (c.warnings?.length ? ` · ${c.warnings.length} aviso(s)` : '')]];
+  const c = s?.calculix || s?.code_aster;
+  if (!c) return [];
+  const deck = s.calculix ? `CalculiX ${c.version || ''} · ${f(c.wall_s)} s · mazo ${c.deck_lines} líneas`
+    : `Code_Aster ${c.version || ''} · ${f(c.wall_s)} s · fichero de comandos ${c.deck_lines} líneas`;
+  const rows = [['Solver externo', deck + (c.warnings?.length ? ` · ${c.warnings.length} aviso(s)` : '')]];
   const k = s.contrast;
   if (k?.kind === 'static') {
     rows.push(['Contraste con el kernel', `|Δu| máx ${f(k.rel_du * 100)} % de |u| máx · σvM pico `
@@ -156,6 +158,7 @@ export function telemacRows(s) {
 
 const SOLVERS = {
   calculix: { path: 'calculix', label: 'CalculiX', tip: 'Resuelve el mismo modelo con CalculiX (mismo mazo que «Exportar») y lo compara nodo a nodo' },
+  code_aster: { path: 'code_aster', label: 'Code_Aster', tip: 'Resuelve el mismo modelo con Code_Aster (malla .mail y fichero de comandos .comm; modelos de un sólido) y lo compara nodo a nodo' },
   modflow: { path: 'modflow', label: 'MODFLOW 6', tip: 'Resuelve el mismo acuífero con MODFLOW 6 (rejilla estructurada sobre la caja del estudio) y compara las cargas' },
   gwt: { path: 'modflow', label: 'MODFLOW 6 GWT', tip: 'Resuelve el mismo acuífero (flujo del run de Darcy) y el transporte con MODFLOW 6 GWT y compara las concentraciones' },
   telemac: { path: 'telemac', label: 'TELEMAC-2D', tip: 'Resuelve el mismo dominio 2D con TELEMAC-2D (elementos finitos sobre los mismos nodos; decaimiento con WAQTEL) y compara niveles, velocidades y concentraciones' },
@@ -171,7 +174,7 @@ export function solversFor(run) {
   if (ph.includes('darcy')) return ['modflow'];
   if (ph.includes('shallow_water')) return run.sw_layers > 1 ? ['telemac3d'] : ['telemac', 'dflowfm'];
   if (ph.includes('transport')) return [run.porous_transport ? 'gwt' : 'openfoam'];
-  if (!ph.length || ph.every((p) => p === 'structural')) return ['calculix'];
+  if (!ph.length || ph.every((p) => p === 'structural')) return ['calculix', 'code_aster'];
   return [];
 }
 
@@ -196,7 +199,7 @@ function SolverButton({ run, which, testid }) {
         if (st === 'done') {
           await listRuns(activeGraphId);
           await open(id);
-          if (which === 'calculix') await setAgainst(run.run_id);
+          if (which === 'calculix' || which === 'code_aster') await setAgainst(run.run_id);
           break;
         }
         if (st === 'failed' || st === 'cancelled') {
@@ -229,7 +232,7 @@ export default function CalculixButton({ run }) {
   const { setAgainst } = useResultsStore();
   if (!run || run.status !== 'done') return null;
   if (EXTERNAL_PURPOSES.includes(run.purpose)) return null;   // their «… − kernel» field is the comparison
-  if (run.purpose === 'ccx') {
+  if (run.purpose === 'ccx' || run.purpose === 'aster') {
     return run.parent_run_id ? (
       <Button size="small" variant="outlined" startIcon={<Science />} sx={{ fontSize: 10, py: 0.25 }}
         onClick={() => setAgainst(run.parent_run_id)} data-testid="ccx-compare">Comparar con el kernel</Button>

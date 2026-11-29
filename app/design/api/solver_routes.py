@@ -384,15 +384,18 @@ def run_report(run_id):
 
 def _external_contrast(run_id, solver: str):
     """FASE 11.11 / 10.8: solve a kernel run's model again with an external solver → 202 {run_id, job_id}; the new
-    run (purpose ``ccx`` | ``mf6`` | ``foam`` | ``telemac`` | ``dflowfm``, parent = this run) holds that solver's fields
-    and the
-    contrast."""
+    run (purpose ``ccx`` | ``aster`` | ``mf6`` | ``foam`` | ``telemac`` | ``dflowfm``, parent = this run) holds that
+    solver's fields and the contrast."""
     from app.design.models.simulation import SimulationRun
     from app.jobs import enqueue
     if solver == 'calculix':
         from app.design.services.ccx import service as svc
         from app.design.services.fem.export_deck import ExportError
         errors, purpose, kind, name = (ExportError, svc.CCXError), 'ccx', 'ccx.solve', 'CalculiX'
+    elif solver == 'code_aster':
+        from app.design.services.aster import service as svc
+        from app.design.services.fem.export_deck import ExportError
+        errors, purpose, kind, name = (ExportError, svc.AsterError), 'aster', 'aster.solve', 'Code_Aster'
     elif solver == 'openfoam':
         from app.design.services.foam import service as svc
         errors, purpose, kind, name = (svc.FoamError, ValueError), 'foam', 'foam.solve', 'OpenFOAM'
@@ -462,6 +465,18 @@ def _external_contrast(run_id, solver: str):
 def calculix_contrast(run_id):
     """FASE 11.11: contrast with CalculiX (job ``ccx.solve``)."""
     return _external_contrast(run_id, 'calculix')
+
+
+@bp.route('/<string:run_id>/code_aster', methods=['POST'])
+def code_aster_contrast(run_id):
+    """FASE 11.11: contrast with Code_Aster (job ``aster.solve``: .mail + .comm, MED back)."""
+    return _external_contrast(run_id, 'code_aster')
+
+
+@bp.route('/code_aster/status', methods=['GET'])
+def code_aster_status():
+    from app.design.services.aster import service as aster
+    return jsonify(aster.available())
 
 
 @bp.route('/<string:run_id>/modflow', methods=['POST'])

@@ -6,7 +6,8 @@ Notes
   user's own licence through an adapter, ``reference`` is an informational card.
 * ``availability`` is honest about today: CalculiX runs from the job queue as the contrast
   of a kernel run (FASE 11.11: static linear and modal, same deck as «Exportar»);
-  Elmer/Code_Aster cannot run yet.
+  Code_Aster too (static linear, modal and linear buckling of one-body models: .mail + .comm, MED back);
+  Elmer cannot run yet.
 * OpenFOAM and SU2 are finite-volume CFD codes, not FEM → method ``fvm``, analysis ``cfd``.
 * Names only, own icons — no vendor logos (trademarks).
 """
@@ -61,8 +62,10 @@ CATALOG = [
         'slug': 'code-aster', 'name': 'Code_Aster', 'category': 'open_source', 'icon': 'architecture',
         'license': 'GPL-3.0', 'url': 'https://code-aster.org',
         'description': 'Solver FEM de EDF para mecánica estructural, térmica y termomecánica, con amplia '
-                       'biblioteca de no linealidades y contacto.',
-        'integration_level': 'integrated', 'availability': 'planned', 'availability_note': 'Sin fecha',
+                       'biblioteca de no linealidades y contacto. Contraste del kernel propio: Resultados → '
+                       '«Contrastar con Code_Aster» resuelve el mismo modelo en el worker y lo compara nodo a nodo.',
+        'integration_level': 'integrated', 'availability': 'available',
+        'availability_note': 'Contraste: estático lineal, modal y pandeo de un sólido',
         'capabilities': {'analysis': ['static', 'modal', 'buckling', 'thermal', 'transient', 'nonlinear',
                                       'contact', 'multiphysics'],
                          'method': ['fem'], 'deployment': ['desktop', 'hpc'],
