@@ -25,6 +25,7 @@ import { ProbeCharts, SWOverlay, SWToolbar } from './SWTools';
 import { ANIMATED_KINDS, DynamicBar, DynamicCharts, ModeAnimator, PICKED_KINDS, dynamicRows } from './DynamicTools';
 import useDesignStore from '../../stores/designStore';
 import CalculixButton, { calculixRows, modflowRows, foamRows, telemacRows, dflowfmRows } from './CalculixTools';
+import WritebackButton from './WritebackTools';
 import { frameRows } from '../DesignGraph/FrameFields';
 import { failureRows } from './failureFields';
 
@@ -616,6 +617,7 @@ export default function ResultsViewer() {
             </Tooltip>}
             {pack.header?.times?.length > 1 && <TimeBar header={pack.header} />}
             {!isSW && <CalculixButton run={runs.find((r) => r.run_id === runId)} />}
+            {!isSW && <WritebackButton run={runs.find((r) => r.run_id === runId)} />}
             {hasU && !isSW && (
               <>
                 <PostButtons showHot={showHot} toggleHot={() => { if (showHot) clearHotspots(); setShowHot(!showHot); }}

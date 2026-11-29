@@ -60,6 +60,14 @@ class SimulationRun(BaseModel):
         mat = (self.solver_config or {}).get('material') or {}
         return mat.get('type') == 'scalar_transport' and bool(mat.get('porous'))
 
+    def _writeback_kind(self):
+        """'morph' | 'as_built' | 'compensation' when the run's CAD shape can be written back (UI button)."""
+        spec = self.solver_config or {}
+        if self.status != 'done' or spec.get('mesh_source') != 'geometry' or spec.get('shell') or spec.get('frame'):
+            return None
+        from app.design.services.writeback import PURPOSES, _what
+        return _what(spec, self) if self.purpose in PURPOSES else None
+
     def to_history_dict(self) -> dict:
         s = self.summary or {}
         return {
@@ -72,6 +80,7 @@ class SimulationRun(BaseModel):
             'physics': self.physics or [],
             'porous_transport': self._porous_transport(),
             'sw_layers': int(((self.solver_config or {}).get('material') or {}).get('layers') or 1),
+            'cad_writeback': self._writeback_kind(),
             'created_at': self.created_at.isoformat() if self.created_at else None,
             'wall_time_s': self.wall_time,
             'converged': self.converged,

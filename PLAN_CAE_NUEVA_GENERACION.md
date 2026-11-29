@@ -1611,7 +1611,7 @@ malla, el límite por espesor, el ROM POD, la topología, Monte Carlo, la simili
 - Deformación libre por **caja de control** (FFD, Bernstein) y por curvas de rasgo, además de normal / traslación.
 - **Restricciones de rasgo**: conservar diámetros de agujero, rectitud, planitud, holguras entre piezas;
   las uniones (puntos de referencia, tornillos, soldaduras) siguen al morph.
-- Morphing de ensamblajes con preservación de holguras de apilado; escritura de vuelta a CAD (pendiente).
+- Morphing de ensamblajes con preservación de holguras de apilado; escritura de vuelta a CAD (hecha: ver abajo).
 - **Estado (2026-11-26)**: hecho. Parámetros `ffd` (caja de control de Bernstein, grado ≤ 6, puntos de control
   desplazados; grado 1 = aplicación afín exacta; caja parcial → solo puntos interiores) y `curve` (nervio / pliegue a
   lo largo de una polilínea sobre unas caras, perfil (1 − ρ²)³). Restricciones de rasgo agujero (giro rígido
@@ -1624,9 +1624,25 @@ malla, el límite por espesor, el ROM POD, la topología, Monte Carlo, la simili
   sólido) siguen al morph (`FEM_KERNEL_VERSION` 6). El run informa de la desviación medida de cada restricción. Hito
   `validate_morph_features.py`: FFD afín exacto, viga estirada por FFD = malla directa −1.4e-5, nervio orden 4 en
   volumen, agujero conservado 2.6e-10 m y σ máx. −1.1 % vs referencia (agujero elíptico −10.8 %), pila de tres
-  bloques con holguras exactas y flexibilidad p·Σt/E 9e-10, ROM con FFD + restricción 5e-6. Pendiente: escritura de
-  vuelta a CAD, conservación exacta (no linealizada) con giros grandes, curvas tomadas de aristas CAD, morph en
-  topología level set.
+  bloques con holguras exactas y flexibilidad p·Σt/E 9e-10, ROM con FFD + restricción 5e-6. Pendiente: conservación
+  exacta (no linealizada) con giros grandes, curvas tomadas de aristas CAD, morph en topología level set.
+- **Escritura de vuelta a CAD — Estado (2026-11-28)**: hecho (`app/geometry/occ_morph.py`, `morph_field.py`,
+  `app/design/services/writeback.py`). La forma de un run con morphing, «tal como se fabricó» o compensada se escribe
+  como **nueva versión de la geometría** (STEP, misma topología: las caras enlazan por índice con la de origen y las
+  CC / cargas siguen valiendo) y una **versión del estudio** que la usa con el morph a 0. El B-rep se deforma en su
+  sitio, cara a cara: sin tocar, movimiento rígido, desplazamiento normal uniforme de plano / cilindro / esfera / toro
+  (radio ± δ exacto), deslizamiento dentro de su plano o cilindro, o superficie B-spline ajustada en el espacio de
+  splines de la propia cara (sus nudos y multiplicidades + refinamiento por tramo, puntos de Greville: las aristas
+  vivas de una B-spline se conservan) con los mismos (u, v), de modo que las curvas de recorte siguen valiendo; aristas
+  y vértices siguen a la cara exacta vecina o al campo; tolerancias de vértices que cubren el ajuste y los contactos
+  tangentes entre contornos. Botón «Devolver al CAD» en Resultados (STEP descargable, abrir la nueva versión). Hito
+  `validate_cad_writeback.py`: placa con agujero Ø20 → Ø26 por morph a través de la cola → cilindro R 13,000002 mm,
+  volumen −1,7e-8 vs la placa exacta, nodos sobre el CAD 1,6e-3 mm (ruido de las normales del morph), 7/7 caras
+  enlazadas, run sobre el CAD nuevo |u| +3e-4 / σ máx +0,4 % vs la malla con morphing; campos analíticos (rígido,
+  agujero, estiramiento, bulto) exactos a 1e-14…5e-6; las 7 piezas de ejemplo (B-splines, redondeos, agujeros
+  tangentes, polos de esfera; 46–435 caras) flexionadas un 1 %: B-rep válido, nodos sobre el CAD ≤ 0,9e-3 de |d|,
+  volumen ≤ 1,4e-6, 1–11 s. Pendiente: cambios de topología (caras que desaparecen o aparecen), escritura del
+  historial de operaciones del CAD paramétrico (solo B-rep / STEP), piezas con instancias repetidas de una cara.
 
 ### 11.6 Gemelo digital de fabricación (`app/design/services/twin/`)
 
@@ -1648,8 +1664,9 @@ malla, el límite por espesor, el ROM POD, la topología, Monte Carlo, la simili
   panel «Gemelo». Hito `validate_twin.py`: pose recuperada a 0,2 µm (ruido 5 µm), +0,5 mm medido +0,4995, viga
   fabricada 1 mm más alta = malla con la forma real (+1,2e-4; nominal +12,5 %), sensores FASE 8: error 12,8 % nominal
   → 0,35 % tal como se fabricó, compensación lineal exacta (6e-10 m) y Neo-Hookean con flecha del 12 % en 9
-  iteraciones. Pendiente: visor 3-D de la nube alineada, alineación por rasgos (ajuste de cilindros y planos),
-  escritura de vuelta a CAD de la forma compensada, modelos de proceso propios (térmico / tensiones residuales de
+  iteraciones. La forma «tal como se fabricó» y la compensada se escriben de vuelta a CAD (STEP, ver 11.5).
+  Pendiente: visor 3-D de la nube alineada, alineación por rasgos (ajuste de cilindros y planos), modelos de proceso
+  propios (térmico / tensiones residuales de
   fabricación aditiva) como fuente de la deformación a compensar.
 
 ### 11.7 Malla de nueva generación

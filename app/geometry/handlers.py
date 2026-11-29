@@ -238,3 +238,117 @@ def remap_from_parent(geo) -> dict:
         'removed_parent_faces': [old[i].entity_index for i in remaining_old],
         'ambiguous_last_pass': n_ambiguous,
     }
+
+
+@handler('geometry.writeback', queue='geometry')
+def geometry_writeback(ctx, payload):
+    """Deformed shape of a run (morph / as built / compensated) → STEP → new version of the run's geometry (faces
+    linked to the source by index) → study version that uses it (``app.design.services.writeback``)."""
+    import hashlib
+    import tempfile
+    from pathlib import Path
+    from app.extensions import db
+    from app.geometry import occ_morph as om
+    from app.geometry.models import Geometry
+    from app.geometry.storage import abs_path, data_dir
+    from app.design.services import writeback as wb
+
+    src = db.session.get(Geometry, payload['geometry_id'])
+    if src is None or src.status != 'ready' or not src.brep_uri:
+        raise RuntimeError('La geometría de origen no está lista')
+    ctx.progress(5, 'Leyendo campos de desplazamiento', force=True)
+    fields = wb.load_fields(abs_path(payload['fields']))
+    brep = abs_path(src.brep_uri)
+    ctx.progress(15, f'Deformando el B-rep ({len(fields)} caras con nodos)', force=True)
+    shape, rep = om.deform_checked(brep, fields)
+    ctx.check_cancel()
+    ctx.progress(55, 'Midiendo la desviación respecto a la malla deformada', force=True)
+    dev = om.deviation(shape, fields, rep['match'])
+    v0, v1 = om.volume(om.read_brep(brep)), om.volume(shape)
+    rep['match'] = {str(k): v for k, v in rep['match'].items()}
+    summary = {'run_id': payload['run_id'], 'what': payload.get('what'), 'source_geometry_id': str(src.id),
+               'report': rep, 'deviation': {k: v for k, v in dev.items() if k != 'faces'},
+               'deviation_faces': {str(k): v for k, v in dev['faces'].items()},
+               'volume_source_mm3': v0, 'volume_mm3': v1}
+
+    ctx.progress(65, 'Escribiendo STEP', force=True)
+    tmp_dir = data_dir() / 'geometry' / 'tmp'
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+    tmp = Path(tempfile.mkstemp(dir=tmp_dir, suffix='.step')[1])
+    om.write_step(shape, tmp)
+    raw = tmp.read_bytes()
+    tmp.unlink()
+    sha = hashlib.sha256(raw).hexdigest()
+    rel = f'geometry/files/{sha[:2]}/{sha}.step'
+    dest = data_dir() / rel
+    if not dest.exists():               # write, not rename: a Docker Desktop bind mount does not stat a renamed file
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(raw)
+
+    geo = Geometry.query.filter_by(lineage_id=src.lineage_id, sha256=sha, status='ready').first()
+    reused = geo is not None
+    if geo is None:
+        latest = (Geometry.query.filter_by(lineage_id=src.lineage_id).order_by(Geometry.version.desc()).first())
+        label = wb.WHAT_LABELS.get(payload.get('what'), 'forma deformada')
+        geo = Geometry(lineage_id=src.lineage_id, version=latest.version + 1, parent_id=src.id,
+                       project_id=src.project_id, name=src.name,
+                       original_filename=f'{src.name} ({label}).step', file_uri=rel, sha256=sha,
+                       size_bytes=len(raw), units='mm', status='processing',
+                       meta={'writeback': summary})
+        db.session.add(geo)
+        db.session.flush()
+        ctx.progress(70, 'Importando la nueva versión', force=True)
+        _import(ctx, geo, dest)
+        geo.status = 'ready'
+        meta = dict(geo.meta or {})
+        meta['remap'] = _link_by_index(geo, src, shape, rep['match'])
+        meta['writeback'] = summary
+        geo.meta = meta
+        db.session.commit()
+    ctx.progress(95, 'Creando la versión del estudio', force=True)
+    study = None
+    if payload.get('graph_id'):
+        study = wb.create_study_version(payload['graph_id'], geo.id, payload.get('what'), payload['run_id'])
+    ctx.progress(100, 'CAD actualizado', force=True)
+    return {'geometry_id': str(geo.id), 'geometry_version': geo.version, 'reused': reused, 'study': study,
+            'face_kinds': rep['face_kinds'], 'edge_kinds': rep['edge_kinds'],
+            'deviation_max_mm': dev['max_mm'], 'deviation_rms_mm': dev['rms_mm'],
+            'max_displacement_mm': rep['max_displacement_mm'], 'volume_source_mm3': v0, 'volume_mm3': v1,
+            'max_tolerance_mm': rep['max_tolerance_mm'], 'seconds': rep['seconds']}
+
+
+def _link_by_index(geo, src, shape, match) -> dict:
+    """The deformed shape keeps the source topology (face i of the deformation = face i of the source); the STEP
+    round trip may renumber, so each imported face is matched to the deformed face with the nearest centroid; the
+    deformed face is the source entity whose mesh face set was matched to it (``match``: entity index → OCC index;
+    sample geometries number their faces by Gmsh tag), else the entity with the same index."""
+    import numpy as np
+    from app.geometry.models import GeometryEntity
+    from app.geometry.occ_import import ImportedGeometry, compute_signatures
+    from app.geometry.occ_morph import _maps
+    fmap = _maps(shape)[0]
+    from OCC.Core.TopAbs import TopAbs_SOLID
+    from OCC.Core.TopTools import TopTools_IndexedMapOfShape
+    smap = TopTools_IndexedMapOfShape()
+    from app.geometry.occ_import import _map_shapes
+    _map_shapes(shape, TopAbs_SOLID, smap)
+    sig = compute_signatures(ImportedGeometry(path='', shape=shape, face_map=fmap, solid_map=smap,
+                                              is_assembly=False, n_free_shapes=1))
+    C = np.array([f['centroid'] for f in sig['faces']])
+    old = {e.entity_index: e for e in GeometryEntity.query.filter_by(geometry_id=src.id, entity_type='face')}
+    new = GeometryEntity.query.filter_by(geometry_id=geo.id, entity_type='face').all()
+    back = {int(ci): int(fi) for fi, ci in match.items()}
+    linked, worst = 0, 0.0
+    for e in new:
+        d = np.linalg.norm(C - np.array(e.centroid), axis=1)
+        k = int(np.argmin(d)) + 1
+        k = back.get(k, k)
+        worst = max(worst, float(d.min()))
+        if k in old:
+            e.parent_entity_id, e.match_kind = old[k].id, 'morph'
+            linked += 1
+    return {'parent_id': str(src.id), 'parent_version': src.version, 'writeback': True, 'linked': linked,
+            'n_faces': len(new), 'index_preserved': sum(1 for e in new if e.parent_entity_id is not None
+                                                        and old.get(e.entity_index) is not None
+                                                        and old[e.entity_index].id == e.parent_entity_id),
+            'max_centroid_mismatch_mm': worst}

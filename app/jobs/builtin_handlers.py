@@ -193,3 +193,25 @@ def twin_deviation(ctx, payload):
     from app.design.services.twin.service import measure_deviation
     return measure_deviation(payload['scan_id'], payload['graph_id'], payload.get('settings') or {},
                              progress=lambda p, m, force=False: ctx.progress(p, m, force=force))
+
+
+@handler('writeback.prepare', queue='solve')
+def writeback_prepare(ctx, payload):
+    """CAD write-back, step 1 (no OCC): nominal + deformed mesh of the run (mesh cache) → per-face displacement
+    fields → enqueue ``geometry.writeback`` (OCC worker). Returns the child job id."""
+    from flask import current_app
+    from app.extensions import db
+    from app.design.models.simulation import SimulationRun
+    from app.design.services import writeback as wb
+    from app.jobs.queue import enqueue
+    run = db.session.get(SimulationRun, payload['run_id'])
+    if run is None:
+        raise RuntimeError('Run not found')
+    ctx.progress(10, 'Reconstruyendo la malla nominal y la deformada', force=True)
+    info = wb.prepare(run, current_app.config['DATA_DIR'])
+    child = enqueue('geometry.writeback', {'run_id': str(run.id), 'geometry_id': run.solver_config['geometry_id'],
+                                           'fields': info['path'], 'what': info['what'],
+                                           'graph_id': payload.get('graph_id')},
+                    parent_job_id=ctx.job.id, commit=True)
+    ctx.progress(100, 'Campos listos; deformando el CAD en el worker de geometría', force=True)
+    return {**info, 'job_id': str(child.id)}

@@ -103,6 +103,19 @@ def glb(geometry_id):
     return resp
 
 
+@bp.route('/<uuid:geometry_id>/step', methods=['GET'])
+def step_file(geometry_id):
+    """The stored STEP of a version (also the deformed shape written back from a study: ``meta.writeback``)."""
+    g = db.session.get(Geometry, geometry_id)
+    if g is None:
+        return jsonify({'error': 'Geometry not found'}), 404
+    path = abs_path(g.file_uri)
+    if not path.exists():
+        return jsonify({'error': 'Archivo STEP no encontrado en el almacenamiento'}), 410
+    return send_file(path, mimetype='application/step', as_attachment=True,
+                     download_name=f'{g.name}-v{g.version}.step')
+
+
 @bp.route('/<uuid:geometry_id>/versions', methods=['GET'])
 def versions(geometry_id):
     g = db.session.get(Geometry, geometry_id)

@@ -521,6 +521,50 @@ def modflow_status():
     return jsonify(mf6.available())
 
 
+@bp.route('/<string:run_id>/cad-writeback', methods=['POST'])
+def cad_writeback(run_id):
+    """Send the run's deformed geometry (morph / as built / compensated) back to the CAD: 202 {job_id} of the chain
+    ``writeback.prepare`` (solve worker, mesh cache) → ``geometry.writeback`` (OCC worker) → new geometry version +
+    study version. Follow it with GET /cad-writeback/<job_id>."""
+    from app.design.models.simulation import SimulationRun
+    from app.design.services import writeback as wb
+    from app.geometry.models import Geometry
+    from app.jobs.queue import enqueue
+    run = db.session.get(SimulationRun, run_id)
+    if not run:
+        return jsonify({'error': 'Run not found'}), 404
+    try:
+        spec, what = wb.check(run)
+    except wb.WritebackError as e:
+        return jsonify({'error': str(e)}), 409 if 'caché' in str(e) else 422
+    geo = db.session.get(Geometry, spec['geometry_id'])
+    if geo is None or geo.status != 'ready' or not geo.brep_uri:
+        return jsonify({'error': 'La geometría del run no está lista (falta el BREP importado).'}), 409
+    job = enqueue('writeback.prepare', {'run_id': str(run.id), 'graph_id': str(run.graph_id)},
+                  simulation_run_id=run.id, commit=True)
+    return jsonify({'job_id': str(job.id), 'what': what, 'status': 'queued'}), 202
+
+
+@bp.route('/cad-writeback/<string:job_id>', methods=['GET'])
+def cad_writeback_status(job_id):
+    """State of a write-back chain: {stage prepare|cad, status, progress, message, error, result}."""
+    from app.jobs.models import Job
+    job = db.session.get(Job, job_id)
+    if job is None or job.kind != 'writeback.prepare':
+        return jsonify({'error': 'Job not found'}), 404
+    stage = 'prepare'
+    if job.status == 'done' and (job.result or {}).get('job_id'):
+        child = db.session.get(Job, job.result['job_id'])
+        if child is not None:
+            job, stage = child, 'cad'
+    status = job.status
+    if stage == 'prepare' and status == 'done':
+        status = 'running'
+    return jsonify({'stage': stage, 'status': status, 'progress': job.progress, 'message': job.message,
+                    'error': job.error, 'result': job.result if stage == 'cad' else None,
+                    'job_id': str(job.id)})
+
+
 @bp.route('/<string:run_id>/export', methods=['GET'])
 def export_deck(run_id):
     """Input deck of a run's study for another solver: ?format=inp (Abaqus / CalculiX) | bdf (Nastran SOL 101).

@@ -444,7 +444,7 @@ Results row «Morphing». **ROM** with geometric parameters: see FASE 5. Hito `p
 25 / 30 mm peak σvM −0.84 / −0.05 / −0.16 % vs a 2.5 mm reference (direct 6 mm mesh −2.9 / −0.5 / −1.5 %: the morph
 keeps the elements around the hole), volume 1e-6; geometric ROM (E, L, h) validation 1e-4, 0.9 ms. CAD part
 (árbol, 29K nodes, cylinder face ±0.5 mm): 2.5 s. Tests `tests/test_morph.py`. Not done: morphing in level-set
-topology, sliding of free curved faces (they deform with the RBF), CAD write-back of the morphed shape.
+topology, sliding of free curved faces (they deform with the RBF). CAD write-back of the morphed shape: below.
 
 **Extended morphing (FASE 11.5, `fem/morph.py`):** two more handle kinds and constraints, all **linear in the
 amounts** (ROM / exploration keep working: unit fields superpose).
@@ -488,8 +488,54 @@ amounts** (ROM / exploration keep working: unit fields superpose).
   between the upper blocks follows (z 20 → 22 mm) and carries p·A; remote force with an offset reference on a
   stretched beam = direct mesh −1.0e-5; geometric ROM with an FFD parameter + hole constraint: error u 5e-6. Server:
   graph beam with an FFD parameter + rigid-tip constraint through the queue = local, unknown constraint → 422.
-  Not done: CAD write-back, constraints in level-set topology, exact (non-linearised) feature preservation for large
-  rotations, curves detected from CAD edges.
+  Not done: constraints in level-set topology, exact (non-linearised) feature preservation for large rotations, curves
+  detected from CAD edges.
+
+**CAD write-back** (`app/geometry/occ_morph.py` (OCC), `app/geometry/morph_field.py` (numpy), `app/design/services/
+writeback.py`): the deformed shape of a run (morph, as built, compensation; purposes run | reproduce | compensation |
+explore_point) → a new **geometry version** (STEP, same topology) + a **study version** that uses it with the morph
+amounts at 0 and the `as_built_*` keys dropped. `POST /api/design/solver/<run>/cad-writeback` (422 not CAD / shell /
+frame / nothing deformed; 409 mesh not cached or geometry without BREP) → job `writeback.prepare` (queue solve: nominal
+mesh = spec without morph / as_built / compensation, deformed = `_build_mesh(spec)` or the compensation run's stored
+nodes; per CAD face F_<i> the nodes P and displacements D in mm → `DATA_DIR/writeback/<run>/fields.npz`) → child job
+`geometry.writeback` (queue geometry, OCC worker): `deform_checked` → STEP content-addressed under
+`geometry/files/` (written, not renamed: a Docker Desktop bind mount did not see a renamed file) → Geometry (parent =
+source, version + 1, `meta.writeback`; same sha in the lineage → reused), faces linked to the source by nearest centroid
+(`parent_entity_id`, `match_kind 'morph'` — the column is varchar(8)), study version. `GET /cad-writeback/<job>`
+follows the chain {stage prepare|cad, status, result {geometry_id, version, face_kinds, edge_kinds, deviation_max_mm,
+volume_mm3, study}}; `GET /api/geometry/<id>/step`. Run list rows carry `cad_writeback` (what) → Results button
+«Devolver al CAD» (`Results/WritebackTools.jsx`: STEP download, open the new version).
+- **Deformation in place** (`deform`): mesh face sets matched to OCC faces (field index first, else search; projection
+  + 2-D classifier in every period of a periodic surface, points the classifier rejects measured against the trimmed
+  face — a sphere-pole node projects to any u). Per face (`classify`, exact tolerance max(1e-6 diag, `EXACT_REL` 1e-3 ×
+  the face's max |d|): the morph's normals are ~4e-4 δ off the radial): `zero`, `rigid` (Kabsch), `offset` (rigid +
+  uniform normal δ of plane / cylinder / sphere / torus → radius ± δ, same (u, v); alternating fit iterated until δ
+  settles — 6 steps left 0.4979 for 0.5), `slide` (nodes still on the original plane, or on a refitted plane /
+  cylinder: surface rebuilt, pcurves re-projected with `ShapeFix_Edge.FixAddPCurve`; the new cylinder's seam is put
+  opposite the face's mid point and the frame keeps its handedness — a face straddling the seam got 0…2π pcurves:
+  unorientable), else `general` = B-spline of S(u, v) + d interpolated at the Greville points of the **source's own
+  spline space** (its knots + multiplicities, raised for degree 3, + uniform knots per span, doubled until the
+  midpoint error ≤ tol_fit = max(1e-5 dmax, 1e-7 diag), ≤ `GRID_MAX_POLES` 260): pcurves kept. A uniform C2 grid rang at
+  the C1 knots of fillet strips (1.4 % of d, 0.023 mm on Cuerpo). Full-period faces: no margin + `SetUPeriodic`. Fields
+  `FaceField` = cubic RBF with a PCA-rank linear tail (coplanar nodes made the full tail singular), greedy ≤ 1500
+  centres, **nodes shared with other faces always centres** (neighbours agree exactly at edges). Edges / vertices follow
+  the exact neighbour (zero > rigid > offset) or the mean field; new curves rigid / circle r + δ / line / B-spline on
+  the edge's parameter. Pcurves: recorded with their **range** (a degenerated edge has no 3-D range: ±2e100 after
+  `UpdateEdge`), removed, surface updated, re-added; `SameParameter`; `_close_gaps` (vertex / degenerated-edge
+  tolerance = 1.5 × the gap to curve and pcurve ends — vertices at the curve's own first / last parameter, `CumOri
+  False`); ShapeFix_Shape; `_fix_touching_wires` (holes tangent to the outline at a shared vertex: edge tolerances
+  ~5e-5 widen the tangency zone past the vertex → IntersectingWires; vertex tolerance ×2 until the face checks).
+  Invalid faces are redone once as general (`deform_checked`). `deviation` re-measures projection outliers against the
+  trimmed face (GeomAPI_ProjectPointOnSurf stopped at a wrong minimum on a B-spline: 0.026 vs 0.0013 mm). `volume`
+  uses adaptive integration (eps 1e-9: the default Gauss order moved a translated part by 4.5e-6).
+- Hito `python validate_cad_writeback.py --occ [--quick]` (in the geometry image) + `python validate_cad_writeback.py`
+  (app + host worker + OCC worker): plate 200 × 100 × 20 with Ø 30: rigid 7e-14 mm, hole + 3 mm offset cylinder volume
+  1e-14, stretch −1.1e-7, bump 7.8e-7; the 7 example parts bent by 1 % of their length (46–435 faces, kinds mostly
+  general / slide): valid, nodes on the new faces ≤ 0.9e-3 of |d| (the exact-shape snapping), volume ≤ 1.4e-6, 1–11 s;
+  server: sample plate Ø 20 → Ø 26 by a morph handle through the queue → offset cylinder R 13.000002, volume −1.7e-8,
+  nodes 1.6e-3 mm, v2 with 7/7 faces linked, STEP, study v2 (morph 0) run |u| +3e-4 / σvM +0.4 % vs the morphed mesh,
+  v2 run → 422. Tests `tests/test_writeback.py`, `WritebackTools.test.jsx`. Not done: topology changes (faces that
+  vanish / appear), the parametric CAD's feature history (B-rep / STEP only), shapes repeating one face instance.
 
 **Manufacturing digital twin (FASE 11.6, `app/design/services/twin/`):** scan of the real part → alignment → deviation
 → the study «as built» / compensated.
@@ -549,8 +595,8 @@ amounts** (ROM / exploration keep working: unit fields superpose).
   0.19), mirror from a scan 2.5 µm at every node; deterministic. Server: STL upload / dedupe / 422, deviation job
   +1.0000 mm, as-built version through the queue with `dev` in the pack, delete in use → 409, compensation run = local
   + STL, relax 3 → 422. Not done: a 3-D viewer of the raw aligned cloud (the map is the `dev` field of the as-built
-  run), feature-based alignment (cylinder / plane fits), CAD write-back of the compensated shape, compensation from a
-  process model other than the study's own loads (AM thermal / residual stress).
+  run), feature-based alignment (cylinder / plane fits), compensation from a process model other than the study's own
+  loads (AM thermal / residual stress). As built / compensated shapes go back to the CAD: «CAD write-back» above.
 
 **Export to other solvers (`fem/export_deck.py`):** `GET /api/design/solver/<run_id>/export?format=inp|bdf` → Abaqus /
 CalculiX deck or Nastran SOL 101 bulk data of a linear static isotropic structural run (other physics / materials /
