@@ -1354,7 +1354,7 @@ sobre la misma malla (η 1e-3 del rango). Pendiente: dilución de campo cercano 
   GWT / MT3D-USGS. Plantilla de entrada generada desde el grafo, job en la cola (worker Docker), lectura de
   resultados a campos del visor, entrada en `solver_catalog`. Sirven para contrastar el módulo propio en los hitos.
 
-**Estado (2026-11-27): MODFLOW 6 (flujo y transporte GWT), OpenFOAM (transporte), TELEMAC-2D + WAQTEL, TELEMAC-3D y D-Flow FM (Delft3D FM) hechos** (el resto pendiente: interFoam, D-Water Quality). `app/design/services/mf6/`: Resultados → «Contrastar con
+**Estado (2026-11-30): MODFLOW 6 (flujo y transporte GWT), OpenFOAM (transporte y flujo laminar), TELEMAC-2D + WAQTEL, TELEMAC-3D y D-Flow FM (Delft3D FM) hechos** (el resto pendiente: interFoam, D-Water Quality). `app/design/services/mf6/`: Resultados → «Contrastar con
 MODFLOW 6» (o `POST /api/design/solver/<run>/modflow`) vuelve a resolver un run de flujo subterráneo (10.6) en el worker
 (job `mf6.solve`; mf6 local, `MF6_COMMAND` o la imagen Docker `caeviewer-mf6`; la imagen de los workers trae `modflow6`
 de conda-forge). Rejilla DIS sobre la caja del estudio (las líneas de la malla estructurada), cargas impuestas y goteo
@@ -1377,6 +1377,19 @@ vs la exponencial: OpenFOAM orden 1.8, kernel ↔ OpenFOAM 5.3e-4 → 1.6e-4; fu
 1e-12 en ambos; Ogata–Banks kernel ↔ OpenFOAM 2.1e-3 → 1.2e-3; pulso con decaimiento masa e^(−λT) +1.7e-5 en ambos;
 por la cola canal con trazador 2.0e-3 del rango. Solo velocidad uniforme (la de un run no es solenoidal en celdas),
 sin intercambio / reacciones entre especies / medio poroso / históricos.
+**OpenFOAM, flujo laminar** (`foam/flow.py`): el mismo botón sobre un run de Navier–Stokes del kernel (estacionario o
+transitorio) → `simpleFoam` (SIMPLEC, residuo 1e-9) / `pimpleFoam` (BDF2 o Euler, hasta 50 correcciones externas con
+control de residuo: con 2 el arranque salía un 20 % tarde). Malla: los 8 sub-tetraedros de cada T10 → `polyDualMesh`
+= una celda poliédrica por nodo del kernel (sobre los sub-tetraedros el FV era de primer orden: caudal +9.5 %); caras
+con velocidad, deslizamiento, presión impuesta o libre, perfiles nodales escritos en las caras duales; convección
+`linearUpwind` (la central divergía con Re de celda ~8 en el canal del servidor: FPE); campos de la celda pasados a
+los nodos por mínimos cuadrados (exacto para campos lineales); contraste de velocidad / presión (offset quitado si el
+dominio es cerrado) en los centroides, también sin las celdas de contorno, caudales y fuerzas por cara y por instante.
+Hito `validate_foam_flow.py`: Poiseuille kernel exacto, caudal OpenFOAM +2.61 / +0.72 / +0.07 % (orden ≥ 1.9);
+cavidad Re 100 n 16 kernel ≤ 0.21 % / OpenFOAM ≤ 0.50 % vs la referencia 1024²; cilindro Schäfer–Turek 2D-1 c_D
+kernel 5.5796 (+0.00 %) / OpenFOAM 5.5168 (−1.12 %); arranque desde el reposo vs la serie kernel ≤ 0.19 %, OpenFOAM
+3.2 % → 1.2 % al refinar; por la cola canal de agua 4 × 2 × 1 mm caudal −0.14 % vs teoría, |Δv| RMS 2.3e-2. Sin
+turbulencia, gravedad / fuerzas de volumen, campo inicial ni Stokes.
 **TELEMAC-2D + WAQTEL** (`app/design/services/telemac/`): Resultados → «Contrastar con TELEMAC-2D»
 (`POST /api/design/solver/<run>/telemac`, job `telemac.solve`) vuelve a resolver un run de aguas someras 2D (10.3/10.4)
 con TELEMAC-2D v9.1 (imagen Docker `caeviewer-telemac` o `TELEMAC_COMMAND`) sobre los mismos nodos y triángulos del
@@ -1432,7 +1445,7 @@ de ahí Δt máx. 60 s por defecto. Hito `validate_dflowfm.py`: lago en reposo e
 salinidad 7.6e-2, volumen ganado 6.671e5 / 6.667e5 m³; penacho a 10 km −0.16 % / −3.3 % vs K0 (D-Flow FM converge más
 despacio: −8.6 % con 400 m); por la cola bahía con marea, salinidad, E. coli y viento: η 5.5e-3 del rango, volumen final
 −5.4e-5, masa de E. coli −6.1e-4. Sin series de viento / vertidos ni capas σ (Kmx).
-Pendiente: D-Flow FM en capas σ (Kmx) y D-Water Quality, OpenFOAM interFoam / velocidad de un run de fluido, MODFLOW con DISV / DISU
+Pendiente: D-Flow FM en capas σ (Kmx) y D-Water Quality, OpenFOAM interFoam / RANS / velocidad de un run de fluido en el transporte, MODFLOW con DISV / DISU
 para dominios no prismáticos, acuíferos libres, condiciones variables en el tiempo, reacciones entre especies en GWT.
 
 ### 10.9 Orden de implementación

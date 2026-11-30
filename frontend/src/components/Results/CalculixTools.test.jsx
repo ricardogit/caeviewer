@@ -169,6 +169,36 @@ describe('CalculiX contrast (FASE 11.11)', () => {
     expect(screen.queryByTestId('ccx-btn')).toBeNull();
   });
 
+  it('OpenFOAM flow: only laminar Navier–Stokes runs get the button; velocity / pressure / flow / force rows', async () => {
+    expect(solversFor({ physics: ['fluid'], flow_model: 'navier_stokes' })).toEqual(['openfoam_flow']);
+    expect(solversFor({ physics: ['fluid'], flow_model: 'stokes' })).toEqual([]);
+    expect(solversFor({ physics: ['fluid'], flow_model: 'rans' })).toEqual([]);
+    const rows = foamRows({ openfoam: { version: '2406', solver: 'simpleFoam', wall_s: 21.4, cells: 61440,
+      scheme: 'steadyState', steady_iterations: 412, steady_converged: true },
+    contrast: { kind: 'flow', max_abs_dv_m_s: 1e-4, rel_dv: 0.004, max_v_kernel_m_s: 0.3, max_v_foam_m_s: 0.2995,
+      rel_rms_dv: 0.001, max_abs_dp_pa: 0.02, rel_dp: 0.003, p_range_kernel_pa: 6.6, rel_rms_dp: 8e-4, enclosed: false,
+      flows: [{ face_set: 'outlet', label: 'salida', q_kernel_m3_s: 2.4e-3, q_foam_m3_s: 2.4e-3, rel_dq: 1e-5 }],
+      forces: [{ face_set: 'cylinder', label: 'cilindro', force_kernel_N: [0.1, 0.003, 0],
+        force_foam_N: [0.1005, 0.003, 0], rel_df: 0.005 }] } });
+    expect(rows[0][1]).toContain('simpleFoam');
+    expect(rows.map((r) => r[0])).toEqual(['Solver externo', 'Convergencia SIMPLE', 'Contraste de velocidad',
+      'Contraste de presión', 'Caudal salida', 'Fuerza cilindro']);
+    expect(rows[2][1]).toContain('0.400 % de |v| máx');
+    expect(rows[5][1]).toContain('|ΔF| 0.500 %');
+    const open = vi.fn();
+    const setAgainst = vi.fn();
+    useResultsStore.setState({ open, setAgainst, listRuns: vi.fn() });
+    axios.post.mockResolvedValue({ data: { run_id: 'ff1' } });
+    axios.get.mockResolvedValue({ data: { status: 'done' } });
+    render(<CalculixButton run={{ run_id: 'n1', status: 'done', purpose: 'run', physics: ['fluid'],
+      flow_model: 'navier_stokes' }} />);
+    expect(screen.getByTestId('ccx-btn').textContent).toBe('Contrastar con OpenFOAM');
+    fireEvent.click(screen.getByTestId('ccx-btn'));
+    await waitFor(() => expect(open).toHaveBeenCalledWith('ff1'));
+    expect(axios.post).toHaveBeenCalledWith('/api/design/solver/n1/openfoam');
+    expect(setAgainst).not.toHaveBeenCalled();
+  });
+
   it('MODFLOW 6 GWT: aquifer transport runs launch /modflow, rows per species and inlet', async () => {
     expect(solverFor({ physics: ['transport'], porous_transport: true })).toBe('gwt');
     expect(solverFor({ physics: ['transport'], porous_transport: false })).toBe('openfoam');

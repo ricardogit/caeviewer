@@ -919,6 +919,11 @@ class FEMKernel:
             'result_hash': array_hash(np.concatenate([v.ravel(), p])),
         }
         s['fluid']['model'] = 'navier_stokes' if fm.inertia else 'stokes'
+        if not turb and not time_spec:                # force of the fluid on each wall / inlet face set (−reaction)
+            from app.design.services.fem.ns_transient import force_sets
+            s['fluid']['forces'] = [{'label': lab, 'face_set': fs, 'force_N': [float(-R[3 * nd + c].sum())
+                                                                               for c in range(3)]}
+                                    for lab, fs, nd in force_sets(mesh, all_bcs)]
         warnings = []
         extra = {}
         if turb:

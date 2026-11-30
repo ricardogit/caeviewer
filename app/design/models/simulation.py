@@ -56,6 +56,13 @@ class SimulationRun(BaseModel):
     parent = db.relationship('SimulationRun', remote_side='SimulationRun.id',
                              backref='children')
 
+    def _flow_model(self):
+        """Newtonian-fluid runs: stokes | navier_stokes | rans (the OpenFOAM contrast is laminar Navier–Stokes)."""
+        m = (self.solver_config or {}).get('material') or {}
+        if m.get('type') != 'newtonian_fluid':
+            return None
+        return 'rans' if m.get('turbulence') else 'navier_stokes' if m.get('inertia') else 'stokes'
+
     def _porous_transport(self) -> bool:
         mat = (self.solver_config or {}).get('material') or {}
         return mat.get('type') == 'scalar_transport' and bool(mat.get('porous'))
@@ -81,6 +88,7 @@ class SimulationRun(BaseModel):
             'porous_transport': self._porous_transport(),
             'sw_layers': int(((self.solver_config or {}).get('material') or {}).get('layers') or 1),
             'material_type': ((self.solver_config or {}).get('material') or {}).get('type'),
+            'flow_model': self._flow_model(),
             'cad_writeback': self._writeback_kind(),
             'created_at': self.created_at.isoformat() if self.created_at else None,
             'wall_time_s': self.wall_time,

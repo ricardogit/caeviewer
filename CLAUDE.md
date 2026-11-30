@@ -1280,8 +1280,43 @@ positive pushes inward), `gravity` (uses material rho). Solid elements have tran
   (analytic 0.8679); Gaussian pulse with decay m(T)/m(0) vs e^(−λT) +1.7e-5 in both; refusals; server: channel tracer
   (uniform v, decay, BDF2, probes) through the queue 806 cells 14 s, |Δc| 2.0e-3 / RMS 6.2e-4 of the range, mass
   −1.8e-5, MODFLOW on a transport run and OpenFOAM on a structural run → 422. Tests `tests/test_foam.py`,
-  `CalculixTools.test.jsx`. Not done: velocity from a fluid run (needs a conservative face flux), interFoam / pimpleFoam
-  flow contrast, exchange / reactions / porous transport.
+  `CalculixTools.test.jsx`. Not done: velocity from a fluid run (needs a conservative face flux), interFoam, exchange /
+  reactions / porous transport.
+- **OpenFOAM laminar flow contrast** (FASE 10.8, `foam/flow.py`, DB-free except `kernel_flow`): the same `POST
+  /<run>/openfoam` on a done **Navier–Stokes** run (`service.check` / `solve` dispatch on `flow.is_flow`; Stokes, RANS,
+  gravity / body forces, `initial_velocity`, BCs on references, node BCs with history, CN / theta, > `MAX_STEPS` →
+  422). `build`: the 8 sub-tets of each T10 as polyMesh; face BCs → patches `velocity` (fixedValue, `history` →
+  uniformFixedValue table), `slip` (normal component fixed to 0 on a face with |n·e_i| > 1 − `NORMAL_TOL`, else
+  CaseError), `pressure` (load P → p fixedValue P/ρ, U zeroGradient), `free` (p 0, U zeroGradient), walls;
+  node-set velocities → `nodal` patches (sub-triangles kept). `run`: `DUAL_COMMAND` = **`polyDualMesh 80`** (one
+  polyhedral cell per kernel node; on the sub-tets the FV was first order: Poiseuille Q +9.5 %) + writeCellCentres /
+  Volumes (0/C, V removed before the solve), nodal profiles written on the dual boundary faces (`read_dual_boundary`,
+  `nodal_patch_values`: nearest kernel sub-triangle, clipped barycentric), then `simpleFoam` (SIMPLEC consistent, U
+  relax 0.9, residualControl 1e-9, ≤ `STEADY_MAX_ITER` 4000; enclosed → pRefCell) or `pimpleFoam` (backward | Euler,
+  Δt of the kernel, written at its output steps, `TRANSIENT_OUTER` 50 outer correctors with
+  `outerCorrectorResidualControl` 1e-7: with 2 the start-up lagged 20 %). Convection **`bounded Gauss linearUpwind
+  grad(U)`** (transient unbounded): central `Gauss linear` diverged (simpleFoam FPE) at cell Re ~8 on the server's
+  4 × 2 × 1 mm water channel, U relaxation 0.7 too. Forces per velocity patch (`forces`, rhoInf = ρ). `run_case` runs
+  `a && b` commands part by part when not through Docker (and turns OSError into FoamError). Contrast
+  (`build_result`, `_contrast_state`): kernel P2 / P1 fields at the dual cell centroids (`post.compare.locate`), rel
+  max / RMS |Δv| (of the kernel max), Δp (of its range; offset removed when enclosed), `rel_dv_interior` /
+  `rel_dp_interior` without boundary cells (the FV boundary rows next to a pressure inlet dominate the max), flow rates
+  per BC face (`rel_dq`), wall forces (`rel_df`; kernel steady `fluid.forces` per face-set BC, added to the summary),
+  series paired **by time** (the kernel series starts at t = 0: index pairing gave 0.88) → `max_rel_dv_series`,
+  `n_series_compared`. Fields on the kernel nodes by `to_nodes_from_cells` (k = 12 nearest centroids, linear LSQ:
+  dual cells are not numbered by node) vmag / vx / vy / vz / p (series in transient) + `dv`, `dp`; summary `openfoam`
+  {application, mesh 'polyDualMesh', cells (= nodes), sub_tets, steady_iterations, steady_converged, dt, wall_s,
+  dual_wall_s}. Run list `flow_model` → UI `solversFor` 'openfoam_flow' (Navier–Stokes runs only). Hito `python
+  validate_foam_flow.py [--no-server] [--server-only] [--quick]` (~6 min local + 46 s server): Poiseuille 11 × 5 /
+  21 × 9 / 41 × 17 kernel exact (1e-12), OpenFOAM Q +2.61 / +0.72 / +0.07 % (order 1.9, 3.3), wall force −0.17 % on the
+  finest; cavity Re 100 n 16 vs the 1024² reference kernel ≤ 0.21 %, OpenFOAM −0.32 / −0.49 / −0.50 % (Ghia is 1.4–3.4
+  % off), field |Δv| RMS 1.3 % of the lid; Schäfer–Turek 2D-1 (15.8K nodes) c_D kernel 5.5796 (+0.00 %) / OpenFOAM
+  5.5168 (−1.12 %), c_L kernel 0.0122 vs 0.0106, OpenFOAM c_L 0.060 informative (0.5° turn of a force 2 % lift);
+  start-up from rest (BDF2 both, 40 steps) vs the series kernel ≤ 0.19 %, OpenFOAM 3.23 % → 1.15 % (21 × 9 → 41 × 17),
+  |Δv| per output 3.2e-2 / 2.2e-2; refusals. Server: water channel through the queue 4792 cells, 1959 SIMPLE it., 30 s,
+  Q −0.14 % vs dp·W·H³/(12μL), |Δv| RMS 2.3e-2, fields in the pack, parent link, re-contrast / Stokes run → 422. Tests
+  `tests/test_foam_flow.py`, `CalculixTools.test.jsx`. Not done: RANS contrast, gravity / body forces, initial
+  fields, interFoam.
 - **TELEMAC-2D contrast** (FASE 10.8, `app/design/services/telemac/`): `POST /api/design/solver/<run>/telemac`
   [{settings: {dt | courant}}] on a done **2-D** shallow-water run (`domain_2d`; σ layers → 422, the list's `sw_layers`
   hides the button) → SimulationRun `purpose='telemac'` + job `telemac.solve` (queue solve), `_external_contrast` (422

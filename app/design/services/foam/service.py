@@ -24,14 +24,14 @@ import time
 
 import numpy as np
 
-from . import case as fc
+from . import case as fc, flow
 
 FOAM_ADAPTER_VERSION = 1
 DEFAULT_IMAGE = 'opencfd/openfoam-default:2406'
 DEFAULT_TIMEOUT_S = 3600
 # coded fvOptions (decay) are refused as root: copy the case to an unprivileged user's home, run there, copy back
 DOCKER_SCRIPT = ('id foam >/dev/null 2>&1 || useradd -m foam; rm -rf /home/foam/case; cp -r /case /home/foam/case; '
-                 'chown -R foam /home/foam/case; su - foam -c "cd ~/case && scalarTransportFoam" 2>&1; rc=$?; '
+                 'chown -R foam /home/foam/case; su - foam -c "cd ~/case && {app}" 2>&1; rc=$?; '
                  'cp -r /home/foam/case/. /case/; exit $rc')
 SOURCE_EXCLUSION = 3.0       # mean edge lengths around a point source left out of the field contrast
 
@@ -51,16 +51,22 @@ def _cfg(key, default=None):
     return os.environ.get(key, default)
 
 
-def command(case_dir: str) -> list:
+def command(case_dir: str, app: str = 'scalarTransportFoam') -> list:
+    """``FOAM_COMMAND`` (run in the case directory; the token scalarTransportFoam, if present, is replaced by the
+    application) → the application on PATH → Docker."""
+    parts = app.split()
     explicit = _cfg('FOAM_COMMAND')
     if explicit:
-        return str(explicit).split()
-    exe = shutil.which('scalarTransportFoam')
+        out = []
+        for tok in str(explicit).split():
+            out += parts if tok == 'scalarTransportFoam' else [tok]
+        return out
+    exe = shutil.which(parts[0])
     if exe:
-        return [exe, '-case', case_dir]
+        return [exe, *parts[1:], '-case', case_dir]
     if shutil.which('docker'):
         return ['docker', 'run', '--rm', '-v', f'{os.path.abspath(case_dir)}:/case',
-                _cfg('FOAM_DOCKER_IMAGE', DEFAULT_IMAGE), 'bash', '-c', DOCKER_SCRIPT]
+                _cfg('FOAM_DOCKER_IMAGE', DEFAULT_IMAGE), 'bash', '-c', DOCKER_SCRIPT.format(app=app)]
     raise FoamError('OpenFOAM no está disponible en este worker: instala OpenFOAM (scalarTransportFoam en el PATH), '
                     'define FOAM_COMMAND o usa la imagen Docker opencfd/openfoam-default:2406.')
 
@@ -82,32 +88,40 @@ def available() -> dict:
 
 
 def check(spec: dict) -> None:
+    """Transport studies → scalarTransportFoam; Newtonian-fluid studies → simpleFoam / pimpleFoam (``flow``)."""
     try:
-        fc.check(spec)
+        (flow.check if flow.is_flow(spec) else fc.check)(spec)
     except fc.CaseError as e:
         raise FoamError(str(e)) from None
 
 
-def run_case(case_dir: str, timeout: float | None = None) -> dict:
-    cmd = command(case_dir)
+def run_case(case_dir: str, timeout: float | None = None, app: str = 'scalarTransportFoam') -> dict:
+    """Runs ``app`` (an OpenFOAM application with arguments; ``a && b`` = one after the other: one container under
+    Docker, separate processes otherwise) in the case."""
+    cmd = command(case_dir, app)
+    if '&&' in app and cmd[0] != 'docker':
+        infos = [run_case(case_dir, timeout, a.strip()) for a in app.split('&&')]
+        return {**infos[-1], 'wall_s': sum(i['wall_s'] for i in infos)}
     t0 = time.perf_counter()
     try:
         r = subprocess.run(cmd, cwd=case_dir, capture_output=True, text=True,
                            timeout=float(timeout or _cfg('FOAM_TIMEOUT_S', DEFAULT_TIMEOUT_S)))
     except subprocess.TimeoutExpired:
         raise FoamError('OpenFOAM superó el tiempo máximo.') from None
+    except OSError as e:
+        raise FoamError(f'No se pudo lanzar {cmd[0]!r} ({e}); PATH sin docker / OpenFOAM en este proceso.') from None
     wall = time.perf_counter() - t0
     out = (r.stdout or '') + (r.stderr or '')
     if r.returncode != 0 or 'FOAM FATAL' in out or not re.search(r'^End\s*$', out, re.M):
         i = out.find('FOAM FATAL')
         msg = ' '.join(out[i:i + 600].split()) if i >= 0 else out[-400:]
-        raise FoamError(f'scalarTransportFoam terminó con código {r.returncode}: {msg}')
+        raise FoamError(f'{app} terminó con código {r.returncode}: {msg}')
     m = re.search(r'OPENFOAM=(\d+)', out) or re.search(r'openfoam-?(\d{4})', out)
     c = re.search(r'SIMPLE solution converged in (\d+) iterations', out)
     nonorth_its = [int(x) for x in re.findall(r'No Iterations (\d+)', out)]
     return {'wall_s': wall, 'command': cmd[0], 'version': m.group(1) if m else None,
             'steady_iterations': int(c.group(1)) if c else None, 'steady_converged': bool(c),
-            'linear_iterations': int(sum(nonorth_its))}
+            'linear_iterations': int(sum(nonorth_its)), 'log': out}
 
 
 def run_all(model: dict, work: str) -> tuple[list, dict]:
@@ -266,6 +280,32 @@ def build_result(mesh, model: dict, foam: list, kernel: tuple | None, spec: dict
             'solve_info': {'method': 'openfoam', 'converged': True, 'final_residual': None}}
 
 
+def _solve_flow(mesh, spec: dict, parent, emit) -> dict:
+    from flask import current_app
+    from app.design.services.post.data import run_path
+    emit(20, 'escribiendo el caso OpenFOAM (sub-tetraedros → malla dual, una celda por nodo)')
+    try:
+        model = flow.build(mesh, spec)
+    except fc.CaseError as e:
+        raise FoamError(str(e)) from None
+    work = tempfile.mkdtemp(prefix='foamflow_')
+    try:
+        emit(35, f'{model["application"]} en marcha ({len(model["pm"]["volumes"]):,} celdas)')
+        try:
+            out = flow.run(model, work, run_case)
+        except fc.CaseError as e:
+            raise FoamError(str(e)) from None
+    finally:
+        if not current_app.config.get('FOAM_KEEP_WORKDIR'):
+            shutil.rmtree(work, ignore_errors=True)
+    emit(85, 'pasando los campos a la malla')
+    try:
+        kf = flow.kernel_flow(run_path(parent))
+    except Exception:                                          # noqa: BLE001
+        kf = None
+    return flow.build_result(mesh, model, out, kf, FOAM_ADAPTER_VERSION)
+
+
 def run_hash(parent_hash: str) -> str:
     return hashlib.sha256(f'{parent_hash}:openfoam:{FOAM_ADAPTER_VERSION}'.encode()).hexdigest()
 
@@ -293,6 +333,13 @@ def solve(run_id: str, progress=None) -> dict:
         mesh, _ = kernel._build_mesh(spec)
         if parent.mesh_hash and mesh_hash(mesh.nodes, mesh.elements) != parent.mesh_hash:
             raise FoamError('La malla reconstruida no coincide con la del run del kernel: vuelve a simular el estudio.')
+        if flow.is_flow(spec):
+            result = _solve_flow(mesh, spec, parent, emit)
+            result['summary']['contrast_of'] = str(parent.id)
+            kernel._save_results(run_id, result, current_app)
+            kernel._update_run(run_id, 'done', result)
+            emit(100, 'hecho')
+            return {'run_id': run_id, 'contrast': result['summary'].get('contrast')}
         emit(20, 'escribiendo los casos OpenFOAM')
         try:
             model = fc.build(mesh, spec)

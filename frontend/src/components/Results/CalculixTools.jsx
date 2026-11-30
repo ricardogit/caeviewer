@@ -113,6 +113,26 @@ export function foamRows(s) {
   const rows = [['Solver externo', `OpenFOAM ${o.version || ''} ${o.solver} · ${f(o.wall_s)} s · ${o.cells} celdas · `
     + `${o.scheme}${o.dt ? ` Δt ${f(o.dt)} s` : ''}${its.length ? ` · ${its.join(' / ')} iteraciones` : ''}`]];
   if (s.contrast?.kind === 'transport') rows.push(...transportContrastRows(s.contrast, 'c_foam', 'OpenFOAM'));
+  if (s.contrast?.kind === 'flow') rows.push(...flowContrastRows(s.contrast, o));
+  return rows;
+}
+
+function flowContrastRows(k, o) {
+  const pct = (x) => `${f(x * 100)} %`;
+  const rows = [];
+  if (o.steady_iterations != null) {
+    rows.push(['Convergencia SIMPLE', `${o.steady_iterations} iteraciones${o.steady_converged ? '' : ' (sin alcanzar el residuo)'}`]);
+  }
+  rows.push(['Contraste de velocidad', `|Δv| máx ${f(k.max_abs_dv_m_s)} m/s = ${pct(k.rel_dv)} de |v| máx `
+    + `${f(k.max_v_kernel_m_s)} (kernel) / ${f(k.max_v_foam_m_s)} m/s (OpenFOAM) · RMS ${pct(k.rel_rms_dv)}`
+    + (k.max_rel_dv_series != null ? ` · peor instante ${pct(k.max_rel_dv_series)}` : '')]);
+  rows.push(['Contraste de presión', `|Δp| máx ${f(k.max_abs_dp_pa)} Pa = ${pct(k.rel_dp)} del rango `
+    + `${f(k.p_range_kernel_pa)} Pa · RMS ${pct(k.rel_rms_dp)}${k.enclosed ? ' · dominio cerrado: p salvo una constante' : ''}`]);
+  (k.flows || []).forEach((r) => rows.push([`Caudal ${r.label || r.face_set}`, `${f(r.q_kernel_m3_s * 1e3, 5)} (kernel) / `
+    + `${f(r.q_foam_m3_s * 1e3, 5)} L/s (OpenFOAM) · ${pct(r.rel_dq)} del caudal mayor`]));
+  (k.forces || []).forEach((r) => rows.push([`Fuerza ${r.label || r.face_set}`, `(${r.force_kernel_N.map((x) => f(x, 4)).join(', ')}) `
+    + `(kernel) / (${r.force_foam_N.map((x) => f(x, 4)).join(', ')}) N (OpenFOAM) · |ΔF| ${pct(r.rel_df)}`]));
+  if (k.forces_note) rows.push(['Fuerzas', k.forces_note]);
   return rows;
 }
 
@@ -186,6 +206,7 @@ const SOLVERS = {
   gwt: { path: 'modflow', label: 'MODFLOW 6 GWT', tip: 'Resuelve el mismo acuífero (flujo del run de Darcy) y el transporte con MODFLOW 6 GWT y compara las concentraciones' },
   telemac: { path: 'telemac', label: 'TELEMAC-2D', tip: 'Resuelve el mismo dominio 2D con TELEMAC-2D (elementos finitos sobre los mismos nodos; decaimiento con WAQTEL) y compara niveles, velocidades y concentraciones' },
   telemac3d: { path: 'telemac', label: 'TELEMAC-3D', tip: 'Resuelve el mismo dominio con TELEMAC-3D (prismas sobre los mismos nodos, un plano σ por interfaz de capa) y compara niveles, velocidades por capa, temperatura, salinidad y estratificación' },
+  openfoam_flow: { path: 'openfoam', label: 'OpenFOAM', tip: 'Resuelve el mismo flujo laminar con OpenFOAM (simpleFoam / pimpleFoam, volúmenes finitos en la malla dual: una celda poliédrica por nodo) y compara velocidad, presión, caudales y fuerzas' },
   openfoam: { path: 'openfoam', label: 'OpenFOAM', tip: 'Resuelve el mismo transporte con OpenFOAM scalarTransportFoam (volúmenes finitos sobre los tetraedros del estudio) y compara las concentraciones' },
   dflowfm: { path: 'dflowfm', label: 'D-Flow FM', tip: 'Resuelve los mismos triángulos con D-Flow FM (Delft3D FM: volúmenes finitos escalonados, θ semi-implícito) y compara niveles, velocidades y concentraciones' },
 };
@@ -197,6 +218,7 @@ export function solversFor(run) {
   if (ph.includes('darcy')) return ['modflow'];
   if (ph.includes('shallow_water')) return run.sw_layers > 1 ? ['telemac3d'] : ['telemac', 'dflowfm'];
   if (ph.includes('transport')) return [run.porous_transport ? 'gwt' : 'openfoam'];
+  if (ph.includes('fluid')) return run.flow_model === 'navier_stokes' ? ['openfoam_flow'] : [];
   if (ph.includes('thermal')) return ph.every((p) => ['structural', 'thermal'].includes(p)) ? ['calculix'] : [];
   if (CCX_ONLY_MATERIALS.includes(run.material_type)) return ['calculix'];
   if (!ph.length || ph.every((p) => p === 'structural')) return ['calculix', 'code_aster'];
