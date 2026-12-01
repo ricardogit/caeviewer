@@ -228,6 +228,7 @@ export default function ShallowWaterFields({ props, setProp }) {
         control={<Switch size="small" checked={props.coriolis !== false} onChange={(e) => setProp('coriolis', e.target.checked)} />}
         label="Coriolis (latitud del dominio)" />
       <Stratified3DFields props={props} setProp={setProp} />
+      <DispersionFields props={props} setProp={setProp} />
       <Box sx={{ display: 'flex', gap: 0.5, alignItems: 'center' }}>
         {num(props, setProp, 't_end', 'Duración', 24)}
         {sel(props, setProp, 'time_unit', [['h', 'h'], ['d', 'd'], ['min', 'min'], ['s', 's']], 'h', 'unidad de tiempo')}
@@ -274,6 +275,33 @@ export default function ShallowWaterFields({ props, setProp }) {
         </Button>
       </Box>
     </Box>
+  );
+}
+
+/** MATERIAL (2-D only): Elder shear dispersion D_L = kL·H·u*, D_T = kT·H·u* along / across the local current. */
+export function DispersionFields({ props, setProp }) {
+  if (props.vertical_layers > 1) return null;
+  const elder = props.dispersion_model === 'elder';
+  return (
+    <>
+      <Box sx={{ display: 'flex', gap: 0.5, alignItems: 'center' }}>
+        <Typography variant="caption" sx={{ color: '#888', flex: 1 }}>Dispersión de las sustancias</Typography>
+        {sel(props, setProp, 'dispersion_model', [['constant', 'D constante'], ['elder', 'Elder (cizalla)']], 'constant',
+          'modelo de dispersión', { color: '#fff', flex: 2 })}
+      </Box>
+      {elder && (
+        <>
+          <Box sx={{ display: 'flex', gap: 0.5 }}>
+            {num(props, setProp, 'elder_kL', 'kL (longitudinal)', 5.93)}
+            {num(props, setProp, 'elder_kT', 'kT (transversal)', 0.6)}
+          </Box>
+          <Typography variant="caption" sx={{ color: '#777' }}>
+            D_L = kL·H·u*, D_T = kT·H·u* según la corriente local (u* de Manning), sumadas a la D de cada sustancia.
+            Elder 5.93; en ríos y estuarios la longitudinal suele ser mucho mayor (Fischer).
+          </Typography>
+        </>
+      )}
+    </>
   );
 }
 
@@ -383,11 +411,55 @@ export function OutfallLoadFields({ props, setProp }) {
       </Box>
       {num(props, setProp, 't_off', 'Duración del vertido [h] (vacío = continuo)', '', {})}
       <ConcentrationInputs props={props} setProp={setProp} title="Concentración del efluente" />
-      <OutfallRelease props={props} setProp={setProp} />
+      <NearFieldFields props={props} setProp={setProp} />
+      {!props.near_field && <OutfallRelease props={props} setProp={setProp} />}
       <Typography variant="caption" sx={{ color: '#777' }}>
-        Emisario, colector o derrame puntual: aporta Q de agua y Q·c de cada sustancia a la celda que contiene el punto.
+        Emisario, colector o derrame puntual: aporta Q de agua y Q·c de cada sustancia a la celda que contiene el punto
+        (con campo cercano: a las celdas — y capas — donde termina el chorro).
       </Typography>
     </Box>
+  );
+}
+
+/** Outfall: near-field buoyant jet (initial dilution, trap level) re-evaluated in the current ambient. */
+export function NearFieldFields({ props, setProp }) {
+  const m3 = useSW3D();
+  const on = !!props.near_field;
+  return (
+    <>
+      <FormControlLabel sx={{ color: '#ccc' }}
+        control={<Switch size="small" checked={on} onChange={(e) => setProp('near_field', e.target.checked)}
+          inputProps={{ 'aria-label': 'campo cercano' }} />}
+        label="Campo cercano (dilución inicial del chorro)" />
+      {on && (
+        <>
+          <Box sx={{ display: 'flex', gap: 0.5 }}>
+            {num(props, setProp, 'port_diameter_mm', 'Ø boquilla [mm]', '')}
+            {num(props, setProp, 'port_height_m', 'Altura s/ fondo [m]', 0)}
+          </Box>
+          <Box sx={{ display: 'flex', gap: 0.5 }}>
+            {num(props, setProp, 'port_angle_deg', 'Ángulo s/ horizontal [°]', 90)}
+            {num(props, setProp, 'port_azimuth_deg', 'Rumbo [° desde N]', 0)}
+          </Box>
+          <Box sx={{ display: 'flex', gap: 0.5 }}>
+            {num(props, setProp, 'temperature', 'T efluente [°C]', '')}
+            {num(props, setProp, 'salinity', 'S efluente [psu]', 0)}
+          </Box>
+          {!m3 && (
+            <Box sx={{ display: 'flex', gap: 0.5 }}>
+              {num(props, setProp, 'ambient_T', 'T ambiente [°C]', 15)}
+              {num(props, setProp, 'ambient_S', 'S ambiente [psu]', 35)}
+            </Box>
+          )}
+          {num(props, setProp, 'nf_update_min', 'Recalcular cada [min]', 10, {})}
+          <Typography variant="caption" sx={{ color: '#777' }}>
+            Chorro boyante redondo (integral, top-hat) en la corriente {m3 ? 'y los perfiles de T, S de la columna' : 'local'}:
+            dilución hasta que toca la superficie o queda atrapado; la fuente pasa a las celdas
+            {m3 ? ' y capas' : ''} del final del chorro. T efluente vacía = la del ambiente.
+          </Typography>
+        </>
+      )}
+    </>
   );
 }
 

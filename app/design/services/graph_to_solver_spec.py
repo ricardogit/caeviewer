@@ -632,7 +632,19 @@ def _sw_material(spec: dict, node) -> None:
         tracers.append(t)
     if tracers:
         m['tracers'] = tracers
+    dm = p.get('dispersion_model') or 'constant'
+    if dm not in ('constant', 'elder'):
+        raise GraphSpecError(f'"{lab}": modelo de dispersión «{dm}» desconocido (constant | elder).')
+    if dm == 'elder':                                      # Elder shear dispersion (2-D tracers)
+        kL = _num(p, 'elder_kL', lab, 'el coeficiente longitudinal de Elder', default=5.93, nonneg=True)
+        kT = _num(p, 'elder_kT', lab, 'el coeficiente transversal', default=0.6, nonneg=True)
+        if kT > kL:
+            raise GraphSpecError(f'"{lab}": el coeficiente transversal no debe superar al longitudinal.')
+        m['dispersion'] = {'model': 'elder', 'kL': kL, 'kT': kT}
     _sw_3d(m, p, lab)
+    if m.get('layers') and m.get('dispersion'):
+        raise GraphSpecError(f'"{lab}": la dispersión de Elder es para el modelo promediado en la vertical (2D); con '
+                             'capas σ la cizalla vertical ya se resuelve (use la difusividad horizontal).')
 
 
 SW_CLOSURES = ('k_epsilon', 'constant')
@@ -802,6 +814,23 @@ def _sw_outfall(node) -> dict:
         if p['release'] not in ('bottom', 'surface', 'column'):
             raise GraphSpecError(f'"{lab}": liberación «{p["release"]}» desconocida (bottom | surface | column).')
         o['release'] = p['release']
+    if p.get('near_field'):                                 # near-field buoyant jet (FASE 10.4)
+        nf = {'diameter': _num(p, 'port_diameter_mm', lab, 'el diámetro de la boquilla (mm)', positive=True) / 1000,
+              'angle_deg': _num(p, 'port_angle_deg', lab, 'el ángulo de la boquilla (°)', default=90.0),
+              'azimuth_deg': _num(p, 'port_azimuth_deg', lab, 'el rumbo de la boquilla (°)', default=0.0),
+              'height': _num(p, 'port_height_m', lab, 'la altura de la boquilla sobre el fondo (m)', default=0.0,
+                             nonneg=True),
+              'update_s': _num(p, 'nf_update_min', lab, 'el intervalo de actualización (min)', default=10.0,
+                               positive=True) * 60.0}
+        if not -90 <= nf['angle_deg'] <= 90:
+            raise GraphSpecError(f'"{lab}": el ángulo de la boquilla debe estar entre −90° y 90°.')
+        for prop, key, what in (('ambient_T', 'ambient_T', 'la temperatura ambiente (°C)'),
+                                ('ambient_S', 'ambient_S', 'la salinidad ambiente (psu)')):
+            if p.get(prop) not in (None, ''):
+                nf[key] = _num(p, prop, lab, what, nonneg=(key == 'ambient_S'))
+        if o['Q'] <= 0:
+            raise GraphSpecError(f'"{lab}": el campo cercano necesita un caudal de vertido.')
+        o['near_field'] = nf
     return {'outfall': o, 'label': lab}
 
 
@@ -849,9 +878,9 @@ def _finalize_shallow_water(spec: dict) -> bool:
     for e in spec['bcs'] + [ld['outfall'] for ld in spec['loads'] if 'outfall' in ld]:
         for keys, mk in ((('T_in', 'temperature'), 'temperature'), (('S_in', 'salinity'), 'salinity')):
             for key in keys:
-                if key in e and not (m3 and spec['material'].get(mk) is not None):
-                    del e[key]
-        if not m3:
+                if key in e and not (m3 and spec['material'].get(mk) is not None) and not e.get('near_field'):
+                    del e[key]                   # (an outfall's near field uses the effluent T, S in any model)
+        if not m3 or e.get('near_field'):
             e.pop('release', None)
     for e in spec['bcs']:
         named = e.pop('c_named', None)

@@ -89,7 +89,12 @@ def check(spec: dict) -> None:
     if len({round(float(t.get('D') or 0.0), 12) for t in trs}) > 1:
         raise DflowfmError('D-Flow FM usa una sola difusividad horizontal para todos los trazadores: las especies '
                            'tienen D distintas.')
+    if (mat.get('dispersion') or {}).get('model', 'constant') != 'constant':
+        raise DflowfmError('D-Flow FM: la dispersión de Elder no tiene equivalente en el contraste (difusividad constante).')
     for ld in spec.get('loads') or []:
+        if 'outfall' in ld and (ld['outfall'] or {}).get('near_field'):
+            raise DflowfmError(f'D-Flow FM: el vertido «{ld.get("label")}» usa el modelo de campo cercano: no soportado en el '
+                        'contraste.')
         if 'wind' in ld and (ld['wind'] or {}).get('forcing_dataset'):
             raise DflowfmError('D-Flow FM: el contraste solo admite viento constante (sin serie temporal).')
         if 'outfall' in ld:

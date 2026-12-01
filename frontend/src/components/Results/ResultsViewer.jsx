@@ -28,6 +28,7 @@ import CalculixButton, { calculixRows, modflowRows, foamRows, telemacRows, dflow
 import WritebackButton from './WritebackTools';
 import { frameRows } from '../DesignGraph/FrameFields';
 import { failureRows } from './failureFields';
+import { nearFieldRows } from './nearFieldRows';
 
 const MORPH_CONSTRAINT = { hole: 'Agujero', flat: 'Planitud', straight: 'Rectitud', rigid: 'Forma rígida',
   clearance: 'Holguras' };
@@ -363,7 +364,9 @@ export function SummaryRows({ header }) {
           + (p.c_max ? ` · c máx. ${p.c_max.map((c, k) => `${w.tracers?.[k]?.name ?? k} ${fmt(c)}`).join(', ')}` : '')]),
         ...(w.outfalls || []).map((o) => [`Vertido ${o.label}`, `Q ${fmt(o.Q_m3_s)} m³/s · prof. ${fmt(o.depth_m)} m`
           + (o.t_off_s != null ? ` · ${fmt(o.t_off_s / 3600)} h` : '')
-          + (o.release ? ` · descarga ${{ bottom: 'en el fondo', surface: 'en superficie', column: 'en la columna' }[o.release]}` : '')]),
+          + (o.release ? ` · descarga ${{ bottom: 'en el fondo', surface: 'en superficie', column: 'en la columna',
+            near_field: 'donde termina el chorro' }[o.release]}` : '')]),
+        ...nearFieldRows(w),
         ...(w.tracers || []).map((t) => [`Especie ${t.name}`, `máx. ${fmt(t.max)} ${t.unit} · masa ${fmt(t.mass_initial)} → `
           + `${fmt(t.mass_final)} · aportada ${fmt(t.source)} · decaída ${fmt(t.decayed)}`
           + (t.boundary_out?.length ? ` · sale ${t.boundary_out.map((b) => `${b.label} ${fmt(b.net_out)}`).join(', ')}` : '')

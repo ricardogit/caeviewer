@@ -278,7 +278,11 @@ class Stratified3D:
                 wq = np.zeros(L)
                 wq[min(int(np.searchsorted(self.s, float(sg), side='right')) - 1, L - 1)] = 1.0
             self.sources.append({'cell': cell, 'Q': float(s.get('Q') or 0.0), 'mass': mass, 'w': wq,
-                                 'factor': s.get('factor') or (lambda t: 1.0), 'label': s.get('label')})
+                                 'factor': s.get('factor') or (lambda t: 1.0), 'label': s.get('label'),
+                                 'cells': np.array([cell]), 'wc': np.array([1.0]), 'nf': s.get('nf')})
+        if (params.get('dispersion') or {}).get('model', 'constant') != 'constant':
+            raise ValueError('Estratificado 3D: la dispersión de Elder es un modelo promediado en la vertical (la '
+                             'cizalla vertical ya se resuelve con las capas); use D_h.')
         self._tb = np.zeros((self.nt, len(self.groups)))
         self.nrow = 1 + 2 * L + self.nt * L
         self._lamv = np.zeros(nc)
@@ -430,10 +434,11 @@ class Stratified3D:
         self._src = np.zeros(1 + nt)
         for s in self.sources:
             fct = float(s['factor'](t))
-            Dm[:, s['cell']] += s['w'] * s['Q'] * fct
+            np.add.at(Dm.T, s['cells'], np.outer(s['wc'], s['w']) * s['Q'] * fct)
             self._src[0] += s['Q'] * fct
             if nt:
-                Dc[:, :, s['cell']] += s['mass'][:, None] * s['w'][None] * fct
+                for k in range(nt):
+                    np.add.at(Dc[k].T, s['cells'], np.outer(s['wc'], s['w']) * s['mass'][k] * fct)
                 self._src[1:] += s['mass'] * fct
         a = g.area
         Dm /= a
@@ -710,7 +715,29 @@ class Stratified3D:
             dt = min(dt, 0.25 * float(np.min(self.g.dist)) ** 2 / nu)
         return dt
 
+    def update_nearfield(self, U, t):
+        """Re-place near-field outfalls: jet in the port column's layer profiles of u, v, T, S; the source goes to
+        the cells around the plume's end and the layers of its slab (trap / surface)."""
+        from app.design.services.fem import nearfield as nfm
+        u, v, c, wet = self.primitive(U)
+        H = U[0]
+        for s in self.sources:
+            nfs = s.get('nf')
+            if nfs is None or t < nfs.next_t:
+                continue
+            k = s['cell']
+            Hc = float(H[k])
+            if Hc <= max(self.h_dry, 1e-3):
+                nfs.next_t = t + nfs.update_s
+                continue
+            T = c[self.iT][:, k] if self.iT is not None else np.full(self.nl, self.T_const)
+            S = c[self.iS][:, k] if self.iS is not None else np.full(self.nl, self.S_const)
+            amb = nfm.profile_ambient(self.sc * Hc, u[:, k], v[:, k], T, S)
+            s['cells'], s['wc'], s['w'] = nfs.update(self.g, t, Hc, amb, wet, self.s)
+
     def step(self, U, t, dt_max):
+        if any(s.get('nf') is not None for s in self.sources):
+            self.update_nearfield(U, t)
         k1, b1, lam = self.rhs(U, t)
         t1, s1 = self._tb.copy(), self._src.copy()
         self.dt_cfl = self.dt_from(lam, U)

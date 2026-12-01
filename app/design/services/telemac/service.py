@@ -95,7 +95,12 @@ def check(spec: dict) -> None:
     if int(mat.get('layers') or 1) > 1:
         from .service3d import check3d
         check3d(spec)                                  # σ layers → TELEMAC-3D
+    if (mat.get('dispersion') or {}).get('model', 'constant') != 'constant':
+        raise TelemacError('TELEMAC: la dispersión de Elder no tiene equivalente en el contraste (difusividad constante).')
     for ld in spec.get('loads') or []:
+        if 'outfall' in ld and (ld['outfall'] or {}).get('near_field'):
+            raise TelemacError(f'TELEMAC: el vertido «{ld.get("label")}» usa el modelo de campo cercano: no soportado en el '
+                        'contraste.')
         if 'wind' in ld and (ld['wind'] or {}).get('forcing_dataset'):
             raise TelemacError('TELEMAC: el contraste solo admite viento constante (sin serie temporal).')
         if 'outfall' in ld:

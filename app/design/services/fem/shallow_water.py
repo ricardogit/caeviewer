@@ -307,8 +307,36 @@ class ShallowWater:
             cell = int(s['cell']) if 'cell' in s else int(grid.locate([s['xy']])[0])
             mass = np.zeros(self.ns) if s.get('mass') is None else np.asarray(s['mass'], float).reshape(self.ns)
             self.sources.append({'cell': cell, 'Q': float(s.get('Q') or 0.0), 'mass': mass,
-                                 'factor': s.get('factor') or (lambda t: 1.0), 'label': s.get('label')})
+                                 'factor': s.get('factor') or (lambda t: 1.0), 'label': s.get('label'),
+                                 'cells': np.array([cell]), 'wc': np.array([1.0]), 'nf': s.get('nf')})
         self._tb = np.zeros((self.ns, len(self.groups)))
+        # Elder shear dispersion (depth-averaged): D_L = kL H u*, D_T = kT H u* along / across the local current,
+        # u* = √g n |u| / H^(1/6) (Manning; ``manning`` overrides the cell n for u* only), added to each species' D
+        dp = params.get('dispersion') or {}
+        self.elder = None
+        if dp and dp.get('model', 'constant') not in ('constant', 'elder'):
+            raise ValueError(f'Aguas someras: modelo de dispersión desconocido «{dp.get("model")}» (constant | elder).')
+        if dp.get('model') == 'elder' and self.ns:
+            kL, kT = float(dp.get('kL', 5.93)), float(dp.get('kT', 0.6))
+            if not (kL >= kT >= 0):
+                raise ValueError('Dispersión de Elder: se necesita kL ≥ kT ≥ 0.')
+            nn = dp.get('manning')
+            self.elder = {'kL': kL, 'kT': kT,
+                          'n': np.sqrt(self.n2) if nn is None else np.broadcast_to(float(nn), (grid.nc,)).copy()}
+        self._dmax = 0.0
+        self.nf = []                                           # near-field outfalls (NearFieldSource)
+
+    def dispersion_tensor(self, U):
+        """Per-cell Elder tensor (Dxx, Dxy, Dyy) [m²/s]; zeros in dry cells."""
+        e = self.elder
+        u, v, wet = self.velocity(U)
+        sp = np.hypot(u, v)
+        Hw = np.where(wet, U[0], 1.0)
+        us = np.where(wet, math.sqrt(G) * e['n'] * sp / Hw ** (1 / 6), 0.0)
+        dl, dt_ = e['kL'] * Hw * us, e['kT'] * Hw * us
+        with np.errstate(invalid='ignore', divide='ignore'):
+            ex, ey = np.where(sp > 0, u / np.where(sp > 0, sp, 1), 1.0), np.where(sp > 0, v / np.where(sp > 0, sp, 1), 0.0)
+        return dt_ + (dl - dt_) * ex * ex, (dl - dt_) * ex * ey, dt_ + (dl - dt_) * ey * ey, dl
 
     # primitive variables
     def velocity(self, U):
@@ -431,7 +459,8 @@ class ShallowWater:
             # corrected along the centroid line: ∇c_f = ḡ + ((c_R − c_L)/d − ḡ·t) t → exact for linear c on any
             # triangulation (the plain two-point flux is inconsistent where t ∦ n). Two-point where a cell is
             # next to a dry one (its gradient would see the dry zeros).
-            kd = np.flatnonzero(self.D > 0)
+            kd = np.arange(self.ns) if self.elder is not None else np.flatnonzero(self.D > 0)
+            self._dmax = 0.0
             if len(kd):
                 Hc_ = U[0]
                 wet_ = Hc_ > self.h_dry
@@ -445,17 +474,30 @@ class ShallowWater:
                 mx, my = 0.5 * (gx[:, g.L] + gx[:, g.R]), 0.5 * (gy[:, g.L] + gy[:, g.R])
                 dct = (ck[:, g.R] - ck[:, g.L]) / g.dist
                 gn = np.where(ok, mx * g.n[:, 0] + my * g.n[:, 1] + (dct - mx * tx - my * ty) * tn, dct)
+                if self.elder is not None:
+                    # full corrected face gradient (two-point: along the centroid line) through the face tensor
+                    cor = dct - mx * tx - my * ty
+                    gfx = np.where(ok, mx + cor * tx, dct * tx)
+                    gfy = np.where(ok, my + cor * ty, dct * ty)
+                    dxx, dxy, dyy, dl = self.dispersion_tensor(U)
+                    fxx, fxy, fyy = (0.5 * (d[g.L] + d[g.R]) for d in (dxx, dxy, dyy))
+                    nx_, ny_ = g.n[:, 0], g.n[:, 1]
+                    gte = (fxx * gfx + fxy * gfy) * nx_ + (fxy * gfx + fyy * gfy) * ny_
+                    self._dmax = float(dl[wet_].max()) if wet_.any() else 0.0
+                else:
+                    gte = 0.0
                 for j, k in enumerate(kd):
-                    fl = self.D[k] * He * gn[j] * Ln
+                    fl = He * (self.D[k] * gn[j] + (gte[j] if self.elder is not None else 0.0)) * Ln
                     dU[3 + k] += A(g.L, fl) - A(g.R, fl)
         # point sources (outfalls): water Q [m³/s] and tracer mass [c·m³/s] into their cell
         self._src = np.zeros(1 + self.ns)
         for s in self.sources:
             fct = float(s['factor'](t))
-            dU[0][s['cell']] += s['Q'] * fct
+            np.add.at(dU[0], s['cells'], s['wc'] * s['Q'] * fct)
             self._src[0] += s['Q'] * fct
             if self.ns:
-                dU[3:, s['cell']] += s['mass'] * fct
+                for k in range(self.ns):
+                    np.add.at(dU[3 + k], s['cells'], s['wc'] * s['mass'][k] * fct)
                 self._src[1:] += s['mass'] * fct
 
         dU /= g.area
@@ -506,13 +548,31 @@ class ShallowWater:
 
     def dt_from(self, lam, U):
         dt = self.cfl / max(float(lam.max()), 1e-300)
-        nu = max(self.nu, float(self.D.max()) if self.ns else 0.0)
+        nu = max(self.nu, (float(self.D.max()) + self._dmax) if self.ns else 0.0)
         if nu > 0:
             dt = min(dt, 0.25 * float(np.min(self.g.dist)) ** 2 / nu)
         return dt
 
+    def update_nearfield(self, U, t):
+        """Re-place the near-field outfalls whose update time came (jet in the port cell's current ambient)."""
+        from app.design.services.fem import nearfield as nfm
+        u, v, wet = self.velocity(U)
+        for s in self.sources:
+            nfs = s.get('nf')
+            if nfs is None or t < nfs.next_t:
+                continue
+            c = s['cell']
+            H = float(U[0][c])
+            if H <= max(self.h_dry, 1e-3):
+                nfs.next_t = t + nfs.update_s
+                continue
+            amb = nfm.uniform_ambient(u[c], v[c], nfs.cfg.get('ambient_T', 15.0), nfs.cfg.get('ambient_S', 35.0))
+            s['cells'], s['wc'], _ = nfs.update(self.g, t, H, amb, wet)
+
     def step(self, U, t, dt_max):
         """One SSP-RK2 step; returns (U, dt, boundary volumes over the step {id: m³ outward}, clipped mass)."""
+        if any(s.get('nf') is not None for s in self.sources):
+            self.update_nearfield(U, t)
         k1, b1, lam = self.rhs(U, t)
         t1, s1 = self._tb.copy(), self._src.copy()
         self.dt_cfl = self.dt_from(lam, U)

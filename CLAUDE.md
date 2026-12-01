@@ -1564,8 +1564,43 @@ positive pushes inward), `gravity` (uses material rho). Solid elements have tran
   section mass 0.04 %; T90 outfall in a tidal estuary budgets 3e-15. Server: bay + tide (salinity 35) + outfall
   (E. coli T90 24 h, 3 h) → budgets 3e-15, salinity ≤ 35·(1 + 1.4e-7) (MUSCL + diffusion correction are not strictly
   monotone), series fields in the surface pack. Tests in `tests/test_shallow_water.py`. Caveats: an outfall goes into
-  one cell (near field = cell size; use a refinement point in Mapa mode), no near-field dilution model, constant D (no
-  Elder/shear dispersion), the source switches off inside the RK step that crosses `t_off` (½ weight).
+  one cell unless the near field is on (below), constant D unless Elder is chosen (below), the source switches off inside the RK step that crosses `t_off` (½ weight).
+- **Near-field outfall dilution + Elder dispersion** (FASE 10.4, `fem/nearfield.py` DB-free + hooks in
+  `shallow_water` / `sw3d`): round buoyant jet integral model, top-hat, Boussinesq, along the arc length: Q = π b² V, M =
+  Q u (total velocity), Q·T, Q·S; entrainment = the larger of shear α |V − u_a·e| (α = α_j + α₂ sinφ / F_l² clipped to
+  [α_j, α_p], top-hat α_j 0.055√2, α_p 0.083√2, α₂ set so the pure plume (F_l² = 5/(8α)) gets α_p) and forced β |u_a⊥|
+  (β 0.6 = Briggs' 1.6 in the 2/3 law); dM/ds = (dQ/ds) u_a + π b² g′ ẑ, scalars entrain the ambient at z. Ends at the
+  surface (only the axis counts once past the neutral level), at the maximum rise (vertical momentum flux <
+  `TOP_FRAC` 1e-4 of its peak: the top-hat radius → ∞ there), at the bed (dense jets) or `s_max`; trapped → spreading
+  layer at the **neutral level** with the radius there; `alpha_const` for MTT checks; near-field decay ignored.
+  `NearFieldSource`: every `update_s` (default 600 s) the jet is integrated in the port cell's current ambient (2-D:
+  depth-mean u, v + uniform `ambient_T` / `ambient_S`, UNESCO; 3-D: the column's layer profiles of u, v, T, S and the
+  model's EOS) and the source (water + mass, weights sum 1: budgets unchanged) goes to the wet cells within b of the
+  end point (at least its cell) and, in 3-D, to the σ layers of [z − b, z + b] (`release` ignored). Sources now carry
+  `cells` / `wc` arrays. Spec outfall `near_field` {diameter m, angle_deg (−90…90 above the horizontal, default 90),
+  azimuth_deg (clockwise from N), height m, update_s, ambient_T, ambient_S} + effluent `temperature` (default the
+  ambient) / `salinity` (default 0); needs Q > 0, no `mass_rate`. Summary `outfalls[i].near_field` {updates,
+  dilution_min / mean / max, reasons, offset_max_m, b_max_m, rise_time_max_s, history (≤ 200), last, trajectory,
+  c_end_min_dilution [{name, c0, c_end}], settings}; 3-D outfalls `release: 'near_field'`. **Elder** (2-D only): material
+  `dispersion` {model elder, kL 5.93, kT 0.6, manning (u* only; default the cell's n)} → per-cell tensor D_T I + (D_L −
+  D_T) ûûᵀ, D_L = kL H u*, D_T = kT H u*, u* = √g n |u| / H^(1/6), added to each species' D; flux = He (D_face ∇c_f)·n
+  with the full corrected face gradient (two-point next to dry cells); dt ≤ ¼ d² / (D + max D_L). 3-D + Elder →
+  ValueError / GraphSpecError (the layers resolve the vertical shear: use D_h). Graph: MATERIAL `dispersion_model`
+  constant | elder, `elder_kL`, `elder_kT` (schema cross rule kT ≤ kL); outfall LOAD `near_field`, `port_diameter_mm`,
+  `port_angle_deg`, `port_azimuth_deg`, `port_height_m`, `nf_update_min`, `ambient_T`, `ambient_S` (effluent T / S kept
+  for 2-D studies too when the near field is on). Refused: TELEMAC / D-Flow FM contrasts (422), `env_scenarios`
+  (compat). Absent → spec and hashes unchanged. UI `ShallowWaterFields.jsx` (`DispersionFields`, `NearFieldFields`),
+  Results rows `Results/nearFieldRows.js`. Hito `python validate_nearfield.py [--no-server] [--server-only] [--quick]`
+  (~9 min local): pure jet b = b0 + 2α_j s 1e-16, pure plume = MTT power law 2e-7; stratified N: constant α = an
+  independent MTT integration 2.8e-3 (1.366 α^(−1/2) (B/N³)^(1/4)), with the entrainment law z_max = 4.150 vs 3.999
+  (+3.8 %), neutral level 0.74 z_max, B ×10 +0.17 %; crossflow 2/3 law 1.6090 vs 1.6091; Elder steady plume vs the
+  anisotropic K0 (D_L 96, D_T 19 m²/s) axis at 10 km −3.7 % → −1.2 % (400 → 200 m cells), lateral variance +13 → +7.5 %
+  (the scheme's lateral numerical diffusion), channel rotated 30° = same field 4e-14; 2-D coupling: dilution = the
+  stand-alone jet (27.3), plume within one 400 m cell (far field unchanged), 10 m cells → spread over 4 cells, budgets
+  1e-15; 3-D: fresh effluent at the bed of a stratified column trapped at 15.2 m (max rise 27.4), the tracer peaks in
+  the layer at 15 m (bottom release: 1 m), budgets 3e-14. Tests `tests/test_nearfield.py`, `ShallowWaterFields.test.jsx`.
+  Not done: multiport diffusers (merging), near-field decay, Gaussian profiles / CORMIX-style flow classes, Fischer's
+  river dispersion formula, Elder in the contrasts.
 - **3-D stratified σ-layer model** (FASE 10.4, `fem/sw3d.py` + `fem/sw3d_run.py`): hydrostatic multilayer shallow water
   with mass exchange (Audusse–Bristeau–Perthame–Sainte-Marie) on the same Mapa-mode triangle mesh: L layers of fixed
   fractions of H per cell, unknowns H, h_α u_α, h_α v_α, h_α c_α (T, S active, passive species). Horizontal fluxes
@@ -1606,7 +1641,7 @@ positive pushes inward), `gravity` (uses material rho). Solid elements have tran
   Δρ ~1 kg/m³, profiles, fields; there ν_t stays ~1e-6 (weak tide, Ri ≫ 1, 6 layers do not resolve the bed layer). Tests `tests/test_sw3d.py`.
   Caveats: one explicit time step for all modes (no mode splitting: Δt set by the external gravity wave, cost ∝ L ×
   2-D cost — 286 cells × 6 layers × 3 h = 93 s), σ layers only (no z levels), Mellor–Yamada not implemented, no surface
-  heat flux / evaporation, outfall in one cell and one layer (no near-field plume model).
+  heat flux / evaporation, outfall in one cell and one layer unless the near field is on (trap level).
 - **Environmental integration** (FASE 10.7, `app/design/services/env/` + API `/api/design/env`, `env_routes.py`):
   **outfall scenario ROM** (`scenarios.py`, DB-free): passive transport is linear in the source mass → c = c_bg + Σ m_i
   G_i; `layout(spec, settings)` = one unit-response tracer per (candidate position, λ node, D node) (+ background when a
@@ -1653,7 +1688,7 @@ positive pushes inward), `gravity` (uses material rho). Solid elements have tran
   normal Q, uniform T90, 50 / 50 position, 40 / 60 wind): P(bathing point in the plume) 0.436 [0.415, 0.458], map max
   0.507, area P > 5 % 5.9 km², position dominates (Spearman −0.75); GeoTIFF / NetCDF / KMZ of the probability map; field
   CSV → correlation exact (η 3e-6 m), T90 from 40 h → 23.84 h written to the study; TELEMAC-2D on the same mesh η RMS 1e-3
-  of the range, E. coli mass −1.3e-4. Not done: near-field outfall dilution, Elder dispersion, the discharge position as
+  of the range, E. coli mass −1.3e-4. Not done: the discharge position as
   a continuous ROM parameter.
 - **Structural dynamics** (FASE 11.1, `fem/dynamics.py` + `fem/dyn_run.py`): spec `analysis` {type modal | harmonic |
   transient} (absent / static → the static kernel, hashes unchanged), linear elastic iso / ortho, structural only,

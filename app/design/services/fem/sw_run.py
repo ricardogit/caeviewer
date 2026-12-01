@@ -103,6 +103,48 @@ def boundary_setup(bcs: list, mesh) -> tuple[dict, list, list]:
     return out, info, warnings
 
 
+def nearfield_config(o: dict, label, Q: float) -> dict | None:
+    """Outfall ``near_field`` {diameter m, angle_deg (above the horizontal, default 90), azimuth_deg (clockwise from
+    north), height m above the bed, update_s (600), ambient_T / ambient_S (2-D ambient, 15 °C / 35 psu)} + the
+    effluent ``temperature`` (default the ambient) / ``salinity`` (default 0) → the jet settings, or None."""
+    nf = o.get('near_field')
+    if not nf:
+        return None
+    if not isinstance(nf, dict):
+        raise ValueError(f'Vertido «{label}»: «near_field» debe ser un objeto.')
+    d = nf.get('diameter')
+    if d is None or not float(d) > 0:
+        raise ValueError(f'Vertido «{label}»: el campo cercano necesita el diámetro de la boquilla (> 0).')
+    if not Q > 0:
+        raise ValueError(f'Vertido «{label}»: el campo cercano necesita un caudal de vertido > 0.')
+    if o.get('mass_rate') is not None:
+        raise ValueError(f'Vertido «{label}»: el campo cercano no admite tasas de masa sin caudal (mass_rate).')
+    ang = float(nf.get('angle_deg', 90.0))
+    if not -90 <= ang <= 90:
+        raise ValueError(f'Vertido «{label}»: ángulo de la boquilla entre −90° y 90°.')
+    aT, aS = float(nf.get('ambient_T', 15.0)), float(nf.get('ambient_S', 35.0))
+    return {'diameter': float(d), 'angle_deg': ang, 'azimuth_deg': float(nf.get('azimuth_deg', 0.0)),
+            'height': float(nf.get('height') or 0.0), 'update_s': float(nf.get('update_s') or 600.0),
+            'ambient_T': aT, 'ambient_S': aS,
+            'T0': float(o['temperature']) if o.get('temperature') is not None else None,
+            'S0': float(o['salinity']) if o.get('salinity') is not None else 0.0}
+
+
+def nearfield_report(nfs, tracers, si) -> dict:
+    """Near-field summary of one outfall + the effluent concentration at the end of the near field (c0 / S)."""
+    rep = nfs.summary()
+    if not rep:
+        return {'updates': 0}
+    Q = si.get('Q_m3_s') or 0.0
+    rates = si.get('mass_rate') or []
+    if Q > 0 and rates:
+        rep['c_end_min_dilution'] = [{'name': (tracers[k].get('name') if k < len(tracers) else f'c{k}'),
+                                      'c0': m / Q, 'c_end': m / Q / rep['dilution_min']} for k, m in enumerate(rates)]
+    rep['settings'] = {k: nfs.cfg[k] for k in ('diameter', 'angle_deg', 'azimuth_deg', 'height', 'update_s', 'T0',
+                                                'S0', 'ambient_T', 'ambient_S') if k in nfs.cfg}
+    return rep
+
+
 def setup(spec: dict, emit, tier: int, check_tier, dof_per_cell) -> dict:
     """Common part of the 2-D and 3-D runs: mesh (cache), Manning per cell, Coriolis, boundaries, wind, time,
     outfalls (cell, Q, concentrations, switch-off), probes. ``dof_per_cell(ns)`` sizes the tier check."""
@@ -185,6 +227,7 @@ def setup(spec: dict, emit, tier: int, check_tier, dof_per_cell) -> dict:
                          'cell_area_m2': float(grid.area[cell]), **({'t_off_s': float(t_off)} if t_off is not None else {})})
         if grid.zb[cell] > 0:
             warnings.append(f'Vertido «{ld.get("label")}» sobre terreno emergido (cota {grid.zb[cell]:.2f} m).')
+        outfalls[-1]['nf'] = nearfield_config(o, ld.get('label'), Q)
     probes = []
     for i, p in enumerate(spec.get('probes') or []):
         x, y = mesh.frame.from_lonlat([p['lon']], [p['lat']])
@@ -211,8 +254,17 @@ def run(spec: dict, emit, tier: int, check_tier) -> dict:
     params, src_info, probes = ctx['params'], ctx['src_info'], ctx['probes']
     if ns:
         params['tracers'] = tracers
-    sources = [{'cell': o['cell'], 'Q': o['Q'], 'mass': o['mass'] if ns else None, 'factor': o['factor'],
-                'label': o['label']} for o in ctx['outfalls']]
+    from app.design.services.fem import nearfield as nfm
+    from app.design.services.fem.sw3d import density_unesco
+    sources = []
+    for o in ctx['outfalls']:
+        nf = None
+        if o.get('nf'):
+            cfg = dict(o['nf'])
+            cfg['T0'] = cfg['ambient_T'] if cfg['T0'] is None else cfg['T0']
+            nf = nfm.NearFieldSource(cfg, o['cell'], grid.cen[o['cell']], o['Q'], density_unesco, o['label'])
+        sources.append({'cell': o['cell'], 'Q': o['Q'], 'mass': o['mass'] if ns else None, 'factor': o['factor'],
+                        'label': o['label'], 'nf': nf})
     if sources:
         params['sources'] = sources
     emit(6, f'aguas someras: {nc:,} celdas, {len(bnd)} contornos, t = {t_end / 3600:.3g} h')
@@ -340,8 +392,14 @@ def run(spec: dict, emit, tier: int, check_tier) -> dict:
             d['tracers'].append(row)
         d['tracer_balance_error'] = max(t_['balance_error'] for t_ in d['tracers'])
     if src_info:
+        for si, so in zip(src_info, r['solver'].sources):
+            if so.get('nf') is not None:
+                si['near_field'] = nearfield_report(so['nf'], tracers, si)
         d['outfalls'] = src_info
         d['source_volume_m3'] = r['source_volume']
+    if (mat.get('dispersion') or {}).get('model') == 'elder':
+        dp = mat['dispersion']
+        d['dispersion'] = {'model': 'elder', 'kL': float(dp.get('kL', 5.93)), 'kT': float(dp.get('kT', 0.6))}
     s = {'physics': ['shallow_water'], 'n_nodes': mesh.n_nodes, 'n_elements': mesh.n_elements, 'n_dof': (3 + ns) * nc,
          'element_type': 'TRI3', 'tier': tier,
          'converged': bool(r['balance_error'] < 1e-8 and all(t_['balance_error'] < 1e-8 for t_ in r['tracers'])),

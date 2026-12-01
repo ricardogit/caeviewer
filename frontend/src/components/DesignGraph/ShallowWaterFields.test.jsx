@@ -112,6 +112,39 @@ describe('Shallow-water fields (FASE 10.3)', () => {
     expect(screen.getByLabelText('concentración DBO')).toBeTruthy();
   });
 
+  it('Elder dispersion (2-D) and the outfall near field', () => {
+    const setProp = vi.fn();
+    render(<ShallowWaterFields props={{ dispersion_model: 'elder' }} setProp={setProp} />);
+    fireEvent.change(screen.getByLabelText('kL (longitudinal)'), { target: { value: '20' } });
+    expect(setProp).toHaveBeenCalledWith('elder_kL', 20);
+    cleanup();
+    render(<ShallowWaterFields props={{ vertical_layers: 6, dispersion_model: 'elder' }} setProp={setProp} />);
+    expect(screen.queryByLabelText('kL (longitudinal)')).toBeNull();            // 3-D: vertical shear resolved
+    cleanup();
+    render(<OutfallLoadFields props={{}} setProp={setProp} />);
+    fireEvent.click(screen.getByLabelText('campo cercano'));
+    expect(setProp).toHaveBeenCalledWith('near_field', true);
+    cleanup();
+    render(<OutfallLoadFields props={{ near_field: true }} setProp={setProp} />);
+    fireEvent.change(screen.getByLabelText('Ø boquilla [mm]'), { target: { value: '400' } });
+    expect(setProp).toHaveBeenCalledWith('port_diameter_mm', 400);
+    expect(screen.getByLabelText('T ambiente [°C]')).toBeTruthy();               // 2-D: uniform ambient
+    cleanup();
+    const header = { fields: [], summary: { shallow_water: {
+      order: 2, n_cells: 100, n_steps: 50, dt_min_s: 1, dt_max_s: 2, manning_default: 0.025, coriolis: false,
+      max_speed_m_s: 0.4, froude_max: 0.1, wet_area_final_m2: 1e6, area_m2: 1e6, balance_error: 1e-16,
+      dispersion: { model: 'elder', kL: 5.93, kT: 0.6 },
+      outfalls: [{ label: 'E1', Q_m3_s: 1, depth_m: 20, release: 'near_field', near_field: {
+        updates: 10, dilution_min: 27.3, dilution_max: 85, dilution_mean: 40, reasons: { surface: 10 },
+        offset_max_m: 27, rise_time_max_s: 24, c_end_min_dilution: [{ name: 'E. coli', c0: 1e6, c_end: 36630 }],
+        last: { reason: 'surface', z_layer: 19.5, b: 3.5, froude0: 12 } } }] } } };
+    render(<SummaryRows header={header} />);
+    expect(screen.getByText(/Elder: D_L = 5.93·H·u\*/)).toBeTruthy();
+    expect(screen.getByText(/dilución 27.3 … 85.0 \(media 40.0\) · 10 cálculos \(superficie 10\)/)).toBeTruthy();
+    expect(screen.getByText('Fin del campo cercano: E. coli')).toBeTruthy();
+    expect(screen.getByText(/donde termina el chorro/)).toBeTruthy();
+  });
+
   it('no 2-D domain in the study → hint', () => {
     useDesignStore.setState({ graphData: { nodes: [], edges: [] } });
     render(<SWBCFields props={{ bc_type: 'tide' }} setProp={vi.fn()} />);

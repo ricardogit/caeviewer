@@ -160,7 +160,11 @@ MATERIAL = {
                        'closure': enum('Cierre vertical', ['k_epsilon', 'constant']), 'eos': enum('Ecuación de estado', ['unesco', 'linear']),
                        'nu_v': pos('Viscosidad vertical', 'm²/s'), 'kappa_v': pos('Difusividad vertical', 'm²/s'),
                        'D_h': nonneg('Difusividad horizontal', 'm²/s'), 'bottom_z0_mm': pos('Rugosidad del fondo z₀', 'mm'),
-                       'species': {'type': 'list', 'label': 'Especies'}}},
+                       'dispersion_model': enum('Dispersión', ['constant', 'elder']),
+                       'elder_kL': nonneg('Coeficiente longitudinal de Elder', le=1e4),
+                       'elder_kT': nonneg('Coeficiente transversal de Elder', le=1e4),
+                       'species': {'type': 'list', 'label': 'Especies'}},
+            'cross': [cross('elder_kT', 'le', 'elder_kL', 'El coeficiente transversal no debe superar al longitudinal.')]},
     },
 }
 
@@ -272,7 +276,13 @@ LOAD = {
                                'head': num('Carga exterior', 'm', required=True)}},
         'wind': {'fields': {'speed': nonneg('Velocidad del viento', 'm/s'), 'direction': num('Dirección', '°', ge=0, le=360)}},
         'outfall': {'fields': {'discharge': nonneg('Caudal'), 'unit': enum('Unidad', ['m3/s', 'L/s', 'm3/h']),
-                               't_off': pos('Fin del vertido', 'h'), 'release': enum('Liberación', ['bottom', 'surface', 'column'])}},
+                               't_off': pos('Fin del vertido', 'h'), 'release': enum('Liberación', ['bottom', 'surface', 'column']),
+                               'near_field': boolean('Campo cercano'), 'port_diameter_mm': pos('Diámetro de la boquilla', 'mm'),
+                               'port_angle_deg': num('Ángulo de la boquilla', '°', ge=-90, le=90),
+                               'port_azimuth_deg': num('Rumbo de la boquilla', '°', ge=0, le=360),
+                               'port_height_m': nonneg('Altura de la boquilla', 'm'),
+                               'nf_update_min': pos('Actualización del campo cercano', 'min'),
+                               'ambient_T': num('Temperatura ambiente', '°C'), 'ambient_S': nonneg('Salinidad ambiente', 'psu')}},
     },
 }
 

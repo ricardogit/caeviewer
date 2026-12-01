@@ -1346,7 +1346,19 @@ precisión float32 en orden 1, 9.8e-5 con el limitador MUSCL; T90 entre nodos 2.
 = la exacta dentro de 2 σ en todo el mapa; T90 y Manning recuperados de datos sintéticos (−0.16 % / exacto); caso marino
 de punta a punta (10.10) por la cola: bahía con marea, emisario de E. coli con T90, viento → ROM (validación 7.5e-4) →
 P(punto de baño) 0.436 [0.415, 0.458] → mapas SIG → datos de campo → T90 calibrado y escrito en el estudio → TELEMAC-2D
-sobre la misma malla (η 1e-3 del rango). Pendiente: dilución de campo cercano del emisario, dispersión de Elder.
+sobre la misma malla (η 1e-3 del rango).
+**Campo cercano y dispersión de Elder** (2026-12-01, `fem/nearfield.py`): chorro boyante redondo (modelo integral top-hat,
+entrada de cizalla de chorro a penacho + entrada forzada por la corriente) que se vuelve a integrar cada 10 min con la
+corriente de la celda del emisario (2D, T / S ambiente dados) o los perfiles de la columna (3D): dilución inicial,
+nivel de atrapamiento en estratificación, y la fuente pasa a las celdas (y capas) donde termina el chorro; resumen con
+dilución mín. / media / máx. y la concentración al final del campo cercano. Elder (2D): tensor D_L = kL·H·u*, D_T = kT·H·u*
+según la corriente local. Encontrado: el radio top-hat diverge en la cima de un penacho atrapado (parada al 1e-4 de su
+flujo de cantidad de movimiento vertical, capa de reparto con el radio del nivel neutro; sin ello «tocaba» la superficie
+desde 27 m en 40). Hito `validate_nearfield.py`: chorro y penacho puros exactos (2e-7), MTT estratificado 2.8e-3 con α
+constante y +3.8 % con la ley de entrada, ley de 2/3 de Briggs −0.01 %; Elder vs K0 anisótropa −3.7 → −1.2 % (400 → 200 m),
+canal girado = mismo campo 4e-14; acoplamiento 2D = chorro aislado, 3D atrapado a 15.2 m y el máximo del trazador en esa
+capa; balances en redondeo. Pendiente: difusores multiboquilla, decaimiento en el campo cercano, la posición del vertido
+como parámetro continuo del ROM.
 
 ### 10.8 Adaptadores externos (validación cruzada y casos fuera de alcance)
 

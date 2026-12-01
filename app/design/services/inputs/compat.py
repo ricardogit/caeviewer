@@ -217,6 +217,9 @@ def check(spec: dict, workflow: str) -> list[dict]:
     if workflow == 'env_scenarios':
         if mt != 'shallow_water':
             out.append(_r('physics_unsupported', 'Los escenarios de vertido necesitan un estudio de aguas someras.'))
+        if any((ld.get('outfall') or {}).get('near_field') for ld in spec.get('loads') or []):
+            out.append(_r('physics_unsupported', 'Los escenarios de vertido (respuestas unitarias en posiciones '
+                                                 'candidatas) no incluyen el modelo de campo cercano.'))
         return out
     raise KeyError(workflow)
 

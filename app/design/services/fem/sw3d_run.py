@@ -84,11 +84,24 @@ def run(spec: dict, emit, tier: int, check_tier) -> dict:
     names_act = (['T'] if T0 is not None else []) + (['S'] if S0 is not None else [])
     bnd3 = inflow_rows(bnd, names_act, T0, S0, ns)
     # outfalls: water + [T, S, passive] mass rates, released in one layer (or the whole column)
+    from app.design.services.fem import nearfield as nfm
+    eosf = sw3d.make_eos(params['eos'], float(params.get('rho') or 1025.0))
+    if (mat.get('dispersion') or {}).get('model', 'constant') != 'constant':
+        raise ValueError('Estratificado 3D: la dispersión de Elder es un modelo promediado en la vertical (la cizalla '
+                         'vertical ya se resuelve con las capas); use D_h.')
     sources = []
     for o in ctx['outfalls']:
         act, rel = outfall_values(o, names_act, T0, S0)
+        nf = None
+        if o.get('nf'):
+            cfg = dict(o['nf'])
+            raw = o['raw']
+            Ti = float(T0) if _scalar(T0) else 10.0
+            cfg['T0'] = float(raw['temperature']) if raw.get('temperature') is not None else Ti
+            cfg['S0'] = float(raw['salinity']) if raw.get('salinity') is not None else 0.0
+            nf = nfm.NearFieldSource(cfg, o['cell'], grid.cen[o['cell']], o['Q'], eosf, o['label'])
         sources.append({'cell': o['cell'], 'Q': o['Q'], 'mass': np.r_[[o['Q'] * v for v in act], o['mass'] if ns else []],
-                        'factor': o['factor'], 'label': o['label'], 'sigma': RELEASE_SIGMA[rel]})
+                        'factor': o['factor'], 'label': o['label'], 'sigma': RELEASE_SIGMA[rel], 'nf': nf})
     if sources:
         params['sources'] = sources
     emit(6, f'estratificado 3D: {nc:,} celdas × {L} capas, {len(bnd3)} contornos, t = {t_end / 3600:.3g} h')
@@ -263,8 +276,12 @@ def run(spec: dict, emit, tier: int, check_tier) -> dict:
     d['tracer_balance_error'] = max(errs) if errs else 0.0
     d['stratified'] = st
     if ctx['src_info']:
-        d['outfalls'] = [dict(si, release=(o['raw'].get('release') or 'bottom'))
+        d['outfalls'] = [dict(si, release=('near_field' if o.get('nf') else (o['raw'].get('release') or 'bottom')))
                          for si, o in zip(ctx['src_info'], ctx['outfalls'])]
+        from app.design.services.fem.sw_run import nearfield_report
+        for si, so in zip(d['outfalls'], s3.sources):
+            if so.get('nf') is not None:
+                si['near_field'] = nearfield_report(so['nf'], tracers, si)
         d['source_volume_m3'] = r['source_volume']
     if params['order'] == 2 and r['clipped_mass'] > 1e-9 * max(r['mass0'], 1):
         warnings.append(f'Se recortaron {r["clipped_mass"]:.3g} m³ de calado negativo (frentes de secado).')
