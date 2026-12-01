@@ -1354,13 +1354,13 @@ sobre la misma malla (η 1e-3 del rango). Pendiente: dilución de campo cercano 
   GWT / MT3D-USGS. Plantilla de entrada generada desde el grafo, job en la cola (worker Docker), lectura de
   resultados a campos del visor, entrada en `solver_catalog`. Sirven para contrastar el módulo propio en los hitos.
 
-**Estado (2026-11-30): MODFLOW 6 (flujo y transporte GWT), OpenFOAM (transporte y flujo laminar), TELEMAC-2D + WAQTEL, TELEMAC-3D y D-Flow FM (Delft3D FM, 2D y capas σ) hechos** (el resto pendiente: interFoam, D-Water Quality). `app/design/services/mf6/`: Resultados → «Contrastar con
+**Estado (2026-12-01): MODFLOW 6 (flujo DIS / DISV y transporte GWT), OpenFOAM (transporte y flujo laminar), TELEMAC-2D + WAQTEL, TELEMAC-3D y D-Flow FM (Delft3D FM, 2D y capas σ) hechos** (el resto pendiente: interFoam, D-Water Quality). `app/design/services/mf6/`: Resultados → «Contrastar con
 MODFLOW 6» (o `POST /api/design/solver/<run>/modflow`) vuelve a resolver un run de flujo subterráneo (10.6) en el worker
 (job `mf6.solve`; mf6 local, `MF6_COMMAND` o la imagen Docker `caeviewer-mf6`; la imagen de los workers trae `modflow6`
 de conda-forge). Rejilla DIS sobre la caja del estudio (las líneas de la malla estructurada), cargas impuestas y goteo
 en la cara como GHB con la conductancia de media celda, recarga y pozos como WEL, zonas de K por centro de celda, S_s
 en STO con los mismos pasos geométricos; cargas interpoladas a la malla del kernel (campo «MODFLOW − kernel») y contraste
-en los centros de celda. Solo acuíferos confinados prismáticos alineados con los ejes y condiciones constantes. Hito
+en los centros de celda. Solo acuíferos confinados y condiciones constantes (dominios que no son una caja: DISV, abajo). Hito
 `validate_modflow.py`: zonas de K en serie exactas en ambos (1e-9), recarga 1e-5…3e-5 entre ellos (la parábola de Dupuit
 es aproximada para la recarga en la cara), goteo RMS 1.6e-3 (máximo en la arista carga / goteo, singular), pozo puntual
 campo lejano 1.9e-3, Theis en losa kernel −0.4…−0.8 % / MODFLOW +0.5…+1.0 %; por la cola acuífero 1000 × 50 × 50 m
@@ -1426,6 +1426,21 @@ pozo, nitrato con R y decaimiento: 13.4K celdas 36 s, 3.1e-2 del rango (1.8e-2 c
 560 s (cierre absoluto 1e-12 sobre c ~ 50 → cierre escalado por la concentración: 36 s), los ajustes del POST nunca
 llegaban al job (se leían del run del kernel) y el hash no los incluía; la rejilla de una malla no estructurada tenía
 una celda por coordenada distinta (617K celdas para 1.9K tetraedros → tope de 4 celdas por arista media).
+**MODFLOW 6 con DISV** (2026-12-01, `mf6/disv.py`): un acuífero que no llena su caja envolvente (paredes curvas, entrantes,
+base inclinada, espesor variable, acuñamientos) recibe una rejilla DISV en lugar del rechazo: celdas de Voronoi de una
+retícula rectangular recortadas a la planta (en el interior los rectángulos de la retícula, así que la conexión entre
+centros es perpendicular a la arista común como supone el CVFD de MODFLOW; una caja da exactamente la rejilla DIS) ×
+capas de igual fracción del espesor local, techo / base de cada celda = las superficies en su centroide (volumen
+exacto). Condiciones como en DIS (GHB de media celda con la distancia del generador a la pared, K normal a la pared con
+la elipse de MODFLOW, recarga sobre el área real del techo); `settings.grid` 'dis' | 'disv' fuerza una de las dos.
+Requisito: techo y base de un solo valor sobre la planta (una cavidad o un voladizo → 422). Encontrado: los triángulos
+de cuerda de una pared curva T10 no son verticales (|n_z| 0.02 con aristas de 40 m sobre R 500 m): con un umbral 1e-6
+contaban como techo / base y la pared quedaba con la mitad del área (isla 6 % fuera de Dupuit) → umbral ~6° y caras de
+pared asignadas al triángulo de pared más cercano; `QJ` en la triangulación de interpolación dejaba astillas con
+transformada NaN. Hito sección 1e de `validate_modflow.py`: DISV sobre la caja = DIS (|Δh| 2.7e-8 m); corona de Thiem
+MODFLOW 7.3e-3 → 5.4e-4 (orden 1.87), kernel ↔ MODFLOW 7.2e-3 → 4.1e-4; base inclinada vs Dupuit 2.7e-3 → 1.9e-4,
+kernel ↔ MODFLOW 4.5e-4; acuífero en L (lago, río con goteo, recarga) RMS 1.4e-3 → 6.8e-4; isla circular de Gmsh (pared
+curva) kernel ↔ MODFLOW 1e-3, ambos a 2e-3 de Dupuit; losa con cavidad rechazada. El transporte GWT sigue solo sobre DIS.
 **D-Flow FM** (`app/design/services/dflowfm/`, Delft3D FM Suite de Deltares, compilado desde sus fuentes oficiales:
 `docker/dflowfm.Dockerfile` documenta la cadena oneAPI 2026 → librerías → fm-suite, D-Flow FM 1.2.184): en Resultados un
 run de aguas someras 2D tiene un segundo botón, «Contrastar con D-Flow FM» (`POST /api/design/solver/<run>/dflowfm`, job
@@ -1446,8 +1461,8 @@ salinidad 7.6e-2, volumen ganado 6.671e5 / 6.667e5 m³; penacho a 10 km −0.16 
 despacio: −8.6 % con 400 m); por la cola bahía con marea, salinidad, E. coli y viento: η 5.5e-3 del rango, volumen final
 −5.4e-5, masa de E. coli −6.1e-4. Sin series de viento / vertidos.
 **D-Flow FM en capas σ** (2026-11-30, `dflowfm/case3d.py` + `service3d.py`): el mismo botón / job sobre un run estratificado (10.4) — `Kmx` L capas σ uniformes (las del kernel exactamente), salinidad / temperatura, UNESCO (`Idensform 2`; sin ley lineal en D-Flow FM → rechazo), cierre constante (`Vicoww`, `Dicoww`) o k-ε (informativo), ley logarítmica del fondo como White–Colebrook con k_s = 30·2z₀/e, vertidos en la capa del fondo / superficie / toda la columna (`zSource`; TELEMAC-3D no hace la columna). Encontrado: D-Flow FM no acepta un mapa UGRID como reinicio (estado inicial del hito = primer run con `MapFormat 1`, editado con h5py, `RestartFile`), tras el reinicio s1 = −999 en t = 0 (se reconstruye como fondo + H), el mapa en precisión simple metía 1e-7 en las capas (`NcMapDataPrecision double`). Contraste = el de TELEMAC-3D + perfiles por celda + contenidos exactos de sal / calor / especies. Hito `validate_dflowfm3d.py`: monte submarino 0.153 mm/s kernel / 4.47 mm/s D-Flow FM; seiche interno ω/(NH/L) 1.003 / 1.021; compuerta Fr fondo / superficie 0.459 / 0.461 vs 0.435 / 0.404; estuario η RMS 2.3e-2 del rango, S fondo 0.12, balance de agua 4e-14 (ū 0.21 informativo: seiche de arranque y remolinos laterales en la boca); vertidos masa = Q c t y el mismo reparto vertical; por la cola bahía 6 capas (k-ε, UNESCO, vertido cálido y dulce con E. coli en el fondo): η 8.7e-3 del rango, contenido de calor / sal +2.9e-3, masa de E. coli −7.8e-4, perfil en el emisario |ΔT| 0.003 °C.
-Pendiente: D-Water Quality, OpenFOAM interFoam / RANS / velocidad de un run de fluido en el transporte, MODFLOW con DISV / DISU
-para dominios no prismáticos, acuíferos libres, condiciones variables en el tiempo, reacciones entre especies en GWT.
+Pendiente: D-Water Quality, OpenFOAM interFoam / RANS / velocidad de un run de fluido en el transporte, MODFLOW DISU
+(dominios con voladizos / cavidades) y GWT sobre DISV, acuíferos libres, condiciones variables en el tiempo, reacciones entre especies en GWT.
 
 ### 10.9 Orden de implementación
 

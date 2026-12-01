@@ -156,11 +156,183 @@ def local(keep):
         worst = max(worst, abs(ek), abs(em))
         rows.append(f'{r:.0f} m: Theis {sT:.4f}, kernel {ek:+.1%}, MODFLOW {em:+.1%}')
     check(worst < 0.03, 'Theis (losa de una capa, 60 pasos geométricos, BE en ambos): ' + '; '.join(rows))
+    disv_cases(keep)
+
+
+def _l_mesh():
+    """L-shaped aquifer: two 300 × 100 m arms (the square x, y > 100 removed), 20 m thick, faces lake (x = 300),
+    river (y = 300), top."""
+    from app.design.services.fem import tet_batch as tb
+    from app.design.services.fem.mesh import FEMMesh
+    m0 = FEMMesh.generate_grid(np.linspace(0, 300, 31), np.linspace(0, 300, 31), np.linspace(0, 20, 5), order=2)
+    E = m0.elements
+    cen = m0.nodes[E[:, :4]].mean(1)
+    E = E[~((cen[:, 0] > 100) & (cen[:, 1] > 100))]
+    used = np.unique(E)
+    remap = -np.ones(len(m0.nodes), int)
+    remap[used] = np.arange(len(used))
+    X, E = m0.nodes[used], remap[E]
+    bf = tb.boundary_faces(E)
+    P = X[bf[:, :3]]
+    fs = {'lake': bf[np.all(np.abs(P[:, :, 0] - 300) < 1e-9, 1)], 'river': bf[np.all(np.abs(P[:, :, 1] - 300) < 1e-9, 1)],
+          'top': bf[np.all(np.abs(P[:, :, 2] - 20) < 1e-9, 1)]}
+    return FEMMesh(X, E, face_sets=fs, canonical=True)
+
+
+def _island_mesh(a, b, h):
+    """Unstructured T10 cylinder (Gmsh, curved wall) of radius a, thickness b; faces wall, top, bottom."""
+    import gmsh
+    from app.design.services.fem import tet_batch as tb
+    from app.design.services.fem.mesh import FEMMesh
+    from app.design.services.fem.tet_batch import GMSH_TET10_TO_INTERNAL
+    gmsh.initialize()
     try:
-        mm.box_of(FEMMesh.generate_ring(inner_radius=10.0, outer_radius=20.0, thickness=5.0, mesh_size=3.0, order=1))
-        check(False, 'dominio no prismático rechazado')
+        gmsh.option.setNumber('General.Terminal', 0)
+        gmsh.option.setNumber('General.NumThreads', 1)
+        gmsh.model.occ.addCylinder(0, 0, 0, 0, 0, b, a)
+        gmsh.model.occ.synchronize()
+        gmsh.option.setNumber('Mesh.MeshSizeMax', h)
+        gmsh.option.setNumber('Mesh.MeshSizeMin', h)
+        gmsh.model.mesh.generate(3)
+        gmsh.model.mesh.setOrder(2)
+        tags, xyz, _ = gmsh.model.mesh.getNodes()
+        X = np.zeros((int(tags.max()) + 1, 3))
+        X[tags.astype(int)] = xyz.reshape(-1, 3)
+        _, _, en = gmsh.model.mesh.getElements(3)
+        E = en[0].astype(int).reshape(-1, 10)[:, GMSH_TET10_TO_INTERNAL]
+    finally:
+        gmsh.finalize()
+    used = np.unique(E)
+    remap = -np.ones(len(X), int)
+    remap[used] = np.arange(len(used))
+    X, E = X[used], remap[E]
+    E = tb.canonicalize(X, E)
+    bf = tb.boundary_faces(E)
+    T = X[bf[:, :3]]
+    nz = np.cross(T[:, 1] - T[:, 0], T[:, 2] - T[:, 0])
+    nz = nz[:, 2] / np.linalg.norm(nz, axis=1)
+    fs = {'top': bf[nz > 0.5], 'bottom': bf[nz < -0.5], 'wall': bf[np.abs(nz) <= 0.5]}
+    return FEMMesh(X, E, face_sets=fs, canonical=True)
+
+
+def disv_cases(keep):
+    from app.design.services.fem.mesh import FEMMesh
+    from app.design.services.mf6 import model as mm
+    print('1e. Dominios que no son una caja → rejilla DISV (celdas de Voronoi de una retícula recortadas a la planta '
+          '× capas)')
+    # e1. DISV on a box = the DIS grid (same cells, conditions, heads)
+    m = FEMMesh.generate_grid(np.linspace(0, 300, 31), np.linspace(0, 40, 5), np.linspace(0, 10, 3), order=2)
+    spec = inline(m, material={'type': 'porous_medium', 'K': [1e-4, 5e-5, 1e-5]},
+                  bcs=[{'hydraulic_head': 10.0, 'face_set': 'x0'}, {'hydraulic_head': 5.0, 'face_set': 'x1'}],
+                  loads=[{'recharge': 2e-8, 'face_set': 'z1'}, {'well': {'rate': 1e-3, 'point': [152, 21, 5]}}])
+    _, out_d, _, md, hd, _ = contrast(spec, keep=keep)
+    _, out_v, _, mv, hv, _ = contrast(spec, {'grid': 'disv', 'cells': [30, 4, 2]}, keep=keep)
+    from scipy.spatial import cKDTree
+    dc, j = cKDTree(md['grid'].centres()).query(mv['grid'].centres())
+    dh = float(np.abs(hv[-1][1].reshape(-1) - hd[-1][1].reshape(-1)[j]).max())
+    check(dc.max() < 1e-6 and dh < 1e-6 and (md['n_ghb'], md['n_wel']) == (mv['n_ghb'], mv['n_wel']),
+          f'DISV sobre la caja = DIS: {mv["grid"].ncpl} celdas × {mv["grid"].nlay} capas en los mismos centros '
+          f'({dc.max():.0e} m), {mv["n_ghb"]} GHB / {mv["n_wel"]} WEL iguales, |Δh| {dh:.1e} m (IMS 1e-10)')
+    # e2. annulus between two head cylinders (curved walls): Thiem
+    r1, R, b, h1, h2 = 50.0, 200.0, 10.0, 10.0, 20.0
+
+    def sector(P):
+        return np.column_stack([P[:, 0] * np.cos(P[:, 1]), P[:, 0] * np.sin(P[:, 1]), P[:, 2]])
+    m = FEMMesh.generate_grid(np.geomspace(r1, R, 41), np.linspace(0, np.pi / 2, 41), [0, b], order=2, transform=sector)
+    spec = inline(m, material={'type': 'porous_medium', 'K': 1e-4},
+                  bcs=[{'hydraulic_head': h1, 'face_set': 'x0'}, {'hydraulic_head': h2, 'face_set': 'x1'}])
+
+    def thiem(P):
+        return h1 + (h2 - h1) * np.log(np.hypot(P[:, 0], P[:, 1]) / r1) / np.log(R / r1)
+    em, cm, rows = [], [], []
+    for cs in (10.0, 5.0, 2.5):
+        h, out, mesh, model, heads, _ = contrast(spec, {'cells': [int(R / cs), int(R / cs), 1]}, keep=keep)
+        e = float(np.abs(heads[-1][1].reshape(-1) - thiem(model['grid'].centres())).max() / (h2 - h1))
+        em.append(e)
+        cm.append(out['summary']['contrast']['rel_max'])
+        rows.append(f'{cs:g} m ({model["grid"].ncpl} celdas): MODFLOW {e:.1e}, kernel ↔ MODFLOW {cm[-1]:.1e}')
+    ek = float(np.abs(h - thiem(mesh.nodes)).max() / (h2 - h1))
+    order = np.log2(em[0] / em[2]) / 2
+    check(ek < 1e-5 and order > 1.6 and em[-1] < 1e-3 and cm[-1] < 1e-3 and cm[0] / cm[-1] > 8,
+          f'corona entre dos cilindros de carga (Thiem), kernel {ek:.1e}: ' + '; '.join(rows)
+          + f' (orden {order:.2f}; celdas cortadas por las paredes curvas)')
+    # e3. sloping base: thickness b0 → bL, heads at the two ends → Dupuit h = h1 + Δh ln(b/b0) / ln(bL/b0)
+    L, b0, bL, h1, h2 = 400.0, 5.0, 25.0, 30.0, 20.0
+
+    def tr(P):
+        return np.column_stack([P[:, 0], P[:, 1], 30.0 - (b0 + (bL - b0) * P[:, 0] / L) * (1 - P[:, 2])])
+    m = FEMMesh.generate_grid(np.linspace(0, L, 41), np.linspace(0, 40, 5), np.linspace(0, 1, 5), order=2, transform=tr)
+    spec = inline(m, material={'type': 'porous_medium', 'K': 1e-4},
+                  bcs=[{'hydraulic_head': h1, 'face_set': 'x0'}, {'hydraulic_head': h2, 'face_set': 'x1'}])
+
+    def dup(P):
+        return h1 + (h2 - h1) * np.log((b0 + (bL - b0) * P[:, 0] / L) / b0) / np.log(bL / b0)
+    em, rows = [], []
+    for nx in (20, 40, 80):
+        h, out, mesh, model, heads, _ = contrast(spec, {'cells': [nx, 4, 4]}, keep=keep)
+        em.append(float(np.abs(heads[-1][1].reshape(-1) - dup(model['grid'].centres())).max() / abs(h2 - h1)))
+        rows.append(f'{nx} columnas: MODFLOW {em[-1]:.1e}, kernel ↔ MODFLOW {out["summary"]["contrast"]["rel_max"]:.1e}')
+    ek = float(np.abs(h - dup(mesh.nodes)).max() / abs(h2 - h1))
+    c = out['summary']['contrast']
+    check(em[-1] < 5e-4 and np.log2(em[0] / em[2]) / 2 > 1.6 and c['rel_max'] < 1e-3,
+          'base inclinada (espesor 5 → 25 m, top / botm por celda): ' + '; '.join(rows)
+          + f'; kernel 3-D vs Dupuit {ek:.1e} (flujo vertical que Dupuit ignora)')
+    # e4. L-shaped aquifer: lake, leaky river, recharge (re-entrant corner)
+    spec = inline(_l_mesh(), material={'type': 'porous_medium', 'K': [2e-4, 2e-4, 2e-5]},
+                  bcs=[{'hydraulic_head': 50.0, 'face_set': 'lake'}],
+                  loads=[{'recharge': 1e-8, 'face_set': 'top'},
+                         {'leakage': {'conductance': 1e-6, 'head': 52.0}, 'face_set': 'river'}])
+    rows, cs_ = [], []
+    for cs in (10.0, 5.0):
+        _, out, _, model, _, _ = contrast(spec, {'cells': [int(300 / cs), int(300 / cs), 4]}, keep=keep)
+        c = out['summary']['contrast']
+        cs_.append(c)
+        rows.append(f'{cs:g} m ({model["grid"].ncpl} × {model["grid"].nlay}): máx {c["rel_max"]:.1e} / RMS '
+                    f'{c["rel_rms"]:.1e}')
+    check(cs_[-1]['rel_rms'] < 1e-3 and cs_[-1]['rel_max'] < 6e-3 and cs_[-1]['rel_rms'] < cs_[0]['rel_rms'],
+          f'acuífero en L (lago, río con goteo, recarga; rango {cs_[-1]["head_range_m"]:.2f} m): ' + '; '.join(rows)
+          + ' (el máximo en la esquina entrante)')
+    # e5. unstructured T10 island (Gmsh, curved wall): recharge on top, sea level on the wall → Dupuit
+    #     h = h0 + R (a² − r²) / (4 K b)
+    a, b, K, Rr, h0 = 500.0, 20.0, 1e-4, 1e-8, 0.0
+    mesh_i = _island_mesh(a, b, 40.0)
+    spec = inline(mesh_i, material={'type': 'porous_medium', 'K': K},
+                  bcs=[{'hydraulic_head': h0, 'face_set': 'wall'}], loads=[{'recharge': Rr, 'face_set': 'top'}])
+    hmax = Rr * a * a / (4 * K * b)
+    rows, cs_ = [], []
+    for cells in (50, 100):
+        h, out, mesh, model, heads, _ = contrast(spec, {'cells': [cells, cells, 2]}, keep=keep)
+        c = out['summary']['contrast']
+        cs_.append(c)
+        C = model['grid'].centres()
+        em = float(np.abs(heads[-1][1].reshape(-1) - (h0 + Rr * (a * a - (C[:, 0] ** 2 + C[:, 1] ** 2)) / (4 * K * b)))
+                   .max() / hmax)
+        rows.append(f'{2 * a / cells:g} m ({model["grid"].ncpl} × 2): MODFLOW vs Dupuit {em:.1e}, kernel ↔ MODFLOW '
+                    f'{c["rel_max"]:.1e} / RMS {c["rel_rms"]:.1e}')
+    rk = np.hypot(mesh.nodes[:, 0], mesh.nodes[:, 1])
+    ek = float(np.abs(h - (h0 + Rr * (a * a - rk ** 2) / (4 * K * b))).max() / hmax)
+    # both codes sit ~2e-3 off Dupuit (the top recharge adds a vertical gradient Dupuit ignores) and the kernel mesh is
+    # 40 m: the contrast does not keep falling with the MODFLOW cell size, it stays inside that band
+    check(all(c_['rel_max'] < 5e-3 for c_ in cs_) and em < 5e-3,
+          f'isla circular, malla T10 de Gmsh ({mesh_i.n_elements} tets, pared curva), recarga y nivel del mar: '
+          + '; '.join(rows) + f'; kernel vs Dupuit {ek:.1e}')
+    # e6. a quarter ring standing on its base → DISV; a slab with a cavity (a vertical line crosses it twice) → refused
+    ring = FEMMesh.generate_ring(inner_radius=10.0, outer_radius=20.0, thickness=5.0, mesh_size=3.0, order=1)
+    m = FEMMesh.generate_grid(np.linspace(0, 100, 11), np.linspace(0, 20, 3), np.linspace(0, 30, 7), order=1)
+    cen = m.nodes[m.elements].mean(1)
+    E = m.elements[~((cen[:, 0] > 30) & (cen[:, 0] < 70) & (cen[:, 2] > 10) & (cen[:, 2] < 20))]
+    cavity = FEMMesh(m.nodes, E, canonical=True)
+    try:
+        g = mm.make_grid(ring, {})[0]
+        g_ok = g.kind == 'DISV'
+    except mm.ModelError:
+        g_ok = False
+    try:
+        mm.make_grid(cavity, {})
+        check(False, 'losa con cavidad rechazada')
     except mm.ModelError as e:
-        check(True, f'dominio no prismático rechazado: «{str(e)[:90]}…»')
+        check(g_ok, f'cuarto de anillo apoyado en su base → DISV; losa con una cavidad interior rechazada: '
+              f'«{str(e)[:90]}…»')
 
 def server():
     from app import create_app
@@ -226,6 +398,22 @@ def server():
             runs = c.get(f'{V}/runs?graph_id={gid}').get_json()['runs']
             mr = next(x for x in runs if x['run_id'] == mid)
             check(mr['purpose'] == 'mf6' and mr['parent_run_id'] == rid, 'el run MODFLOW cuelga del run del kernel')
+            # the same aquifer on a DISV grid (Voronoi cells of the lattice: here the box, so rectangles)
+            r = c.post(f'{V}/{rid}/modflow', json={'settings': {'grid': 'disv'}})
+            if r.status_code == 202:
+                vid = r.get_json()['run_id']
+                st = wait(vid)
+                rv = c.get(f'{V}/{vid}/results').get_json()
+                sv = rv.get('summary') or {}
+                kv, mv = sv.get('contrast') or {}, sv.get('modflow') or {}
+                check(st == 'done' and mv.get('discretization') == 'DISV' and (kv.get('rel_max') or 1) < 1e-2,
+                      f'rejilla DISV por la cola: {mv.get("grid")} (celdas × capas), |Δh| máx '
+                      f'{kv.get("rel_max", float("nan")):.1e} / RMS {kv.get("rel_rms", float("nan")):.1e} del rango; '
+                      f'run distinto del DIS ({vid != mid})' + ('' if st == 'done' else f' — {st}: {rv.get("error_message")}'))
+            else:
+                check(False, f'POST /modflow con grid disv → {r.status_code} {r.get_json()}')
+            r = c.post(f'{V}/{rid}/modflow', json={'settings': {'grid': 'disu'}})
+            check(r.status_code == 422, f'settings grid «disu» → {r.status_code}')
         r = c.post(f'{V}/{rid}/calculix')
         check(r.status_code == 422, f'CalculiX sobre un run Darcy → {r.status_code}')
         g2 = c.post(f'{G}/', json={'name': 'HITO 10.8 viga', 'tier': 1}).get_json()['id']
@@ -251,10 +439,14 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--no-server', action='store_true')
     ap.add_argument('--keep', action='store_true')
+    ap.add_argument('--disv-only', action='store_true', help='solo la sección 1e (DISV) y el servidor')
     a = ap.parse_args()
     sys.stdout.reconfigure(encoding='utf-8')
     t0 = time.perf_counter()
-    local(a.keep)
+    if a.disv_only:
+        disv_cases(a.keep)
+    else:
+        local(a.keep)
     if not a.no_server:
         server()
     print(f'({time.perf_counter() - t0:.0f} s)')

@@ -59,8 +59,9 @@ def command(workdir: str) -> list:
     exe = shutil.which('mf6') or shutil.which('mf6.exe')
     if exe:
         return [exe]
-    if shutil.which('docker'):
-        return ['docker', 'run', '--rm', '-v', f'{os.path.abspath(workdir)}:/work', '-w', '/work',
+    docker = shutil.which('docker')
+    if docker:                       # absolute path: a bare 'docker' failed once in CreateProcess (WinError 2)
+        return [docker, 'run', '--rm', '-v', f'{os.path.abspath(workdir)}:/work', '-w', '/work',
                 _cfg('MF6_DOCKER_IMAGE', DEFAULT_IMAGE), '/opt/conda/bin/mf6']
     raise MF6Error('MODFLOW 6 no está disponible en este worker: instala mf6 (conda-forge «modflow6»), define '
                    'MF6_COMMAND o construye la imagen Docker caeviewer-mf6 (docker/modflow.Dockerfile).')
@@ -71,7 +72,8 @@ def available() -> dict:
         cmd = command(tempfile.gettempdir())
     except MF6Error as e:
         return {'available': False, 'reason': str(e)}
-    return {'available': True, 'via': 'docker' if cmd[0] == 'docker' else 'local', 'command': cmd[0]}
+    via = 'docker' if os.path.splitext(os.path.basename(cmd[0]))[0].lower() == 'docker' else 'local'
+    return {'available': True, 'via': via, 'command': cmd[0]}
 
 
 def is_transport(spec: dict) -> bool:
@@ -110,6 +112,8 @@ def run_mf6(model: dict, workdir: str, timeout: float | None = None) -> dict:
                            timeout=float(timeout or _cfg('MF6_TIMEOUT_S', DEFAULT_TIMEOUT_S)))
     except subprocess.TimeoutExpired:
         raise MF6Error('MODFLOW 6 superó el tiempo máximo.') from None
+    except OSError as e:
+        raise MF6Error(f'No se pudo lanzar MODFLOW 6 ({cmd[0]}): {e}') from None
     wall = time.perf_counter() - t0
     out = (r.stdout or '') + (r.stderr or '')
     hds = os.path.join(workdir, 'gwf.hds')
@@ -160,7 +164,8 @@ def build_result(mesh, model: dict, heads: list, kernel: tuple | None, spec: dic
          'mesh_hash': mesh_hash(mesh.nodes, mesh.elements), 'result_hash': array_hash(hmf),
          'darcy': {'steady': not transient, 'min_head_m': float(hmf.min()), 'max_head_m': float(hmf.max())},
          'modflow': {'version': info['version'], 'wall_s': info['wall_s'], 'command': info['command'],
-                     'cells': int(np.prod(grid.n)), 'grid': list(grid.n), 'n_ghb': model['n_ghb'],
+                     'cells': int(np.prod(grid.n)), 'grid': list(grid.n), 'discretization': grid.kind,
+                     'notes': model.get('notes') or [], 'n_ghb': model['n_ghb'],
                      'n_wel': model['n_wel'], 'budget_discrepancy_pct': info.get('discrepancy'),
                      'scheme': 'backward Euler' if transient else 'steady', 'adapter_version': MF6_ADAPTER_VERSION}}
     fields = [{'key': 'h', 'label': 'Carga hidráulica (MODFLOW 6)', 'unit': 'm', 'series': bool(out_times)}]
@@ -178,7 +183,7 @@ def build_result(mesh, model: dict, heads: list, kernel: tuple | None, spec: dic
         hk = k_H[-1]
         hk_c = np.einsum('nj,nj->n', N, hk[mesh.elements[el]])
         keep = np.ones(len(C), bool)
-        hmax = max(float(d.max()) for d in grid.d)
+        hmax = grid.hmax
         for w in model['wells']:
             p = C[np.ravel_multi_index(w, grid.n)]
             keep &= np.linalg.norm(C - p, axis=1) > WELL_EXCLUSION * hmax

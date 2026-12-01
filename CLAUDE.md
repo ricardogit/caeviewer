@@ -1208,8 +1208,35 @@ positive pushes inward), `gravity` (uses material rho). Solid elements have tran
   point well, far field 1.9e-3; Theis in a one-layer slab (60 geometric steps, BE) kernel −0.4…−0.8 %, MODFLOW
   +0.5…+1.0 %; non-prismatic domain refused; server: graph aquifer 1000 × 50 × 50 m (river, lake, recharge, well) →
   688 cells, |Δh| max 4.3e-3 / RMS 1.3e-3 of the range, CalculiX on a Darcy run and MODFLOW on a structural run → 422.
-  Tests `tests/test_mf6.py`, `CalculixTools.test.jsx`. Not done: DISV / DISU (non-prismatic domains), unconfined layers,
+  Tests `tests/test_mf6.py`, `CalculixTools.test.jsx`. Not done: DISU (overhangs / cavities), unconfined layers,
   time-varying conditions (transport: GWT below).
+  **DISV** (`mf6/disv.py`, DB-free; `model.make_grid`: DIS when the mesh fills its bounding box, else DISV; settings
+  `grid` 'dis' | 'disv' forces one, the route accepts it): domain = **single-valued top and bottom** over the footprint
+  (boundary faces with |n_z| < `WALL_TOL` 0.1 are walls — the chord triangles of a curved T10 wall tilt by sagitta /
+  height, 0.02 for 40 m edges on R 500 m: a 1e-6 threshold made them top / bottom and halved the wall area —; the up /
+  down faces' projected areas must each equal the footprint's, `AREA_TOL` 1e-3, else ModelError: cavity / overhang).
+  Footprint = shapely union of the projected top triangles; plan cells = **Voronoi cells of a rectangular lattice**
+  (`cells` [nx, ny, nlay] over the footprint box, default the mean edge; lattice points within `MARGIN` 0.25 h of a wall
+  dropped) clipped to it (interior = the lattice rectangles, so generator connections are perpendicular to the shared
+  edge as MODFLOW's CVFD assumes; a box gives the DIS cells), split regions keep the generator's piece (lost area > 1e-6
+  → error), vertices snapped by KD-tree pairs (shared edges), rings clockwise; `nlay` equal fractions of the local
+  thickness, top / bottom at the plan **centroid** (exact volume). `VGrid`: ids (c, l) → MODFLOW `layer cell`, arrays
+  (ncpl, nlay), `mf_order`, `store` (head records ncol = ncpl), `cell_of` = nearest generator, `candidate_faces` (wall
+  faces per layer: area = edge × layer thickness at the edge, half = generator ↔ edge distance, K_n = k11 k22 / (k22 n_x²
+  + k11 n_y²); top / bottom: plan area / |n_z|, K33) — top / bottom matched by `on_triangles`, walls by the **nearest wall
+  triangle** (`Prism.nearest_wall`, exact point–triangle distance) and its face set; `interpolate` = linear on the
+  generators' Delaunay triangles (default qhull options: `QJ` made slivers of collinear hull points with a NaN
+  transform; outside → nearest non-degenerate triangle, linear extrapolation; one row → 1-D) × linear between layer
+  centres in σ. Summary `modflow.discretization` DIS | DISV + `notes`; UI row «Rejilla». GWT on a DISV flow model →
+  ModelError (GWT stays DIS). Hito section 1e of `validate_modflow.py [--disv-only]` (~50 s): DISV on a box = DIS (same
+  centres, GHB / WEL, |Δh| 2.7e-8 m); Thiem annulus (curved walls) MODFLOW 7.3e-3 → 2.1e-3 → 5.4e-4 at 10 / 5 / 2.5 m
+  (order 1.87), kernel ↔ MODFLOW 7.2e-3 → 4.1e-4; sloping base 5 → 25 m vs Dupuit 2.7e-3 → 1.9e-4, kernel ↔ MODFLOW
+  4.5e-4 (the 3-D kernel is 5.4e-4 off Dupuit); L-shaped aquifer (lake, leaky river, recharge) max 7.0e-3 → 4.2e-3 / RMS
+  1.4e-3 → 6.8e-4 (max at the re-entrant corner); unstructured Gmsh T10 island (curved wall, recharge, sea level)
+  kernel ↔ MODFLOW 1e-3, both ~2e-3 off Dupuit (top recharge adds a vertical gradient); slab with a cavity refused;
+  server: the graph aquifer with `grid: 'disv'` through the queue, `grid: 'disu'` → 422. A point well near which the
+  contrast grows with refinement is left out (3-D point sink on the fixed kernel mesh vs a cell sink). Tests
+  `tests/test_mf6.py` (DISV block).
 - **MODFLOW 6 GWT** (FASE 10.8, `app/design/services/mf6/gwt.py`, DB-free): the same `POST /<run>/modflow` on a done
   **aquifer transport** run (material `scalar_transport` + `porous`, velocity `{run_id}` of a steady Darcy run) → one
   simulation with the Darcy run's flow model (`model.build`) + one GWT model per species (GWF6-GWT6 exchanges: MODFLOW

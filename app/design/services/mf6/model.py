@@ -1,8 +1,9 @@
 """MODFLOW 6 model of a Darcy study (FASE 10.8), DB-free: structured grid, input files, head file reader.
 
-The study (``mesh`` + the ``porous_medium`` spec of FASE 10.6) must be a **box aligned with the axes** (parametric
-grid / cantilever / any tet mesh whose volume is its bounding box). MODFLOW's grid (DIS, confined: ``icelltype`` 0,
-``iconvert`` 0) covers the box: the cell lines are the structured study mesh's grid lines (``grid_lines``: the unique
+A study (``mesh`` + the ``porous_medium`` spec of FASE 10.6) that is a **box aligned with the axes** (parametric
+grid / cantilever / any tet mesh whose volume is its bounding box) gets a DIS grid (confined: ``icelltype`` 0,
+``iconvert`` 0); any other vertical prism in plan (curved / re-entrant walls, sloping base) gets a DISV grid
+(``disv.py``: Voronoi cells of a lattice clipped to the footprint × layers, same conditions). DIS: the cell lines are the structured study mesh's grid lines (``grid_lines``: the unique
 corner coordinates when they form a tensor grid), else ``cells`` per axis; ``refine`` subdivides.
 
 Conditions, all applied **at the box faces** like the finite elements do:
@@ -74,12 +75,34 @@ def grid_lines(mesh, box, cells=None, refine: int = 1) -> list:
 class Grid:
     """Tensor grid; index (i, j, k) along x, y, z. MODFLOW: column = i, row = ny − j (row 1 at max y), layer = nz − k
     (layer 1 on top)."""
+    kind = 'DIS'
 
     def __init__(self, lines):
         self.lines = [np.asarray(u, float) for u in lines]
         self.d = [np.diff(u) for u in self.lines]
         self.c = [0.5 * (u[1:] + u[:-1]) for u in self.lines]
         self.n = tuple(len(x) for x in self.d)
+        self.hmax = max(float(d.max()) for d in self.d)
+
+    def mf_order(self, A) -> np.ndarray:
+        """(nx, ny, nz) → MODFLOW order (layer, row, column)."""
+        return np.transpose(np.asarray(A).reshape(self.n)[:, ::-1, ::-1], (2, 1, 0)).ravel()
+
+    def store(self, H, vals, nrow, ncol, ilay):
+        H[:, :, self.n[2] - ilay] = vals.reshape(nrow, ncol)[::-1].T
+
+    def volumes(self) -> np.ndarray:
+        return np.einsum('i,j,k->ijk', *self.d).reshape(-1)
+
+    def dis_text(self, box) -> str:
+        nx, ny, nz = self.n
+        (x0, y0, z0), _ = box
+        zl = self.lines[2]
+        return (f'BEGIN options\n  LENGTH_UNITS meters\n  XORIGIN {x0:.15g}\n  YORIGIN {y0:.15g}\nEND options\n'
+                f'BEGIN dimensions\n  NLAY {nz}\n  NROW {ny}\n  NCOL {nx}\nEND dimensions\n'
+                'BEGIN griddata\n  delr\n    INTERNAL\n' + _arr(self.d[0]) + '\n  delc\n    INTERNAL\n'
+                + _arr(self.d[1][::-1]) + f'\n  top\n    CONSTANT {zl[-1]:.15g}\n  botm LAYERED\n'
+                + '\n'.join(f'    CONSTANT {z:.15g}' for z in zl[-2::-1]) + '\nEND griddata\n')
 
     def centres(self) -> np.ndarray:
         X, Y, Z = np.meshgrid(*self.c, indexing='ij')
@@ -140,20 +163,53 @@ def on_triangles(points, nodes, tris, tol) -> np.ndarray:
     return out
 
 
-def face_cells(grid: Grid, mesh, face_set):
-    """Cell faces of the box sides whose centre lies on the face set → (idx (m,3), areas, half widths, axis)."""
+def face_cells(grid, mesh, face_set, K=None):
+    """Boundary cell faces whose centre lies on the face set → [(idx (m,3) | (m,2), areas, half widths, K normal to
+    the face (None without ``K``))]."""
     from app.design.services.fem.assembler import _face_tris
     tris = _face_tris(mesh, face_set)
     tol = 1e-6 * float(np.ptp(mesh.nodes, axis=0).max())
     out = []
-    for side in SIDES:
-        idx, cen, area, half = grid.side_faces(side)
-        m = on_triangles(cen, mesh.nodes, tris, tol)
+    if grid.kind == 'DISV':
+        idx, cen, area, half, kn, lat = grid.candidate_faces(K if K is not None else np.ones(grid.n + (3,)))
+        m = np.zeros(len(idx), bool)
+        m[~lat] = on_triangles(cen[~lat], mesh.nodes, tris, tol)
+        m[lat] = grid.wall_member(cen[lat], tris)
         if m.any():
-            out.append((idx[m], area[m], half[m], SIDES[side][0]))
+            out.append((idx[m], area[m], half[m], kn[m]))
+    else:
+        for side in SIDES:
+            idx, cen, area, half = grid.side_faces(side)
+            m = on_triangles(cen, mesh.nodes, tris, tol)
+            if m.any():
+                ax = SIDES[side][0]
+                kn = K[idx[m, 0], idx[m, 1], idx[m, 2], ax] if K is not None else None
+                out.append((idx[m], area[m], half[m], kn))
     if not out:
-        raise ModelError(f'MODFLOW 6: las caras «{face_set}» no están en el contorno de la caja.')
+        raise ModelError(f'MODFLOW 6: las caras «{face_set}» no están en el contorno del acuífero.')
     return out
+
+
+def make_grid(mesh, settings: dict):
+    """(grid, box): DIS on the study box when the mesh fills its bounding box, else DISV (vertical prism in plan);
+    ``settings['grid']`` 'dis' | 'disv' forces one (DISV on a box = the DIS cells)."""
+    kind = (settings.get('grid') or '').lower() or None
+    try:
+        box = box_of(mesh)
+    except ModelError:
+        if kind == 'dis':
+            raise
+        box = None
+    if box is not None and kind != 'disv':
+        return Grid(grid_lines(mesh, box, settings.get('cells'), int(settings.get('refine') or 1))), box
+    from .disv import PrismError, build_grid
+    try:
+        g = build_grid(mesh, settings)
+    except PrismError as e:
+        raise ModelError(str(e)) from None
+    if g.ncpl * g.nlay > MAX_CELLS:
+        raise ModelError(f'MODFLOW 6: {g.ncpl * g.nlay:,} celdas (máximo {MAX_CELLS:,}).')
+    return g, box
 
 
 # ── properties ───────────────────────────────────────────────────────────────────────────────────────────────────
@@ -184,8 +240,8 @@ def _arr(a, per_line=10) -> str:
 
 
 def _layered(K3d, grid) -> str:
-    """Values in MODFLOW order (layer, row, column) from (nx, ny, nz)."""
-    return _arr(np.transpose(K3d[:, ::-1, ::-1], (2, 1, 0)))
+    """Values in MODFLOW order (layer, row, column | layer, cell) from the grid's cell array."""
+    return _arr(grid.mf_order(K3d))
 
 
 def build(mesh, spec: dict, settings: dict | None = None) -> dict:
@@ -197,18 +253,18 @@ def build(mesh, spec: dict, settings: dict | None = None) -> dict:
     for c in list(spec.get('bcs') or []) + list(spec.get('loads') or []):
         if c.get('history'):
             raise ModelError('MODFLOW 6: condiciones variables en el tiempo (history) no incluidas en el contraste.')
-    box = box_of(mesh)
-    grid = Grid(grid_lines(mesh, box, settings.get('cells'), int(settings.get('refine') or 1)))
+    grid, box = make_grid(mesh, settings)
     K, med = cell_K(grid, mat)
-    nx, ny, nz = grid.n
     ghb, wel, wells, notes = [], [], [], []
+    if grid.kind == 'DISV':
+        notes.append(f'Rejilla DISV: {grid.ncpl} celdas de Voronoi en planta × {grid.nlay} capas (el acuífero no es '
+                     'una caja).')
     for b in spec.get('bcs') or []:
         if 'hydraulic_head' not in b:
             raise ModelError('MODFLOW 6: solo carga hidráulica impuesta como condición de contorno.')
         if 'face_set' not in b:
             raise ModelError('MODFLOW 6: carga impuesta sobre caras (face_set), no sobre conjuntos de nodos.')
-        for idx, area, half, ax in face_cells(grid, mesh, b['face_set']):
-            Kn = K[idx[:, 0], idx[:, 1], idx[:, 2], ax]
+        for idx, area, half, Kn in face_cells(grid, mesh, b['face_set'], K):
             for t, A, hh, kn in zip(idx, area, half, Kn):
                 ghb.append((tuple(t), float(b['hydraulic_head']), kn * A / hh, 'head', b['face_set']))
     for ld in spec.get('loads') or []:
@@ -231,8 +287,7 @@ def build(mesh, spec: dict, settings: dict | None = None) -> dict:
                     wel.append((tuple(t), float(ld['recharge']) * A, 'recharge', ld['face_set']))
         elif 'leakage' in ld:
             C, he = float(ld['leakage'].get('conductance', 0.0)), float(ld['leakage'].get('head', 0.0))
-            for idx, area, half, ax in face_cells(grid, mesh, ld['face_set']):
-                Kn = K[idx[:, 0], idx[:, 1], idx[:, 2], ax]
+            for idx, area, half, Kn in face_cells(grid, mesh, ld['face_set'], K):
                 for t, A, hh, kn in zip(idx, area, half, Kn):
                     if C > 0:
                         ghb.append((tuple(t), he, 1.0 / (1.0 / (C * A) + hh / (kn * A)), 'leakage',
@@ -265,7 +320,7 @@ def build(mesh, spec: dict, settings: dict | None = None) -> dict:
                     'BEGIN nonlinear\n  OUTER_DVCLOSE 1e-9\n  OUTER_MAXIMUM 50\nEND nonlinear\n'
                     'BEGIN linear\n  INNER_MAXIMUM 2000\n  INNER_DVCLOSE 1e-10\n  INNER_RCLOSE 1e-11\n'
                     '  LINEAR_ACCELERATION CG\nEND linear\n')
-    pk = ['  DIS6 gwf.dis dis', '  NPF6 gwf.npf npf', '  IC6 gwf.ic ic']
+    pk = ['  DISV6 gwf.disv disv' if grid.kind == 'DISV' else '  DIS6 gwf.dis dis', '  NPF6 gwf.npf npf', '  IC6 gwf.ic ic']
     if transient:
         pk.append('  STO6 gwf.sto sto')
     if ghb:
@@ -274,13 +329,10 @@ def build(mesh, spec: dict, settings: dict | None = None) -> dict:
         pk.append('  WEL6 gwf.wel wel')
     pk.append('  OC6 gwf.oc oc')
     f['gwf.nam'] = 'BEGIN options\nEND options\nBEGIN packages\n' + '\n'.join(pk) + '\nEND packages\n'
-    (x0, y0, z0), _ = box
-    zl = grid.lines[2]
-    f['gwf.dis'] = (f'BEGIN options\n  LENGTH_UNITS meters\n  XORIGIN {x0:.15g}\n  YORIGIN {y0:.15g}\nEND options\n'
-                    f'BEGIN dimensions\n  NLAY {nz}\n  NROW {ny}\n  NCOL {nx}\nEND dimensions\n'
-                    'BEGIN griddata\n  delr\n    INTERNAL\n' + _arr(grid.d[0]) + '\n  delc\n    INTERNAL\n'
-                    + _arr(grid.d[1][::-1]) + f'\n  top\n    CONSTANT {zl[-1]:.15g}\n  botm LAYERED\n'
-                    + '\n'.join(f'    CONSTANT {z:.15g}' for z in zl[-2::-1]) + '\nEND griddata\n')
+    if grid.kind == 'DISV':
+        f['gwf.disv'] = grid.dis_text()
+    else:
+        f['gwf.dis'] = grid.dis_text(box)
     f['gwf.npf'] = ('BEGIN options\nEND options\nBEGIN griddata\n  icelltype\n    CONSTANT 0\n'
                     '  k\n    INTERNAL\n' + _layered(K[..., 0], grid) + '\n  k22\n    INTERNAL\n'
                     + _layered(K[..., 1], grid) + '\n  k33\n    INTERNAL\n' + _layered(K[..., 2], grid)
@@ -302,8 +354,7 @@ def build(mesh, spec: dict, settings: dict | None = None) -> dict:
 
 
 def _cid(grid, t):
-    lay, row, col = grid.mf(*t)
-    return f'{lay} {row} {col}'
+    return ' '.join(str(v) for v in grid.mf(*t))
 
 
 def ghb_text(grid, rows, aux: list | None = None) -> str:
@@ -336,7 +387,6 @@ def write(model: dict, workdir: str) -> None:
 def read_heads(path: str, grid: Grid, text: bytes = b'HEAD') -> list:
     """[(totim, H (nx, ny, nz))] from a binary head / concentration file (double precision, one record per layer;
     ``text`` = the record label to keep: HEAD, CONCENTRATION)."""
-    nx, ny, nz = grid.n
     out = {}
     with open(path, 'rb') as fh:
         data = fh.read()
@@ -350,8 +400,8 @@ def read_heads(path: str, grid: Grid, text: bytes = b'HEAD') -> list:
         pos += 8 * n
         if text not in label.upper():
             continue
-        H = out.setdefault(totim, np.zeros((nx, ny, nz)))
-        H[:, :, nz - ilay] = vals.reshape(nrow, ncol)[::-1].T
+        H = out.setdefault(totim, np.zeros(grid.n))
+        grid.store(H, vals, nrow, ncol, ilay)
     return sorted(out.items())
 
 
@@ -371,7 +421,10 @@ def read_budget_discrepancy(lst_path: str) -> float | None:
 
 
 def interpolate(grid: Grid, H: np.ndarray, pts: np.ndarray) -> np.ndarray:
-    """Trilinear interpolation of cell-centred heads (linear extrapolation in the outer half cells)."""
+    """Trilinear interpolation of cell-centred heads (linear extrapolation in the outer half cells); DISV grids
+    interpolate themselves (plan Delaunay of the generators × layers)."""
+    if grid.kind == 'DISV':
+        return grid.interpolate(H, pts)
     from scipy.interpolate import RegularGridInterpolator
     axes, Hx = [], H
     for a in range(3):

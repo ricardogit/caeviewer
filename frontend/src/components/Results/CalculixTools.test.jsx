@@ -122,6 +122,11 @@ describe('CalculiX contrast (FASE 11.11)', () => {
     expect(rows[1][1]).toContain('0.430 % del rango 3.66 m');
     expect(rows[2][0]).toBe('Piezómetro P1');
     expect(rows[2][1]).toMatch(/^h 10\.036 \(kernel\) \/ 10\.03[01] m \(MODFLOW\)$/);
+    const dv = modflowRows({ modflow: { version: '6.8.1', wall_s: 1.2, cells: 3848, grid: [1924, 2], scheme: 'steady',
+      discretization: 'DISV' }, contrast: { kind: 'darcy', max_abs_dh_m: 0.001, rel_max: 1e-3, rel_rms: 2e-4,
+      head_range_m: 0.31 } });
+    expect(dv[0][1]).toContain('3848 celdas (DISV: 1924 en planta × 2 capas)');
+    expect(dv[1]).toEqual(['Rejilla', expect.stringContaining('Voronoi')]);
     expect(solverFor({ physics: ['darcy'] })).toBe('modflow');
     expect(solverFor({ physics: ['structural'] })).toBe('calculix');
     expect(solverFor({ physics: ['thermal'] })).toBe('calculix');

@@ -69,6 +69,9 @@ def build(mesh, flow_spec: dict, spec: dict, porosity_flow=None, settings: dict 
     if flow_spec.get('time'):
         raise ModelError('MODFLOW 6 (GWT): el run de Darcy debe ser estacionario.')
     flow = mm.build(mesh, flow_spec, settings)
+    if flow['grid'].kind != 'DIS':
+        raise ModelError('MODFLOW 6 (GWT): el transporte se contrasta en acuíferos en caja (rejilla DIS); la rejilla '
+                         'DISV de dominios no prismáticos solo cubre el flujo.')
     inlet = (settings or {}).get('inlet') or 'inflow'
     if inlet not in ('inflow', 'fixed'):
         raise ModelError("MODFLOW 6 (GWT): inlet 'inflow' | 'fixed'.")

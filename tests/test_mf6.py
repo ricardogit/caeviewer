@@ -225,3 +225,118 @@ def test_contrast_hash_includes_the_settings():
     assert svc.run_hash('abc') == svc.run_hash('abc', None) == svc.run_hash('abc', {})
     assert svc.run_hash('abc', {'inlet': 'fixed'}) != svc.run_hash('abc')
     assert svc.run_hash('abc', {'refine': 2, 'inlet': 'fixed'}) == svc.run_hash('abc', {'inlet': 'fixed', 'refine': 2})
+
+
+# ── DISV (domains that are not a box) ────────────────────────────────────────────────────────────────────────────
+def _l_mesh():
+    from app.design.services.fem import tet_batch as tb
+    m0 = FEMMesh.generate_grid(np.linspace(0, 30, 7), np.linspace(0, 30, 7), np.linspace(0, 4, 3), order=1)
+    cen = m0.nodes[m0.elements].mean(1)
+    E = m0.elements[~((cen[:, 0] > 10) & (cen[:, 1] > 10))]
+    used = np.unique(E)
+    remap = -np.ones(len(m0.nodes), int)
+    remap[used] = np.arange(len(used))
+    X, E = m0.nodes[used], remap[E]
+    bf = tb.boundary_faces(E)
+    P = X[bf[:, :3]]
+    fs = {'lake': bf[np.all(np.abs(P[:, :, 0] - 30) < 1e-9, 1)], 'top': bf[np.all(np.abs(P[:, :, 2] - 4) < 1e-9, 1)]}
+    return FEMMesh(X, E, face_sets=fs, canonical=True)
+
+
+def _annulus(r1=5.0, r2=20.0, nr=8, nt=8, b=2.0):
+    def sector(P):
+        return np.column_stack([P[:, 0] * np.cos(P[:, 1]), P[:, 0] * np.sin(P[:, 1]), P[:, 2]])
+    return FEMMesh.generate_grid(np.linspace(r1, r2, nr + 1), np.linspace(0, np.pi / 2, nt + 1), [0, b], order=2,
+                                 transform=sector)
+
+
+def test_disv_on_a_box_is_the_dis_grid():
+    from scipy.spatial import cKDTree
+    m = _mesh()
+    spec = _spec(m, loads=[{'face_set': 'z1', 'recharge': 1e-8}])
+    md = mm.build(m, spec)
+    mv = mm.build(m, spec, {'grid': 'disv', 'cells': [6, 2, 2]})
+    g = mv['grid']
+    assert g.kind == 'DISV' and g.n == (12, 2)
+    d, _ = cKDTree(md['grid'].centres()).query(g.centres())
+    assert d.max() < 1e-6                                            # footprint union round-off (1e-8 m)
+    assert np.allclose(g.area, 50.0) and np.allclose(g.volumes().sum(), 60 * 10 * 10)
+    assert 'gwf.disv' in mv['files'] and 'DISV6' in mv['files']['gwf.nam'] and 'NCPL 12' in mv['files']['gwf.disv']
+    assert (mv['n_ghb'], mv['n_wel']) == (md['n_ghb'], md['n_wel'])
+    assert sorted(r[2] for r in mv['ghb']) == pytest.approx(sorted(r[2] for r in md['ghb']), rel=1e-7)
+    assert mm._cid(g, (3, 1)) == '2 4'
+
+
+def test_disv_l_shape_cells_cover_the_footprint():
+    m = _l_mesh()
+    g, box = mm.make_grid(m, {'cells': [6, 6, 2]})
+    assert box is None and g.kind == 'DISV'
+    assert g.area.sum() == pytest.approx(30 * 30 - 20 * 20, rel=1e-12)
+    for ids in g.cells:                                              # clockwise rings
+        P = g.verts[ids]
+        assert 0.5 * np.sum(P[:, 0] * np.roll(P[:, 1], -1) - np.roll(P[:, 0], -1) * P[:, 1]) < 0
+    E = g.boundary_edges()
+    L = sum(np.linalg.norm(g.verts[a] - g.verts[b]) for _, a, b in E)
+    assert L == pytest.approx(4 * 30 - 2 * 20 + 2 * 20 - 0, rel=1e-12)    # the L's perimeter: 120 m
+    model = mm.build(m, _spec(m, bcs=[{'face_set': 'lake', 'hydraulic_head': 3.0}],
+                              loads=[{'face_set': 'top', 'recharge': 1e-8}]))
+    A_lake = sum(r[2] for r in model['ghb']) / 1e-4 * 2.5               # Σ K A / (Δ/2) with Δ = 5 m
+    assert A_lake == pytest.approx(10 * 4, rel=1e-12)
+    assert sum(r[1] for r in model['wel']) == pytest.approx(1e-8 * 500, rel=1e-12)
+
+
+def test_disv_sloping_base_and_linear_interpolation():
+    def tr(P):
+        return np.column_stack([P[:, 0], P[:, 1], 10.0 - (2.0 + 0.1 * P[:, 0]) * (1 - P[:, 2])])
+    m = FEMMesh.generate_grid(np.linspace(0, 40, 9), np.linspace(0, 10, 3), np.linspace(0, 1, 3), order=2, transform=tr)
+    g, _ = mm.make_grid(m, {'cells': [8, 2, 3]})
+    assert g.kind == 'DISV'
+    assert np.allclose(g.top, 10.0) and np.allclose(g.bot, 10.0 - (2.0 + 0.1 * g.cen[:, 0]), atol=1e-12)
+    f = lambda P: 1.0 + 0.3 * P[:, 0] - 0.2 * P[:, 1] + 0.5 * P[:, 2]     # noqa: E731
+    H = f(g.centres())
+    assert np.abs(g.interpolate(H, m.nodes) - f(m.nodes)).max() < 1e-9   # linear incl. the outer half cells
+
+
+def test_disv_curved_walls_and_refusals():
+    m = _annulus()
+    g, _ = mm.make_grid(m, {'cells': [10, 10, 1]})
+    model = mm.build(m, _spec(m, bcs=[{'face_set': 'x0', 'hydraulic_head': 1.0},
+                                      {'face_set': 'x1', 'hydraulic_head': 2.0}]))
+    inner = [r for r in model['ghb'] if r[4] == 'x0']
+    outer = [r for r in model['ghb'] if r[4] == 'x1']
+    assert inner and outer and len(inner) + len(outer) == model['n_ghb']
+    # a slab with a cavity: a vertical line crosses it twice
+    s = FEMMesh.generate_grid(np.linspace(0, 10, 6), np.linspace(0, 2, 2), np.linspace(0, 6, 7), order=1)
+    cen = s.nodes[s.elements].mean(1)
+    cav = FEMMesh(s.nodes, s.elements[~((cen[:, 0] > 2) & (cen[:, 0] < 8) & (cen[:, 2] > 2) & (cen[:, 2] < 4))],
+                  canonical=True)
+    with pytest.raises(mm.ModelError, match='un solo valor'):
+        mm.make_grid(cav, {})
+    with pytest.raises(mm.ModelError, match='caja'):
+        mm.make_grid(_annulus(), {'grid': 'dis'})
+
+
+def test_gwt_refuses_disv_flow():
+    from app.design.services.mf6 import gwt
+    m = _annulus()
+    fs = _spec(m, bcs=[{'face_set': 'x0', 'hydraulic_head': 1.0}, {'face_set': 'x1', 'hydraulic_head': 2.0}])
+    ts = _tspec(m, bcs=[{'face_set': 'x0', 'concentration': 5.0, 'species': 'A'}], loads=[])
+    with pytest.raises(mm.ModelError, match='DISV'):
+        gwt.build(m, fs, ts, 0.3, None)
+
+
+@pytest.mark.skipif(not svc.available()['available'], reason='MODFLOW 6 not available (mf6 / caeviewer-mf6)')
+def test_disv_solve_matches_dis_on_a_box(tmp_path):
+    m = _mesh()
+    spec = _spec(m, loads=[{'face_set': 'z1', 'recharge': 1e-7}])
+    out = []
+    for i, st in enumerate(({}, {'grid': 'disv', 'cells': [6, 2, 2]})):
+        model = mm.build(m, spec, st)
+        w = tmp_path / str(i)
+        w.mkdir()
+        info = svc.run_mf6(model, str(w))
+        out.append((model, mm.read_heads(info['hds'], model['grid'])[-1][1]))
+    (md, hd), (mv, hv) = out
+    nd = mm.interpolate(md['grid'], hd, m.nodes)
+    nv = mm.interpolate(mv['grid'], hv, m.nodes)
+    assert np.abs(nd - nv).max() < 1e-6 * np.ptp(nd)

@@ -423,9 +423,11 @@ def _external_contrast(run_id, solver: str):
     body = request.get_json(silent=True) or {}
     if solver == 'modflow' and body.get('settings'):
         st = body['settings']
-        if (not isinstance(st, dict) or not set(st) <= {'cells', 'refine', 'inlet'}
-                or st.get('inlet', 'inflow') not in ('inflow', 'fixed')):
-            return jsonify({'error': "settings: {cells: [nx, ny, nz], refine: n, inlet: 'inflow' | 'fixed'}"}), 422
+        if (not isinstance(st, dict) or not set(st) <= {'cells', 'refine', 'inlet', 'grid'}
+                or st.get('inlet', 'inflow') not in ('inflow', 'fixed')
+                or st.get('grid', 'dis') not in ('dis', 'disv')):
+            return jsonify({'error': "settings: {cells: [nx, ny, nz], refine: n, inlet: 'inflow' | 'fixed', "
+                                     "grid: 'dis' | 'disv'}"}), 422
         spec['external'] = {'modflow': st}
     if solver == 'telemac' and body.get('settings'):
         st = body['settings']

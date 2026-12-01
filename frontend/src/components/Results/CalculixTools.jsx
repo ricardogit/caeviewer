@@ -84,9 +84,15 @@ export function modflowRows(s) {
   if (!s?.modflow) return [];
   const m = s.modflow;
   const gwt = m.model === 'gwt';
+  const disv = m.discretization === 'DISV';
+  const grid = disv ? `DISV: ${m.grid[0]} en planta × ${m.grid[1]} capas` : m.grid.join(' × ');
   const rows = [['Solver externo', `MODFLOW 6 ${m.version || ''}${gwt ? ' GWT' : ''} · ${f(m.wall_s)} s · ${m.cells} celdas `
-    + `(${m.grid.join(' × ')}) · ${m.scheme}${gwt && m.dt ? ` Δt ${f(m.dt)} s · advección ${m.advection}` : ''}`
+    + `(${grid}) · ${m.scheme}${gwt && m.dt ? ` Δt ${f(m.dt)} s · advección ${m.advection}` : ''}`
     + (m.budget_discrepancy_pct != null ? ` · balance ${f(m.budget_discrepancy_pct, 2)} %` : '')]];
+  if (disv) {
+    rows.push(['Rejilla', 'Celdas de Voronoi de una retícula recortadas a la planta del acuífero, capas entre techo y '
+      + 'base de cada celda (el dominio no es una caja)']);
+  }
   if (gwt) {
     rows.push(['Entrada de concentración', m.inlet === 'fixed'
       ? 'Concentración fija en las celdas de la cara (CNC, ½ celda dentro)'
