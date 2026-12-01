@@ -1392,7 +1392,7 @@ positive pushes inward), `gravity` (uses material rho). Solid elements have tran
   steps, 13 s: η 9.7e-3 / RMS 2.1e-3 of the range, ū RMS 6e-2, volume 3e-16, emisario profile |ΔT| 0.023 °C, |ΔS|
   0.06 psu (the plume stays within the excluded cells in 3 h), fields in the pack. Tests `tests/test_telemac.py`,
   `CalculixTools.test.jsx`. Not done: river tracer conservation (TELEMAC side), profile initial states, column
-  releases, k-ε contrast beyond informative, non-hydrostatic TELEMAC-3D, D-Flow FM σ layers.
+  releases, k-ε contrast beyond informative, non-hydrostatic TELEMAC-3D (D-Flow FM σ layers: below).
 - **D-Flow FM contrast** (FASE 10.8, `app/design/services/dflowfm/`): `POST /api/design/solver/<run>/dflowfm`
   [{settings: {dt_max | cfl}}] on a done **2-D** shallow-water run → SimulationRun `purpose='dflowfm'` + job
   `dflowfm.solve` (queue solve), `_external_contrast` (422 `dflowfm_unsupported`: σ layers, wind series, outfall t_off /
@@ -1435,8 +1435,47 @@ positive pushes inward), `gravity` (uses material rho). Solid elements have tran
   −0.16 %, D-Flow FM −8.6 / −3.3 %; refusals. Server: bay (shapefile + GeoTIFF + harmonics, salinity, E. coli outfall,
   wind) kernel 144 s → D-Flow FM 381 cells, 388 steps, 4 s: η 5.5e-3 / RMS 1.1e-3 of the range, final volume −5.4e-5,
   E. coli cell mass −6.1e-4, probes Δη ≤ 3.7 mm, its balance 1.5e-5 m³ over 4.2e8 m³ in. Tests `tests/test_dflowfm.py`,
-  `CalculixTools.test.jsx`. Not done: wind / outfall series, σ-layer (Kmx) contrast, D-Water Quality, per-cell Manning /
+  `CalculixTools.test.jsx`. Not done: wind / outfall series, D-Water Quality, per-cell Manning /
   latitude, meshes with |cos φ| > 0.5 (would need D-Flow FM's orthogonalisation, i.e. other triangles).
+- **D-Flow FM σ-layer contrast** (FASE 10.8, `dflowfm/case3d.py` + `dflowfm/service3d.py`): the same `POST
+  /<run>/dflowfm` / job `dflowfm.solve` on a done **σ-layer** run (`service.solve` dispatches on material `layers` > 1;
+  the 2-D refusals still apply, `check3d` adds: closure constant | k_epsilon, UNESCO equation of state only — D-Flow FM has
+  no linear law —, one `Dicouv` → the species' D = `D_h`, known outfall release). `build3d` (DB-free) = `case.build` +
+  `Kmx` L uniform σ layers (`Layertype 1`, `StretchType 0`: the kernel's layers exactly, one value per cell and layer in
+  both codes), `Salinity` / `Temperature` (transport only), uniform initial values or the kernel's [[depth, v]] profile
+  as `initialvertical…profile`, the kernel's constants as `Background…` when T or S is not modelled (D-Flow FM's
+  defaults are 20 °C / 30 psu), UNESCO → `Idensform 2` (= the kernel's function at p = 0), closure constant →
+  `Turbulencemodel 1` (`Vicoww` ν_v, `Dicoww` κ_v), k-ε → 3 (note: informative), bed log law → White–Colebrook with k_s =
+  30 · 2z₀/e (same drag as the kernel's law at the bottom-layer centre up to O(z₀/h_b); area mean → note),
+  `salinitybnd` / `temperaturebnd` = the inflow T / S, outfalls `[SourceSink]` with `zSource` ±1e4 (bottom / top layer)
+  or none (whole column ∝ layer thickness, which TELEMAC-3D cannot do) + `salinityDelta` / `temperatureDelta`,
+  **`NcMapDataPrecision = double`** (single precision put 1e-7 into the layer fields and the restart). **Initial states**
+  (hito): a first run of one output interval with **`MapFormat 1`** (D-Flow FM refuses a UGRID map as a restart file),
+  its t = 0 `s1` / `sa1` / `tem1` / tracers overwritten cell by cell with h5py (reader's face permutation), then
+  `RestartFile` + `RestartDateTime`; after the restart the map's `s1` at t = 0 is −999 → rebuilt as bed + H.
+  `read_map3d` (layer fields bottom → top), `kernel_like` (= `kernel_nodal`: depth mean, top / bottom layer, column mean
+  of species, Δρ with the kernel's EOS) → `telemac.service3d.contrast3d` + probe profiles cell by cell + **contents**:
+  exact cell masses of salt / heat / species of both codes and the change of T / S content vs the kernel's
+  `stratified.budgets` (the layer rows leave out the nodes within 2 edges of an outfall, where a bed plume stays).
+  Summary `dflowfm` {three_d, layers, notes, water_balance}, fields as the kernel's 3-D output + `deta`, `dT_s/_b`,
+  `dS_s/_b`, `dstrat`, `dc<k>`. UI: σ-layer shallow water shows **two buttons** (`solversFor` → telemac3d, dflowfm),
+  `dflowfmRows` with «Capa: …» / «Contenido: …» (`layerRows`). Hito `python validate_dflowfm3d.py [--no-server]
+  [--server-only] [--quick] [--cases 1,2]` (~90 min local, kernel bound; ~3 min server) on `sw.tri_grid` strips (rows
+  ≈ dx·√3/2: a 1 m strip of 40 m cells made Δt 0.004 s): seamount PGE after 6 h (943 cells × 10 layers) kernel 0.153
+  mm/s vs D-Flow FM 4.47 mm/s (its own σ pressure gradient; TELEMAC-3D 2.9); internal seiche (102 × 10) ω/(NH/L) kernel
+  1.003 / D-Flow FM 1.021, amplitude after 1.5 periods 0.943 / 0.961; lock exchange (402 × 20) Fr bottom / surface kernel
+  0.459 / 0.461, D-Flow FM 0.435 / 0.404 (all inside 0.36–0.52, code ↔ code ≤ 15 %: the kernel's own front moves 7 % with
+  the strip — 0.427 in the TELEMAC hito), bottom S RMS 0.19 of the range; estuary (847 × 6, M2 35 psu + river, constant
+  mixing, Manning) η RMS 2.3e-2 / max 7.6e-2 of the range, S bottom / surface RMS 0.12 / 3.1e-2, Δρ 0.16, D-Flow FM water
+  balance 4e-14, ū RMS 0.21 **informative** (start-up seiche + lateral baroclinic eddies in the seaward 1.5 km, damped /
+  placed differently by each code; the kernel's section flux = its volume change, checked); outfalls at the bed / surface
+  / whole column (297 × 5) mass = Q c t (kernel 4e-7, D-Flow FM 1e-16), same column shares (bed 1.0 / 0.06 vs 1.0 / 0.07,
+  column uniform in both); refusals. Server: bay 6 layers (tide 12 °C / 35 psu, warm fresh outfall + E. coli at the bed,
+  wind, k-ε, UNESCO) kernel 90 s → D-Flow FM 381 cells × 6 layers, 208 steps, 7 s (97 s through the queue): η 8.7e-3 /
+  RMS 1.9e-3 of the range, ū RMS 3.2e-2, balance 3.8e-6 m³ of 3.8e8 m³ in, surface speed RMS 0.12 / bottom 3.5e-2 (k-ε
+  informative), heat / salt content change +2.9e-3, E. coli final mass −7.8e-4, outfall profile |Δu| 0.007 m/s, |ΔT|
+  0.003 °C, |ΔS| 0.009 psu, re-contrast → 422. Tests `tests/test_dflowfm.py`, `CalculixTools.test.jsx`. Not done: profile
+  initial states through the API (hito only), z layers, D-Flow FM's own k-ε tuning, D-Water Quality.
 - **Shallow water 2-D** (FASE 10.3, `fem/shallow_water.py` + `fem/sw_run.py`): depth-averaged equations on the Mapa
   mode triangle mesh (GEOMETRY `domain_2d`), cell-centred finite volumes, unknowns (H, Hu, Hv) per triangle. HLL flux
   (HLLC-style tangential upwinding), MUSCL on (η, u, v) with LSQ gradients (boundary ghosts weighted 1e-3: exact for

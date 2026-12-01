@@ -281,7 +281,7 @@ describe('CalculiX contrast (FASE 11.11)', () => {
 
   it('D-Flow FM: 2-D shallow water offers a second button (/dflowfm), rows for η, cell masses and notes', async () => {
     expect(solversFor({ physics: ['shallow_water'], sw_layers: 1 })).toEqual(['telemac', 'dflowfm']);
-    expect(solversFor({ physics: ['shallow_water'], sw_layers: 6 })).toEqual(['telemac3d']);
+    expect(solversFor({ physics: ['shallow_water'], sw_layers: 6 })).toEqual(['telemac3d', 'dflowfm']);
     expect(solversFor({ physics: ['thermal', 'piezoelectric'] })).toEqual([]);
     expect(dflowfmRows({ telemac: {} })).toEqual([]);
     const rows = dflowfmRows({ dflowfm: { version: '1.2.200', wall_s: 8.5, elements: 420, n_steps: 1300, dt_mean_s: 33.2,
@@ -312,5 +312,29 @@ describe('CalculiX contrast (FASE 11.11)', () => {
     cleanup();
     const { container } = render(<CalculixButton run={{ run_id: 's6', status: 'done', purpose: 'dflowfm', physics: ['shallow_water'] }} />);
     expect(container.textContent).toBe('');
+  });
+
+  it('D-Flow FM σ layers: second button on stratified runs, layer / profile / content rows', async () => {
+    const rows = dflowfmRows({ dflowfm: { version: '1.2.184', wall_s: 4, elements: 381, three_d: true, layers: 6,
+      closure: 'k_epsilon', n_steps: 300, dt_mean_s: 36, dt_max_s: 60, notes: [],
+      budget: { volume_m3: [1, 2], S: [3.5e10, 3.4e10] } },
+    contrast: { kind: 'shallow_water', n_times: 7,
+      eta: { max_abs_m: 0.01, rel_max: 0.005, rel_rms: 0.001, scale_m: 2, scale_kind: 'range' },
+      volume_kernel_final_m3: 1e8, volume_dflowfm_final_m3: 1e8,
+      layers: [{ key: 'T_b', label: 'Temperatura (fondo)', unit: '°C', max_abs: 0.4, rel_max: 0.1, rel_rms: 0.02, scale: 4 }],
+      profiles: [{ label: 'E', u: { max_abs: 0.01 }, S: { max_abs: 0.06 } }],
+      contents: [{ key: 'c0', name: 'E. coli', kind: 'final', kernel: 1e9, dflowfm: 1.02e9, rel: 0.02 }] } });
+    expect(rows.find((r) => r[0] === 'Contenido: E. coli')[1]).toBe('masa final 1.000e+9 (kernel) / 1.020e+9 (D-Flow FM) · 2.00 %');
+    expect(rows[0][1]).toContain('381 celdas × 6 capas σ (k-ε)');
+    expect(rows.find((r) => r[0] === 'Contenido de sal (Σ V S) (D-Flow FM)')[1]).toContain('3.50000e+10 → 3.40000e+10');
+    expect(rows.find((r) => r[0] === 'Capa: Temperatura (fondo)')[1]).toContain('10.0 % de 4.00 °C');
+    expect(rows.find((r) => r[0] === 'Perfil E')[1]).toBe('u máx |Δ| 0.0100 · S máx |Δ| 0.0600');
+    useResultsStore.setState({ open: vi.fn(), setAgainst: vi.fn(), listRuns: vi.fn() });
+    axios.post.mockResolvedValue({ data: { run_id: 'd3' } });
+    axios.get.mockResolvedValue({ data: { status: 'done' } });
+    render(<CalculixButton run={{ run_id: 's7', status: 'done', purpose: 'run', physics: ['shallow_water'], sw_layers: 6 }} />);
+    expect(screen.getByTestId('ccx-btn').textContent).toBe('Contrastar con TELEMAC-3D');
+    fireEvent.click(screen.getByTestId('ccx-btn-dflowfm'));
+    await waitFor(() => expect(axios.post).toHaveBeenCalledWith('/api/design/solver/s7/dflowfm'));
   });
 });

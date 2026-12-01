@@ -4,7 +4,7 @@
  * scalarTransportFoam (FASE 10.8, species transport with uniform velocity: job foam.solve). Aquifer transport (velocity
  * of a Darcy run, porous medium: `porous_transport` in the run list) goes to MODFLOW 6 GWT (same job mf6.solve).
  * Shallow water (2-D domain of the Mapa mode) goes to TELEMAC-2D (job telemac.solve; decay through WAQTEL); the
- * stratified σ-layer model (sw_layers > 1) to TELEMAC-3D through the same route and job. 2-D shallow water also
+ * stratified σ-layer model (sw_layers > 1) to TELEMAC-3D through the same route and job. Shallow water (2-D and σ layers) also
  * offers D-Flow FM (Delft3D FM, job dflowfm.solve): one button per solver (`solversFor`). Structural runs also offer
  * Code_Aster (job aster.solve: one-body static / modal / buckling, .mail + .comm, MED back; same rows as CalculiX).
  * Thermal / thermo-mechanical runs and J2 / Neo-Hookean / orthotropic materials: CalculiX only (`ccx/nonlinear.py`
@@ -153,10 +153,22 @@ function swContrastRows(k, key, name) {
   return rows;
 }
 
+/** σ-layer contrast rows (TELEMAC-3D, D-Flow FM): one per layer quantity + the probe profiles. */
+function layerRows(k) {
+  const rows = (k.layers || []).map((x) => [`Capa: ${x.label}`, `|Δ| máx ${f(x.max_abs)} ${x.unit} `
+    + `(${f(x.rel_max * 100)} % de ${f(x.scale)} ${x.unit}) · RMS ${f(x.rel_rms * 100)} %`]);
+  (k.profiles || []).forEach((p) => rows.push([`Perfil ${p.label || ''}`, ['u', 'v', 'T', 'S']
+    .filter((q) => p[q]).map((q) => `${q} máx |Δ| ${f(p[q].max_abs)}`).join(' · ')]));
+  return rows;
+}
+
+const BUDGET_LABELS = { T: 'calor (Σ V T)', S: 'sal (Σ V S)' };
+
 export function dflowfmRows(s) {
   if (!s?.dflowfm) return [];
   const d = s.dflowfm;
   const rows = [['Solver externo', `D-Flow FM ${d.version || ''} · ${f(d.wall_s)} s · ${d.elements} celdas`
+    + (d.three_d ? ` × ${d.layers} capas σ (${d.closure === 'k_epsilon' ? 'k-ε' : 'mezcla constante'})` : '')
     + (d.n_steps ? ` · ${d.n_steps} pasos (Δt medio ${f(d.dt_mean_s)} s, máx. ${f(d.dt_max_s)} s)` : '')
     + (d.warnings ? ` · ${d.warnings} aviso(s)` : '')]];
   const wb = d.water_balance;
@@ -165,9 +177,15 @@ export function dflowfmRows(s) {
       + `los contornos · almacenado ${f(wb.storage_m3, 4)} m³ · error ${f(wb.volume_error_m3, 2)} m³`]);
   }
   (d.notes || []).forEach((n) => rows.push(['Nota D-Flow FM', n]));
+  Object.entries(d.budget || {}).filter(([q]) => q !== 'volume_m3').forEach(([q, [m0, m1]]) => rows.push([
+    `Contenido de ${BUDGET_LABELS[q] || q} (D-Flow FM)`, `${f(m0, 6)} → ${f(m1, 6)} m³·unidad`]));
   const k = s.contrast;
   if (k?.kind === 'shallow_water') {
     rows.push(...swContrastRows(k, 'dflowfm', 'D-Flow FM'));
+    rows.push(...layerRows(k));
+    (k.contents || []).forEach((x) => rows.push([`Contenido: ${x.name}`, `${x.kind === 'change' ? 'cambio de Σ V c'
+      : 'masa final'} ${f(x.kernel, 4)} (kernel) / ${f(x.dflowfm, 4)} (D-Flow FM)`
+      + (x.rel != null ? ` · ${f(x.rel * 100)} %` : '')]));
     (k.species || []).filter((sp) => sp.rel_mass_cells != null).forEach((sp) => rows.push([
       `Masa de ${sp.species} (celdas)`, `${f(sp.mass_kernel_cells, 6)} (kernel) / ${f(sp.mass_dflowfm_cells, 6)} `
       + `(D-Flow FM) · ${f(sp.rel_mass_cells * 100)} %`]));
@@ -191,10 +209,7 @@ export function telemacRows(s) {
   const k = s.contrast;
   if (k?.kind === 'shallow_water') {
     rows.push(...swContrastRows(k, 'telemac', 'TELEMAC'));
-    (k.layers || []).forEach((x) => rows.push([`Capa: ${x.label}`, `|Δ| máx ${f(x.max_abs)} ${x.unit} `
-      + `(${f(x.rel_max * 100)} % de ${f(x.scale)} ${x.unit}) · RMS ${f(x.rel_rms * 100)} %`]));
-    (k.profiles || []).forEach((p) => rows.push([`Perfil ${p.label || ''}`, ['u', 'v', 'T', 'S']
-      .filter((q) => p[q]).map((q) => `${q} máx |Δ| ${f(p[q].max_abs)}`).join(' · ')]));
+    rows.push(...layerRows(k));
   }
   return rows;
 }
@@ -216,7 +231,7 @@ const EXTERNAL_PURPOSES = ['mf6', 'foam', 'telemac', 'dflowfm'];
 export function solversFor(run) {
   const ph = run?.physics || [];
   if (ph.includes('darcy')) return ['modflow'];
-  if (ph.includes('shallow_water')) return run.sw_layers > 1 ? ['telemac3d'] : ['telemac', 'dflowfm'];
+  if (ph.includes('shallow_water')) return run.sw_layers > 1 ? ['telemac3d', 'dflowfm'] : ['telemac', 'dflowfm'];
   if (ph.includes('transport')) return [run.porous_transport ? 'gwt' : 'openfoam'];
   if (ph.includes('fluid')) return run.flow_model === 'navier_stokes' ? ['openfoam_flow'] : [];
   if (ph.includes('thermal')) return ph.every((p) => ['structural', 'thermal'].includes(p)) ? ['calculix'] : [];

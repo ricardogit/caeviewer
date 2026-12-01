@@ -387,6 +387,7 @@ def build(nodes, tris, depth, boundary: dict, bnd: dict, params: dict, *, t_end:
         cc = list(o.get('c') or [0.0] * ns)
         for s in range(ns):
             ext.append(f'tracer{tracer_name(s)}Delta = {_f(cc[s] if s < len(cc) else 0.0)}')
+        ext += list(o.get('ext') or [])                         # 3-D: zSource, salinityDelta, temperatureDelta
         ext.append('')
     if outfalls:
         notes.append('Vertidos: D-Flow FM los pone en la celda que contiene el punto, como el kernel.')
@@ -455,21 +456,30 @@ def build(nodes, tris, depth, boundary: dict, bnd: dict, params: dict, *, t_end:
                         'interpolationMethod = triangulation', 'operand = O', '']
         files['fm_ini.ini'] = '\n'.join(ini) + '\n'
         mdu['geometry']['IniFieldFile'] = 'fm_ini.ini'
-    for sec, kv in (st.get('keywords') or {}).items():          # tests / experiments only (not from the API)
+    n_bnd_edges = sum(lb['n_edges'] for lb in liquid)
+    model = {'files': files, 'liquid': liquid, 'notes': notes, 'ns': ns, 'tris': tris, 'output_period': period,
+             'dt_user': dt_user, 'dt_max': float(min(dt_max, dt_user)), 'h_edge_min': h_edge,
+             'n_bnd_edges': n_bnd_edges, 'tracer_names': [tracer_name(s) for s in range(ns)], 'anglat': anglat,
+             'manning_mean': n_mean, 'wind_cd': cd, 'orthogonality': {k: v for k, v in ortho.items() if k != 'cos'},
+             'mdu': mdu, 'ext': ext, 'bc': bc, 'keywords': st.get('keywords') or {}}
+    if not st.get('defer_render'):
+        render(model)
+    return model
+
+
+def render(model: dict):
+    """MDU / ext / bc structures → ``files`` (``keywords`` of the settings last: tests / experiments only)."""
+    mdu = model['mdu']
+    for sec, kv in (model.get('keywords') or {}).items():
         mdu.setdefault(sec, {}).update(kv)
     lines = ['# CAE Viewer to D-Flow FM (shallow-water contrast)']
     for sec, kv in mdu.items():
         lines.append(f'[{sec}]')
         lines += [f'{k:<26} = {v}' for k, v in kv.items()]
         lines.append('')
-    files['fm.mdu'] = '\n'.join(lines)
-    files['fm.ext'] = '\n'.join(ext) + '\n'
-    files['bnd.bc'] = '\n'.join(bc) + '\n'
-    n_bnd_edges = sum(lb['n_edges'] for lb in liquid)
-    return {'files': files, 'liquid': liquid, 'notes': notes, 'ns': ns, 'tris': tris, 'output_period': period,
-            'dt_user': dt_user, 'dt_max': float(min(dt_max, dt_user)), 'h_edge_min': h_edge, 'n_bnd_edges': n_bnd_edges,
-            'tracer_names': [tracer_name(s) for s in range(ns)], 'anglat': anglat, 'manning_mean': n_mean,
-            'wind_cd': cd, 'orthogonality': {k: v for k, v in ortho.items() if k != 'cos'}}
+    model['files']['fm.mdu'] = '\n'.join(lines)
+    model['files']['fm.ext'] = '\n'.join(model['ext']) + '\n'
+    model['files']['bnd.bc'] = '\n'.join(model['bc']) + '\n'
 
 
 def write(model: dict, work: str):

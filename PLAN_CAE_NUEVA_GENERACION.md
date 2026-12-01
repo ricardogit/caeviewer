@@ -1354,7 +1354,7 @@ sobre la misma malla (η 1e-3 del rango). Pendiente: dilución de campo cercano 
   GWT / MT3D-USGS. Plantilla de entrada generada desde el grafo, job en la cola (worker Docker), lectura de
   resultados a campos del visor, entrada en `solver_catalog`. Sirven para contrastar el módulo propio en los hitos.
 
-**Estado (2026-11-30): MODFLOW 6 (flujo y transporte GWT), OpenFOAM (transporte y flujo laminar), TELEMAC-2D + WAQTEL, TELEMAC-3D y D-Flow FM (Delft3D FM) hechos** (el resto pendiente: interFoam, D-Water Quality). `app/design/services/mf6/`: Resultados → «Contrastar con
+**Estado (2026-11-30): MODFLOW 6 (flujo y transporte GWT), OpenFOAM (transporte y flujo laminar), TELEMAC-2D + WAQTEL, TELEMAC-3D y D-Flow FM (Delft3D FM, 2D y capas σ) hechos** (el resto pendiente: interFoam, D-Water Quality). `app/design/services/mf6/`: Resultados → «Contrastar con
 MODFLOW 6» (o `POST /api/design/solver/<run>/modflow`) vuelve a resolver un run de flujo subterráneo (10.6) en el worker
 (job `mf6.solve`; mf6 local, `MF6_COMMAND` o la imagen Docker `caeviewer-mf6`; la imagen de los workers trae `modflow6`
 de conda-forge). Rejilla DIS sobre la caja del estudio (las líneas de la malla estructurada), cargas impuestas y goteo
@@ -1444,8 +1444,9 @@ de ahí Δt máx. 60 s por defecto. Hito `validate_dflowfm.py`: lago en reposo e
 +0.12 %; pulso con decaimiento L2 0.12 % / 0.55 % (masa +1.2e-3 = su Euler implícito); llanura intermareal η RMS 3.3e-3,
 salinidad 7.6e-2, volumen ganado 6.671e5 / 6.667e5 m³; penacho a 10 km −0.16 % / −3.3 % vs K0 (D-Flow FM converge más
 despacio: −8.6 % con 400 m); por la cola bahía con marea, salinidad, E. coli y viento: η 5.5e-3 del rango, volumen final
-−5.4e-5, masa de E. coli −6.1e-4. Sin series de viento / vertidos ni capas σ (Kmx).
-Pendiente: D-Flow FM en capas σ (Kmx) y D-Water Quality, OpenFOAM interFoam / RANS / velocidad de un run de fluido en el transporte, MODFLOW con DISV / DISU
+−5.4e-5, masa de E. coli −6.1e-4. Sin series de viento / vertidos.
+**D-Flow FM en capas σ** (2026-11-30, `dflowfm/case3d.py` + `service3d.py`): el mismo botón / job sobre un run estratificado (10.4) — `Kmx` L capas σ uniformes (las del kernel exactamente), salinidad / temperatura, UNESCO (`Idensform 2`; sin ley lineal en D-Flow FM → rechazo), cierre constante (`Vicoww`, `Dicoww`) o k-ε (informativo), ley logarítmica del fondo como White–Colebrook con k_s = 30·2z₀/e, vertidos en la capa del fondo / superficie / toda la columna (`zSource`; TELEMAC-3D no hace la columna). Encontrado: D-Flow FM no acepta un mapa UGRID como reinicio (estado inicial del hito = primer run con `MapFormat 1`, editado con h5py, `RestartFile`), tras el reinicio s1 = −999 en t = 0 (se reconstruye como fondo + H), el mapa en precisión simple metía 1e-7 en las capas (`NcMapDataPrecision double`). Contraste = el de TELEMAC-3D + perfiles por celda + contenidos exactos de sal / calor / especies. Hito `validate_dflowfm3d.py`: monte submarino 0.153 mm/s kernel / 4.47 mm/s D-Flow FM; seiche interno ω/(NH/L) 1.003 / 1.021; compuerta Fr fondo / superficie 0.459 / 0.461 vs 0.435 / 0.404; estuario η RMS 2.3e-2 del rango, S fondo 0.12, balance de agua 4e-14 (ū 0.21 informativo: seiche de arranque y remolinos laterales en la boca); vertidos masa = Q c t y el mismo reparto vertical; por la cola bahía 6 capas (k-ε, UNESCO, vertido cálido y dulce con E. coli en el fondo): η 8.7e-3 del rango, contenido de calor / sal +2.9e-3, masa de E. coli −7.8e-4, perfil en el emisario |ΔT| 0.003 °C.
+Pendiente: D-Water Quality, OpenFOAM interFoam / RANS / velocidad de un run de fluido en el transporte, MODFLOW con DISV / DISU
 para dominios no prismáticos, acuíferos libres, condiciones variables en el tiempo, reacciones entre especies en GWT.
 
 ### 10.9 Orden de implementación

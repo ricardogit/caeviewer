@@ -52,8 +52,9 @@ def command(work: str) -> list:
     exe = shutil.which('dflowfm')
     if exe:
         return [exe, '--autostartstop', 'fm.mdu']
-    if shutil.which('docker'):
-        return ['docker', 'run', '--rm', '-v', f'{os.path.abspath(work)}:/work', '-w', '/work',
+    docker = shutil.which('docker')
+    if docker:
+        return [docker, 'run', '--rm', '-v', f'{os.path.abspath(work)}:/work', '-w', '/work',
                 _cfg('DFLOWFM_DOCKER_IMAGE', DEFAULT_IMAGE), 'dflowfm', '--autostartstop', 'fm.mdu']
     raise DflowfmError('D-Flow FM no está disponible en este worker: instala Delft3D FM (dflowfm en el PATH), define '
                        'DFLOWFM_COMMAND o construye la imagen Docker caeviewer-dflowfm (docker/dflowfm.Dockerfile).')
@@ -64,15 +65,16 @@ def available() -> dict:
         cmd = command(tempfile.gettempdir())
     except DflowfmError as e:
         return {'available': False, 'reason': str(e)}
-    if cmd[0] == 'docker':
+    via_docker = os.path.splitext(os.path.basename(cmd[0]))[0].lower() == 'docker'
+    if via_docker:
         img = _cfg('DFLOWFM_DOCKER_IMAGE', DEFAULT_IMAGE)
-        try:
-            r = subprocess.run(['docker', 'image', 'inspect', img], capture_output=True, timeout=30)
+        try:                                         # `docker image inspect <name>` misses images on Docker 29
+            r = subprocess.run([cmd[0], 'images', '-q', img], capture_output=True, text=True, timeout=30)
         except (OSError, subprocess.TimeoutExpired):
             return {'available': False, 'reason': 'docker no responde'}
-        if r.returncode != 0:
+        if r.returncode != 0 or not r.stdout.strip():
             return {'available': False, 'reason': f'imagen {img} no construida'}
-    return {'available': True, 'via': 'docker' if cmd[0] == 'docker' else 'local', 'command': cmd[0]}
+    return {'available': True, 'via': 'docker' if via_docker else 'local', 'command': cmd[0]}
 
 
 def check(spec: dict) -> None:
@@ -81,8 +83,8 @@ def check(spec: dict) -> None:
     if spec.get('mesh_source') != 'domain_2d' or mat.get('type') != 'shallow_water':
         raise DflowfmError('D-Flow FM contrasta estudios de aguas someras sobre un dominio 2D del modo Mapa.')
     if int(mat.get('layers') or 1) > 1:
-        raise DflowfmError('D-Flow FM: el contraste de modelos estratificados en capas σ todavía no está disponible '
-                           '(use TELEMAC-3D).')
+        from .service3d import check3d
+        check3d(spec)                                  # σ layers → Kmx layers (service3d)
     trs = mat.get('tracers') or []
     if len({round(float(t.get('D') or 0.0), 12) for t in trs}) > 1:
         raise DflowfmError('D-Flow FM usa una sola difusividad horizontal para todos los trazadores: las especies '
@@ -108,6 +110,9 @@ def run_case(work: str, timeout: float | None = None) -> dict:
                            timeout=float(timeout or _cfg('DFLOWFM_TIMEOUT_S', DEFAULT_TIMEOUT_S)))
     except subprocess.TimeoutExpired:
         raise DflowfmError('D-Flow FM superó el tiempo máximo.') from None
+    except OSError as e:
+        raise DflowfmError(f'D-Flow FM: no se pudo lanzar {cmd[0]} ({e}); PATH del worker: '
+                           f'{os.environ.get("PATH", "")[:600]}') from None
     wall = time.perf_counter() - t0
     out = (r.stdout or '') + (r.stderr or '')
     dia = ''
@@ -134,26 +139,20 @@ def parse_dia(dia: str) -> dict:
             'dt_mean': float(dta[-1]) if dta else None, 'n_warnings': warn}
 
 
-def read_map(work: str, nodes, tris, ns: int) -> dict:
-    """Map file (UGRID, NetCDF-4) → per-cell series on the study's triangles {times, s1, H, ucx, ucy, c [ns]}."""
-    import h5py
+def _var(f, *names):
+    for n in names:
+        if n in f:
+            return np.asarray(f[n][()])
+    raise DflowfmError(f'El fichero de mapas de D-Flow FM no tiene {names[0]} ({", ".join(list(f)[:40])}).')
+
+
+def face_inverse(f, nodes, tris) -> np.ndarray:
+    """inv[k] = index in the map file (open h5py ``f``) of the study's triangle k. D-Flow FM may renumber nodes /
+    faces: its faces are matched to the study's triangles through the node coordinates."""
     from scipy.spatial import cKDTree
-    path = os.path.join(work, 'output', 'fm_map.nc')
-    with h5py.File(path, 'r') as f:
-        def var(*names):
-            for n in names:
-                if n in f:
-                    return np.asarray(f[n][()])
-            raise DflowfmError(f'El fichero de mapas de D-Flow FM no tiene {names[0]} ({", ".join(list(f)[:40])}).')
-        times = var('time').astype(float)
-        nx, ny = var('mesh2d_node_x'), var('mesh2d_node_y')
-        fn = var('mesh2d_face_nodes').astype(np.int64)
-        start = int(f['mesh2d_face_nodes'].attrs.get('start_index', 0)) if 'mesh2d_face_nodes' in f else 0
-        s1 = var('mesh2d_s1')
-        H = var('mesh2d_waterdepth')
-        ucx, ucy = var('mesh2d_ucx'), var('mesh2d_ucy')
-        cs = [var(f'mesh2d_{n}', n) for n in [dc.tracer_name(s) for s in range(ns)]]
-    # D-Flow FM may renumber nodes / faces: match its faces to the study's triangles through the node coordinates
+    nx, ny = _var(f, 'mesh2d_node_x'), _var(f, 'mesh2d_node_y')
+    fn = _var(f, 'mesh2d_face_nodes').astype(np.int64)
+    start = int(f['mesh2d_face_nodes'].attrs.get('start_index', 0))
     tree = cKDTree(np.asarray(nodes, float)[:, :2])
     d, idx = tree.query(np.column_stack([nx, ny]))
     scale = float(np.ptp(np.asarray(nodes, float)[:, :2], axis=0).max()) or 1.0
@@ -173,6 +172,20 @@ def read_map(work: str, nodes, tris, ns: int) -> dict:
         raise DflowfmError(f'D-Flow FM: {len(fn3)} celdas en la salida y {len(tris)} triángulos en el estudio.')
     inv = np.empty_like(order)
     inv[order] = np.arange(len(order))
+    return inv
+
+
+def read_map(work: str, nodes, tris, ns: int) -> dict:
+    """Map file (UGRID, NetCDF-4) → per-cell series on the study's triangles {times, s1, H, ucx, ucy, c [ns]}."""
+    import h5py
+    path = os.path.join(work, 'output', 'fm_map.nc')
+    with h5py.File(path, 'r') as f:
+        times = _var(f, 'time').astype(float)
+        s1 = _var(f, 'mesh2d_s1')
+        H = _var(f, 'mesh2d_waterdepth')
+        ucx, ucy = _var(f, 'mesh2d_ucx'), _var(f, 'mesh2d_ucy')
+        cs = [_var(f, f'mesh2d_{n}', n) for n in [dc.tracer_name(s) for s in range(ns)]]
+        inv = face_inverse(f, nodes, tris)
 
     def cells(a):
         return np.asarray(a, float)[:, inv]
@@ -386,17 +399,27 @@ def solve(run_id: str, progress=None) -> dict:
         mesh = ctx['mesh']
         if parent.mesh_hash and mesh_hash(mesh.nodes, mesh.tris) != parent.mesh_hash:
             raise DflowfmError('La malla 2D no coincide con la del run del kernel: vuelve a simular el estudio.')
-        emit(15, 'escribiendo el caso D-Flow FM')
+        three_d = int((spec.get('material') or {}).get('layers') or 1) > 1
+        emit(15, f'escribiendo el caso D-Flow FM{" (capas σ)" if three_d else ""}')
         try:
-            model, outf = model_from_context(ctx, settings)
+            if three_d:
+                from . import service3d as s3
+                model, outf = s3.model3d_from_context(ctx, spec, settings)
+            else:
+                model, outf = model_from_context(ctx, settings)
         except dc.ModelError as e:
             raise DflowfmError(str(e)) from None
         work = tempfile.mkdtemp(prefix='dflowfm_')
         try:
-            dc.write(model, work)
-            emit(25, f'D-Flow FM en marcha ({mesh.n_elements:,} celdas, Δt ≤ {model["dt_max"]:.3g} s)')
-            info = run_case(work)
-            cellres = read_map(work, mesh.nodes, mesh.tris, model['ns'])
+            lay = f' × {model["layers"]} capas' if three_d else ''
+            emit(25, f'D-Flow FM en marcha ({mesh.n_elements:,} celdas{lay}, Δt ≤ {model["dt_max"]:.3g} s)')
+            if three_d:
+                info = s3.run3d(model, work, mesh.nodes, mesh.tris, run_case)
+                cellres = s3.read_map3d(work, model, mesh.nodes, mesh.tris)
+            else:
+                dc.write(model, work)
+                info = run_case(work)
+                cellres = read_map(work, mesh.nodes, mesh.tris, model['ns'])
             info['balance'] = read_balance(work)
         finally:
             if not _cfg('DFLOWFM_KEEP_WORKDIR'):
@@ -404,11 +427,19 @@ def solve(run_id: str, progress=None) -> dict:
             else:
                 emit(80, f'carpeta de trabajo conservada: {work}')
         emit(85, 'contraste con el kernel')
-        try:
-            ker = _kernel_series(run_path(parent), model['ns'])
-        except Exception:                                  # noqa: BLE001
-            ker = None
-        result = build_result(mesh, model, cellres, ker, ctx, info, outf, ker_summary=parent.summary)
+        if three_d:
+            from app.design.services.telemac.service3d import _kernel_series3d
+            try:
+                ker = _kernel_series3d(run_path(parent), s3.kernel_keys(model))
+            except Exception:                              # noqa: BLE001
+                ker = None
+            result = s3.build_result3d(mesh, model, cellres, ker, ctx, info, outf, ker_summary=parent.summary)
+        else:
+            try:
+                ker = _kernel_series(run_path(parent), model['ns'])
+            except Exception:                              # noqa: BLE001
+                ker = None
+            result = build_result(mesh, model, cellres, ker, ctx, info, outf, ker_summary=parent.summary)
         result['summary']['contrast_of'] = str(parent.id)
         kernel._save_results(run_id, result, current_app)
         kernel._update_run(run_id, 'done', result)

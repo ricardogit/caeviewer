@@ -115,8 +115,9 @@ def test_refusals():
         dc.build(nodes, tris, depth, b, _bnd(), {}, t_end=100.0, n_out=1, eta0=0.0, wind=lambda t: (t, 0.0))
     spec = {'mesh_source': 'domain_2d', 'material': {'type': 'shallow_water'}}
     ds.check(spec)
-    with pytest.raises(ds.DflowfmError, match='capas'):
-        ds.check({**spec, 'material': {'type': 'shallow_water', 'layers': 4}})
+    ds.check({**spec, 'material': {'type': 'shallow_water', 'layers': 4}})     # σ layers: service3d
+    with pytest.raises(ds.DflowfmError, match='lineal'):
+        ds.check({**spec, 'material': {'type': 'shallow_water', 'layers': 4, 'salinity': 35.0, 'eos': 'linear'}})
     with pytest.raises(ds.DflowfmError, match='aguas someras'):
         ds.check({'mesh_source': 'beam', 'material': {}})
     with pytest.raises(ds.DflowfmError, match='apagado'):
@@ -191,3 +192,97 @@ def test_orthogonality_refuses_right_triangles():
     P2 = np.array([[0, 0], [1, 0], [0.5, 0.1]])
     c = dc.cell_centres(P2, np.array([[0, 1, 2]]))[0]
     assert abs(c[1]) < 1e-12 and abs(c[0] - 0.5) < 1e-12           # on the long edge, below the centroid
+
+
+# ── σ layers (case3d / service3d) ─────────────────────────────────────────────
+
+def _build3d(**kw):
+    from app.design.services.dflowfm import case3d as d3
+    nodes, tris, depth, b = _channel()
+    bnd = kw.pop('bnd', _bnd())
+    params = {'manning': 0.025, 'h_dry': 0.01, 'closure': 'constant', 'nu_v': 1e-3, 'kappa_v': 1e-4,
+              **kw.pop('params', {})}
+    args = dict(t_end=3600.0, n_out=4, eta0=0.0, layers=6, active={'S': 30.0})
+    args.update(kw)
+    return nodes, tris, depth, b, d3.build3d(nodes, tris, depth, b, bnd, params, **args)
+
+
+def test_case3d_steering_boundaries_and_sources():
+    _, _, _, _, m = _build3d(active={'T': [[0, 15], [10, 10]], 'S': 30.0},
+                             bnd={**_bnd(False), 'x0': {**_bnd()['x0'], 'c_in': [12.0, 35.0]},
+                                  'x1': {**_bnd()['x1'], 'c_in': [14.0, 0.0]}},
+                             outfalls=[{'xy': [3000, 300], 'Q': 1.0, 'c': [25.0, 0.0], 'release': r, 'label': r}
+                                       for r in ('bottom', 'column')])
+    mdu, ext, bc = m['files']['fm.mdu'], m['files']['fm.ext'], m['files']['bnd.bc']
+    for k, v in (('Kmx', '6'), ('Layertype', '1'), ('Idensform', '2'), ('Turbulencemodel', '1'), ('Salinity', '1'),
+                 ('Temperature', '1'), ('UnifFrictType', '2'), ('NcMapDataPrecision', 'double')):
+        assert any(ln.split('=')[0].strip() == k and ln.split('=')[1].split('#')[0].strip() == v
+                   for ln in mdu.splitlines() if '=' in ln), k
+    assert 'initialverticaltemperatureprofile' in ext and 'prof_temperature.pli' in m['files']
+    assert ext.count('temperaturebnd') == 2 and ext.count('salinitybnd') == 2
+    assert 'unit                    = degC' in bc.replace('\t', ' ') or 'degC' in bc
+    assert ext.count('zSource') == 1 and '-10000' in ext                       # bottom release; the column has none
+    assert m['layers'] == 6 and m['names'][:2] == ['T', 'S'] and m['names_act'] == ['T', 'S']
+
+
+def test_case3d_refusals():
+    with pytest.raises(dc.ModelError):
+        _build3d(params={'eos': {'model': 'linear'}})
+    with pytest.raises(dc.ModelError):
+        _build3d(params={'closure': 'mellor_yamada'})
+    with pytest.raises(dc.ModelError):
+        _build3d(params={'D_h': 1.0}, tracers=[{'name': 'x', 'D': 2.0}])
+    with pytest.raises(dc.ModelError):                                         # inflow without S, profile initial S
+        _build3d(bnd={**_bnd(), 'x0': {**_bnd()['x0'], 'c_in': [None]}}, active={'S': [[0, 30], [10, 35]]})
+    with pytest.raises(dc.ModelError):
+        _build3d(layers=1)
+    spec = {'mesh_source': 'domain_2d', 'material': {'type': 'shallow_water', 'layers': 4, 'salinity': 35.0}}
+    ds.check(spec)
+    with pytest.raises(ds.DflowfmError):
+        ds.check({**spec, 'material': {**spec['material'], 'eos': 'linear'}})
+
+
+def test_case3d_restart_state_shape():
+    nodes, tris, depth, b = _channel()
+    c = np.full((1, 6, len(tris)), 30.0)
+    *_, m = _build3d(initial={'c': c, 'eta': np.zeros(len(tris))})
+    assert m['restart']['names'] == ['sa1'] and m['restart']['c'].shape == (1, 6, len(tris))
+    with pytest.raises(dc.ModelError):
+        _build3d(initial={'c': c[:, :3], 'eta': np.zeros(len(tris))})
+
+
+def test_flow_elem_inverse_and_kernel_like():
+    h5py = pytest.importorskip('h5py')
+    from app.design.services.dflowfm import service3d as s3
+    nodes, tris, depth, _ = _channel(4, 2)
+    rng = np.random.default_rng(1)
+    pf = rng.permutation(len(tris))
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        p = os.path.join(d, 'm.nc')
+        with h5py.File(p, 'w') as f:
+            f['FlowElemContour_x'] = nodes[tris[pf][:, [1, 2, 0]], 0]
+            f['FlowElemContour_y'] = nodes[tris[pf][:, [1, 2, 0]], 1]
+            inv = s3.flow_elem_inverse(f, nodes, tris)
+    assert np.array_equal(pf[inv], np.arange(len(tris)))
+    nc, L = len(tris), 3
+    S = np.broadcast_to(np.arange(L, dtype=float)[None, :, None], (2, L, nc)).copy()
+    lay = {'u': np.ones((2, L, nc)), 'v': np.zeros((2, L, nc)), 'S': S}
+    cell = {'times': [0.0, 1.0], 's1': np.zeros((2, nc)), 'H': np.full((2, nc), 5.0), 'lay': lay}
+    model = {'names_act': ['S'], 'ns': 0, 'n_active': 1, 'eos': {'model': 'unesco'}, 'rho': 1025.0}
+    k = s3.kernel_like(cell, model, nodes, tris, depth, 0.01)
+    assert np.allclose(k['S_b'], 0.0) and np.allclose(k['S_s'], 2.0) and np.allclose(k['u'], 1.0)
+    from app.design.services.fem.sw3d import make_eos
+    eos = make_eos({'model': 'unesco'}, 1025.0)
+    assert np.allclose(k['strat'], eos(10.0, 0.0) - eos(10.0, 2.0))          # fresher bed: Δρ bottom − surface < 0
+
+
+def test_contents_compares_change_and_species_mass():
+    from app.design.services.dflowfm import service3d as s3
+    rows = s3.contents({'T': [100.0, 112.0], 'S': [350.0, 349.0], 'c0': [0.0, 9.9]},
+                       [{'name': 'T', 'content_initial': 100.0, 'content_final': 110.0},
+                        {'name': 'S', 'content_initial': 350.0, 'content_final': 349.0}],
+                       [{'name': 'E', 'mass_final': 10.0}], {'names_act': ['T', 'S']}, [{'name': 'E'}])
+    r = {x['key']: x for x in rows}
+    assert r['T']['kind'] == 'change' and r['T']['rel'] == pytest.approx(0.2) and r['S']['rel'] == pytest.approx(0.0)
+    assert r['c0']['kind'] == 'final' and r['c0']['rel'] == pytest.approx(-0.01)
