@@ -321,7 +321,7 @@ def server(check, base):
         bc = add('BC', 'Marea', {'bc_type': 'tide', 'forcing_dataset': tid['id'], 'ramp_h': 1}).json()['node_id']
         bad = add('LOAD', 'Mal', {'load_type': 'outfall', 'lon': S.POINT['lon'], 'lat': S.POINT['lat'],
                                   'near_field': True, 'port_angle_deg': 120})
-        check(bad.status_code == 422 and 'port_angle_deg' in (bad.json().get('fields') or {}),
+        check(bad.status_code == 422 and 'port_angle_deg' in [f.get('key') for f in bad.json().get('fields') or []],
               f'ángulo de boquilla 120° → {bad.status_code} en su campo')
         ld = add('LOAD', 'Emisario', {'load_type': 'outfall', 'lon': S.POINT['lon'], 'lat': S.POINT['lat'],
                                       'discharge': 1, 'unit': 'm3/s', 'concentrations': {'E. coli': 1e6},
